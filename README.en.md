@@ -77,6 +77,8 @@
 
 [![Agent House main screen][product-screenshot]](images/main.png)
 
+> 🚧 **Draft:** This screenshot is from an early prototype with sample data. The final design, 3D models, and features may change.
+
 Everyday chores are scattered across many apps. Checking a single jeonse (lump-sum deposit rental) listing means jumping between a real-estate transaction site, the building register, a notes app, and a calendar, while fridge expiry dates and what you ate today live only in your memory.
 
 **Agent House** hands each of these jobs to an object in your home. In a 3D room, click the dog, the fridge, or the diary and the agent inside wakes up to work. Before changing anything in an external system, it always asks a human first via KakaoTalk.
