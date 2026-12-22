@@ -7,3 +7,4 @@ dist/
 logs/
 secrets/
 .DS_Store
+.specstory/
