@@ -92,9 +92,9 @@ Everyday chores are scattered across many apps. Checking a single jeonse (lump-s
 
 | Object | Agent | What it does | Owner |
 | --- | --- | --- | --- |
-| 🐕 Dog | **Jeonse Fraud Detector Dog** | Takes a region or a listing post, checks the jeonse-to-price ratio and building use with MOLIT real transaction prices and the building register, and, once approved, creates a viewing appointment and a pre-contract to-do list | Seungju |
-| 🧊 Fridge | **Fridge Guardian** | Looks at expiry dates and food recall info and tells you "Toss it / Eat it today / It's fine" | Justin |
-| 📔 Diary | **Calorie Diary** | Logs what you ate today and speaks up only when a pattern repeats. Stays quiet when there's nothing to say (an upgrade of [Calorie Buddie](https://github.com/mjlee0914/calorie-buddie)) | Me |
+| 🐕 Dog | **Jeonse Fraud Detector Dog** | Takes a region or a listing post, checks the jeonse-to-price ratio and building use with MOLIT real transaction prices and the building register, and, once approved, creates a viewing appointment and a pre-contract to-do list | Seungju Lee |
+| 🧊 Fridge | **Fridge Guardian** | Looks at expiry dates and food recall info and tells you "Toss it / Eat it today / It's fine" | Justine Won |
+| 📔 Diary | **Calorie Diary** | Logs what you ate today and speaks up only when a pattern repeats. Stays quiet when there's nothing to say (an upgrade of [Calorie Buddie](https://github.com/mjlee0914/calorie-buddie)) | Myungji Lee |
 
 > The representative use case for evaluation is the **Jeonse Fraud Detector Dog**. This flow demonstrates the three external tools, human approval, compensation, and tests T1–T8.
 
@@ -370,9 +370,9 @@ Results, and whether each used real calls or fault injection, are recorded in `t
 
 | Name | Agent | Platform role |
 | --- | --- | --- |
-| Me | Calorie Diary | (TBD) |
-| Justin | Fridge Guardian | (TBD) |
-| Seungju | Jeonse Fraud Detector Dog | (TBD) |
+| Myungji Lee | Calorie Diary | (TBD) |
+| Justine Won | Fridge Guardian | (TBD) |
+| Seungju Lee | Jeonse Fraud Detector Dog | (TBD) |
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
