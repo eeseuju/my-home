@@ -10,19 +10,19 @@
 | 비유 | 실제 | 담당 |
 | --- | --- | --- |
 | 집 | 공통 플랫폼 (`platform/`) + 3D 랜딩 (`web/`) | 공동 |
-| 강아지 | 전세사기 탐지견 에이전트 (`agents/dog/`) | 승주님 |
-| 냉장고 | 냉장고 유통기한·음식 관리 에이전트 (`agents/fridge/`) | 주스틴 |
-| 다이어리 | 칼로리 다이어리 에이전트 (`agents/diary/`, Calorie Buddie 고도화) | 나 |
+| 강아지 (하트 쿠션) | 전세사기 탐지견 에이전트 (`agents/dog/`) | 승주님 |
+| 펭귄 냉장고 | 냉장고 지킴이 펭귄: 유통기한·음식 관리 에이전트 (`agents/fridge/`) | 주스틴 |
+| 햄스터 (책상 위 쳇바퀴) | 작심삼일 햄스터: 내가 등록한 운동의 3일 공백·주간 목표를 지키는 운동 코치 (`agents/workout/`) | 나 |
 
 - 평가용 대표 Use Case: **전세사기 탐지견** (외부 도구 3종, HITL, 보상, T1~T8 전체 증빙) — 팀 확정 필요
-- 냉장고·다이어리는 같은 플랫폼 기능(승인, 카톡, 감사, 보상)을 재사용한다는 것을 시나리오 2~3개로 보여 준다
+- 펭귄 냉장고·햄스터는 같은 플랫폼 기능(승인, 카톡, 감사, 보상)을 재사용한다는 것을 시나리오 2~3개로 보여 준다
 
 ```mermaid
 flowchart LR
   subgraph Web["web/ (3D 우리 집)"]
     M1[강아지 Model+Panel]
-    M2[냉장고 Model+Panel]
-    M3[다이어리 Model+Panel]
+    M2[펭귄 냉장고 Model+Panel]
+    M3[햄스터 Model+Panel]
   end
   subgraph Platform["platform/ (집)"]
     API[api.py /agents/...]
@@ -36,7 +36,7 @@ flowchart LR
   subgraph Agents["agents/ (가구)"]
     A1[dog]
     A2[fridge]
-    A3[diary]
+    A3[workout]
   end
   ADP[adapters/ 외부 도구]
   Web --> API
@@ -65,14 +65,17 @@ house/
 │   ├── scheduler.py       # 에이전트별 순찰 (회차 키)
 │   └── api.py             # /agents/{name}/... 공통 라우터
 ├── agents/                # 가구: 각자 자기 폴더만 수정
-│   ├── __init__.py        # AGENTS = [DogAgent(), FridgeAgent(), DiaryAgent()]
+│   ├── __init__.py        # AGENTS = [DogAgent(), FridgeAgent(), WorkoutAgent()]
 │   ├── dog/               # graph.py, state.py, rules.py, prompts.py
 │   ├── fridge/
-│   └── diary/
+│   └── workout/           # graph.py, state.py, rules.py (3일 경보·슬롯 선택), prompts.py
 ├── adapters/              # 외부 도구 어댑터 (공유)
 │   ├── public_data.py     # 국토부 실거래가·건축물대장, 식약처
-│   ├── calendar.py        # Google Calendar
-│   ├── todoist.py
+│   ├── calendar.py        # Google Calendar (일정 읽기·쓰기)
+│   ├── todo/              # 할 일 앱 (교체 가능)
+│   │   ├── port.py        # TodoPort 인터페이스
+│   │   ├── todoist.py     # 기본 구현
+│   │   └── house_todo.py  # 팀 자체 할 일 서비스 (만들면 추가)
 │   └── kakao.py
 ├── web/                   # 3D 집 (React Three Fiber + drei)
 │   └── agents/{name}/Model.jsx, Panel.jsx
@@ -127,6 +130,25 @@ class Agent(Protocol):
     def actions(self) -> dict[str, Action]: ...          # 허용된 쓰기 목록
 ```
 
+### 할 일 어댑터 (`adapters/todo/port.py`)
+
+할 일 앱은 바뀔 수 있어서 에이전트는 구현이 아니라 인터페이스만 씁니다. `TODO_PROVIDER` 값으로 구현을 고릅니다.
+
+```python
+class TodoPort(Protocol):
+    def create(self, title: str, due: str | None, key: str) -> str: ...   # key = run_id 표식, external_id 반환
+    def delete(self, task_id: str) -> None: ...                           # 보상
+    def get(self, task_id: str) -> dict | None: ...                       # verify
+    def find_by_key(self, key: str) -> str | None: ...                    # 중복 방지 (find_existing)
+    def completed_since(self, since: str) -> list[dict]: ...              # 완료 체크 → 운동 기록
+
+# adapters/todo/todoist.py   TodoistTodo(TodoPort)    기본
+# adapters/todo/house_todo.py HouseTodo(TodoPort)     팀 자체 할 일 서비스를 만들면 추가
+```
+
+- 자체 서비스는 외부 도구 3종에 들어가지 않을 수 있음 → 튜터님 확인 전까지 기본은 Todoist
+- 실서비스의 비공개 API를 분석해 호출하지 않음. 외부 서비스는 공식 공개 API만
+
 ## 4. 플랫폼 컨텍스트 (`platform/runner.py`)
 
 ```python
@@ -146,11 +168,52 @@ def build_graph(ctx):
     g.add_node("extract", extract_listing)     # LLM 구조화 추출 + 스키마 검증
     g.add_node("check", check_risk)            # 공공데이터 조회 + 규칙 판정
     g.add_node("approve", ctx.request_approval)
-    g.add_node("apply", lambda s: ctx.execute(s, ["calendar.create_event", "todoist.create_tasks"]))
+    g.add_node("apply", lambda s: ctx.execute(s, ["calendar.create_event", "todo.create_task"]))
     g.add_node("notify", ctx.notify)
     # extract → check → approve → (승인) apply → notify / (거절) END
     return g
 ```
+
+### 에이전트 그래프 예시 (작심삼일 햄스터)
+
+```python
+def build_graph(ctx):
+    g = StateGraph(WorkoutState)
+    g.add_node("collect", collect_week)        # 등록 종목, 7일 기록, 캘린더 일정, 완료한 할 일
+    g.add_node("extract", classify_sessions)   # LLM: 캘린더 제목·메모 → {activity, minutes, date} + 스키마 검증
+    g.add_node("decide", decide_nudge)         # 규칙: 3일 공백 / 주간 목표 미달 → 빈 시간·종목 선택
+    g.add_node("approve", ctx.request_approval)
+    g.add_node("apply", lambda s: ctx.execute(s, ["calendar.create_event", "todo.create_task"]))
+    g.add_node("notify", ctx.notify)
+    # collect → extract → decide → (순항) END[SKIPPED] / (경보) approve → (승인) apply → notify / (거절) END
+    return g
+```
+
+```mermaid
+flowchart LR
+  S[08:30 스케줄] --> C[수집: 종목·7일 기록·캘린더·완료 할 일]
+  C --> E[LLM 분류·추출 + 스키마 검증]
+  E -->|검증 실패 2회| F[FAILED]
+  E --> D{규칙: 3일 공백 또는 주간 미달?}
+  D -->|아니오| K[SKIPPED, 알림 없음]
+  D -->|예| A[승인 대기 · 카톡 카드]
+  A -->|거절| R[REJECTED]
+  A -->|24시간 무응답| X[EXPIRED]
+  A -->|승인| P[Calendar 일정 생성]
+  P --> T[할 일 생성]
+  T -->|성공| V[재조회 → SUCCEEDED → 카톡 완료]
+  T -->|실패| U[일정 삭제 → COMPENSATED]
+  U -->|삭제도 실패| M[MANUAL_REQUIRED]
+```
+
+| 판단 규칙 | 내용 |
+| --- | --- |
+| 3일 경보 | 마지막 운동 뒤 3일째까지 기록 없음 |
+| 주간 목표 | 종목별 또는 전체 주 N회 |
+| 예약형 (PT·필라테스) | 캘린더 예약을 운동으로 세고 새 일정 제안 안 함 |
+| 자율형 / 긴 운동 | 빈 시간 30~60분 / 주말 반나절 |
+| 종목 고르기 | 가장 오래 안 한 종목부터 |
+| 하루 한 번 | business_key = 날짜 (`workout:2026-12-22`) |
 
 ---
 
@@ -160,7 +223,7 @@ def build_graph(ctx):
 | --- | --- |
 | thread_id | `"{agent}:{business_key}"` (예: `dog:천호동-OO빌라-29000`) → 같은 Checkpointer에서도 섞이지 않음 |
 | BaseState (플랫폼 관리) | `run_id`, `agent`, `status`, `approval`, `completed_actions`, `external_ids`, `errors`, `retry_count`, `compensation` |
-| 에이전트 상태 | BaseState 상속 후 추가 (dog: `listing`, `risk` / diary: `meals`, `kcal` / fridge: `items`) |
+| 에이전트 상태 | BaseState 상속 후 추가 (dog: `listing`, `risk` / workout: `activities`, `sessions`, `last_done`, `plan` / fridge: `items`) |
 | DB 테이블 | 공용 `runs`, `approvals`, `outbox`, `audit` + `agent` 컬럼으로 구분 |
 
 ### 상태 전이 (공통)
@@ -190,7 +253,7 @@ def build_graph(ctx):
 | 경로 | 설명 |
 | --- | --- |
 | `GET /agents` | 등록된 에이전트 목록 (3D 집이 가구 배치에 사용) |
-| `POST /agents/{name}/trigger` | 사용자 입력으로 실행 시작 (지역, 식사 기록 등) |
+| `POST /agents/{name}/trigger` | 사용자 입력으로 실행 시작 (지역, 운동 기록 등) |
 | `GET /agents/{name}/runs` | 실행 목록과 상태 |
 | `GET /agents/{name}/runs/{run_id}` | 실행 상세 (타임라인, 감사로그 요약) |
 | `GET /approvals/{run_id}?t=토큰` | 확인 페이지 (열기만으로는 승인 안 됨) |
@@ -234,7 +297,9 @@ def build_graph(ctx):
 ## 11. 미정 사항
 
 - [ ] 대표 Use Case 확정 (탐지견 추천)
-- [ ] 필수 외부 도구 3종 확정 (공공데이터포털 + Google Calendar + Todoist 추천, 카톡·주소 API는 보조)
+- [ ] 필수 외부 도구 3종 확정 (탐지견: 공공데이터포털 + Google Calendar + 할 일 앱 / 햄스터: Google Calendar + 할 일 앱 + 카카오톡)
+- [ ] 할 일 앱 확정: Todoist 또는 팀 자체 서비스 (자체 서비스가 외부 도구로 인정되는지, Google Tasks를 Calendar와 다른 1종으로 보는지 튜터님 확인)
 - [ ] 4종 이상 사용 가능 여부 튜터님 확인
 - [ ] 플랫폼 모듈별 담당자 (승인·카톡 / 감사·스케줄러 / 보상·어댑터)
-- [ ] 냉장고·다이어리의 HITL 지점과 외부 쓰기 정의
+- [ ] 냉장고 지킴이 펭귄의 HITL 지점과 외부 쓰기 정의
+- [ ] 작심삼일 햄스터: 운동 종목 등록 화면, 방해 금지와 08:30 스케줄 충돌 여부
