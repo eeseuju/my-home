@@ -1,0 +1,57 @@
+name: "✨ 기능"
+description: 새 기능을 추가해요
+title: "feat(스코프): "
+labels: ["feat"]
+body:
+  - type: dropdown
+    id: scope
+    attributes:
+      label: 스코프
+      description: 어느 부분 작업인가요? 이슈 오른쪽 Labels에도 같은 스코프 라벨을 붙여 주세요.
+      options:
+        - dog (전세사기 탐지견)
+        - fridge (냉장고 지킴이)
+        - diary (칼로리 다이어리)
+        - platform (승인·카톡·감사로그·보상·스케줄러)
+        - adapters (공공데이터·Calendar·Todoist·카카오톡)
+        - web (3D 우리 집)
+        - docs (문서)
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: 무엇을 만드나요
+      description: 한두 문장으로 적어 주세요.
+      placeholder: 예) 실거래가로 전세가율을 계산하고 80% 이상이면 위험으로 판정하는 규칙을 추가한다.
+    validations:
+      required: true
+  - type: textarea
+    id: todo
+    attributes:
+      label: 할 일
+      description: 하루 안에 끝낼 수 있는 크기로 나눠 주세요.
+      value: |
+        - [ ]
+        - [ ]
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: 완료 조건
+      description: 무엇이 되면 끝난 건가요? 테스트나 확인 방법을 적어 주세요.
+      placeholder: 예) 비교 거래 3건 미만이면 '근거 부족'이 나오는 테스트가 통과한다.
+  - type: checkboxes
+    id: rules
+    attributes:
+      label: 확인
+      options:
+        - label: 외부 쓰기가 있다면 Action(do / undo / verify)으로만 구현한다
+        - label: 다른 에이전트 폴더를 import하지 않는다
+  - type: input
+    id: branch
+    attributes:
+      label: 브랜치 이름
+      description: "타입/이슈번호-스코프-작업내용 (이슈 번호는 만든 뒤에 채워도 돼요)"
+      placeholder: feat/12-dog-risk-rules
