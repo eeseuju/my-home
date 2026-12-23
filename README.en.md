@@ -9,21 +9,21 @@
 <br />
 <div align="center">
   <a href="https://github.com/mjlee0914/my-home">
-    <img src="images/logo.png" alt="Agent House logo" width="96" height="96">
+    <img src="images/logo.png" alt="Globee logo" width="96" height="96">
   </a>
 
-  <h1 align="center">🏠 Agent House (우리 집)</h1>
+  <h1 align="center">🔮 Globee</h1>
 
   <p align="center">
-    A personal Life OS where every object in your home is an agent with its own job.
+    A personal lifestyle manager where fairies inside snow globes take care of your everyday chores.
     <br />
-    The dog sniffs out jeonse fraud, the penguin fridge picks out spoiled food, and the hamster keeps your workouts from fizzling out after three days.
+    Each fairy (agent) prepares the work, and always asks a person before changing anything outside.
     <br />
     <br />
     <a href="docs/architecture.md"><strong>Architecture docs (Korean) »</strong></a>
     <br />
     <br />
-    <a href="#usage">Run the Demo</a>
+    <a href="#usage">Run the demo</a>
     &middot;
     <a href="https://github.com/mjlee0914/my-home/issues/new?labels=bug">Report Bug</a>
     &middot;
@@ -46,7 +46,7 @@
       <a href="#how-it-works">How It Works</a>
       <ul>
         <li><a href="#architecture">Architecture</a></li>
-        <li><a href="#workflow">Workflow</a></li>
+        <li><a href="#workflow">Common Flow</a></li>
         <li><a href="#external-tools">External Tools</a></li>
         <li><a href="#safety">Safety</a></li>
       </ul>
@@ -59,7 +59,7 @@
       </ul>
     </li>
     <li><a href="#usage">Usage</a></li>
-    <li><a href="#testing">Test Scenarios</a></li>
+    <li><a href="#testing">Tests and Scenarios</a></li>
     <li><a href="#roadmap">Roadmap</a></li>
     <li><a href="#project-structure">Project Structure</a></li>
     <li><a href="#contributing">Contributing</a></li>
@@ -75,51 +75,65 @@
 <a id="about-the-project"></a>
 ## About The Project
 
-[![Agent House main screen][product-screenshot]](images/main.png)
+[![Prototype screen][product-screenshot]](images/main.png)
 
-> 🚧 **Draft:** This screenshot is from an early prototype with sample data. The final design, 3D models, and features may change.
+> 🚧 **Draft:** This screen is an early prototype from the previous concept ("Our House"). It will be replaced by a 3D snow globe view.
 
-Everyday chores are scattered across many apps. Checking a single jeonse (lump-sum deposit rental) listing means jumping between a real-estate transaction site, the building register, a notes app, and a calendar, fridge expiry dates live only in your memory, and a new workout habit rarely survives three days.
+Everyday chores are scattered across many apps. Checking a single jeonse listing means jumping between a price site, a notepad and a calendar; expiry dates in the fridge live only in your memory; and a new workout habit rarely survives past day three.
 
-**Agent House** hands each of these jobs to an object in your home. In a 3D room, click the dog, the penguin fridge, or the hamster and the agent inside wakes up to work. Before changing anything in an external system, it always asks a human first via KakaoTalk.
+**Globee** hands these chores to fairies inside snow globes. You keep one globe per living space, such as home or work, and install the agents you need inside it.
 
-* **Agents we will actually use:** Each of the three team members builds one agent for their own daily life.
-* **The house owns shared features:** Approval, KakaoTalk notifications, audit logs, and rollback on failure are provided by the platform. An agent plugs in as long as it follows the contract.
-* **Knows when to stop:** It pauses before external changes, rolls back what it already changed if something fails midway, and hands off to a human when it cannot roll back.
+| On screen | In code | Meaning |
+| --- | --- | --- |
+| Snow globe | `Workspace` | A space such as home or work |
+| Agent type | `Agent` | Code that implements the contract. Written once |
+| Fairy in a globe | `AgentInstallation` | An agent installed in a specific globe, with its settings |
+
+* **Agents we actually use:** Each teammate builds agents for their own daily life.
+* **The platform owns shared features:** Approval, notifications, audit logs and rollback come from `core`. An agent only has to follow the contract to plug in.
+* **Knows when to stop:** It pauses before external changes, undoes what it already changed when something fails midway, and hands over to a person when it cannot undo.
+* **Personal:** One globe is used by one person only.
 
 <a id="agents"></a>
 ### Agents
 
-| Object | Agent | What it does | Owner |
-| --- | --- | --- | --- |
-| 🐕 Dog | **Jeonse Fraud Detector Dog** | Takes a region or a listing post, checks the jeonse-to-price ratio and building use with MOLIT real transaction prices and the building register, and, once approved, creates a viewing appointment and a pre-contract to-do list | Seungju Lee |
-| 🐧 Penguin fridge | **Fridge Guardian Penguin** | Looks at expiry dates and food recall info and tells you "Toss it / Eat it today / It's fine" | Justine Won |
-| 🐹 Hamster (wheel on the desk) | **Three-Day Hamster** | Watches the workouts you register (Pilates, running, hiking, gym, PT, boxing…). If nothing is logged for 3 days or you fall behind your weekly goal, it proposes a workout in a free slot; on approval it creates a calendar event and a gear to-do. Stays quiet while you are on track | Myungji Lee |
+| Phase | Agent | Code name | Owner | When it runs | External tools |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Jeonse Fraud Detector | `dog` | Seungju Lee | 5-minute schedule after a listing is submitted | Public data (read), Google Calendar, Todoist |
+| 1 | [Workout Agent](agents/workout/README.md) | `workout` | Myungji Lee | Daily at 06:30 | Open-Meteo (read), Google Calendar, messenger (tested with Discord) |
+| 1 | Fridge Keeper | `fridge` | Justine Won | Recipe suggestion around 18:00, items near expiry | TBD |
+| 2 | Meetup Course Manager | TBD | Justine Won | TBD | TBD |
+| 2 | Project Reviver | `reviver` | Seungju Lee | Daily at 09:00 or on demand | GitHub, Linear, Discord (draft) |
+| 2 | Mentality Forge | `forge` | Seungju Lee | When a post is submitted on the web | Todoist, Google Calendar, Discord (draft) |
 
-> The representative use case for evaluation is the **Jeonse Fraud Detector Dog**. This flow demonstrates the three external tools, human approval, compensation, and tests T1–T8.
+> We do not pick a single representative use case. In the presentation, each agent briefly shows its own flow. Each agent's README holds its detailed design.
 
 <a id="current-status"></a>
 ### Current Status
 
 | Item | Status |
 | --- | --- |
-| 3D house prototype (room, clickable dog/penguin fridge/hamster, sample panels) | ✅ Done (sample data) |
-| Real-time team memo board (prototype wall) | ✅ Done |
-| Architecture & agent contract design | ✅ Draft ([docs/architecture.md](docs/architecture.md)) |
-| Shared platform (approval, KakaoTalk outbox, audit log, compensation, scheduler) | 🚧 Planned |
-| Jeonse Fraud Detector Dog graph and external integrations | 🚧 Planned |
-| Fridge Guardian Penguin, Three-Day Hamster | 🚧 Planned |
-| T1–T8 scenario tests | ⏳ Upcoming |
+| Architecture and agent contract design | ✅ [docs/architecture.md](docs/architecture.md) |
+| core: contract, state transitions, error types | ✅ Done |
+| core: minimal runner (intake, business-key dedup, wait for approval and resume, re-check after execution) | ✅ Done |
+| Shared Neon tables and migrate | ✅ Done |
+| Google Calendar adapter | ✅ Done |
+| CI (Ruff, import direction check, pytest with coverage, Gitleaks) | ✅ Done |
+| Jeonse Fraud Detector first graph (sample listing → verdict → approval → calendar event) | 🚧 First integration |
+| Workout Agent | 🚧 Design done, not implemented |
+| Fridge Keeper | ⏳ Planned |
+| core: compensation, notifications (outbox), scheduler, automatic approval expiry, API, login (Keycloak) | ⏳ Planned |
+| Web (3D globe, approval inbox, dashboard) | ⏳ Planned (only previous-concept prototype screens exist) |
+| T1–T8 scenario tests | ⏳ Planned |
 
 <a id="built-with"></a>
 ### Built With
 
-* [![Python][Python-badge]][Python-url]
+* [![Python][Python-badge]][Python-url] 3.13, [uv](https://docs.astral.sh/uv/)
 * [![LangGraph][LangGraph-badge]][LangGraph-url]
-* [![FastAPI][FastAPI-badge]][FastAPI-url]
-* [![React][React-badge]][React-url]
-* [![Three.js][Three-badge]][Three-url]
-* [React Three Fiber](https://r3f.docs.pmnd.rs/) + [drei](https://drei.docs.pmnd.rs/)
+* [![PostgreSQL][Postgres-badge]][Postgres-url] [Neon](https://neon.tech), psycopg
+* [Pydantic](https://docs.pydantic.dev/): validation of settings and LLM output
+* Planned: [![FastAPI][FastAPI-badge]][FastAPI-url] [![React][React-badge]][React-url] [![Three.js][Three-badge]][Three-url] [React Three Fiber](https://r3f.docs.pmnd.rs/), Keycloak, Phoenix
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -132,85 +146,78 @@ Everyday chores are scattered across many apps. Checking a single jeonse (lump-s
 <a id="architecture"></a>
 ### Architecture
 
-```text
-web/ (3D house) ──▶ platform/api ──▶ runner (runs & resumes LangGraph)
-                                         │
-                        ┌────────────────┼────────────────┐
-                    agents/dog      agents/fridge     agents/workout
-                        │  access only via ctx (approval, KakaoTalk, audit, compensation)
-                        ▼
-                    adapters/ (public data, Google Calendar, to-do app, KakaoTalk)
+```mermaid
+flowchart LR
+  U["User"] --> WEB["web/<br/>3D globe, approval inbox"]
+  WEB --> API["core/api"]
+  subgraph Platform["core/"]
+    API --> RUN["runner: run and resume"]
+    SCH["scheduler"] --> RUN
+    APR["approvals"]
+    CMP["compensation: undo"]
+    OUT["outbox: notifications"]
+    AUD["audit log"]
+  end
+  subgraph Agents["agents/"]
+    A1["dog"]
+    A2["workout"]
+    A3["fridge"]
+  end
+  RUN --> Agents
+  Agents -->|only through ctx| APR & CMP & OUT & AUD
+  CMP --> ADP["adapters/ external tools"]
+  OUT --> ADP
+  Platform --> DB[("Neon")]
 ```
 
-* **The house (`platform/`)**: Provides approval tokens, KakaoTalk delivery with quiet hours, audit logs, do/undo compensation, and the scheduler. It knows no agent by name.
-* **The furniture (`agents/{name}/`)**: Each owner edits only their own folder. Agents never import each other.
-* **External writes go only through an `Action` (do / undo / verify).** That way approval, auditing, and compensation are attached automatically.
+* **`core/`**: Provides running, approval, notifications, audit logs, rollback and scheduling. It does not know any agent by name; it only loops over the registered list.
+* **`agents/{name}/`**: Each owner edits only their own folder. Agents never import each other (checked by `lint-imports` in CI).
+* **`adapters/`**: Shared connections to external tools. Calendar, to-do app and messenger sit behind interfaces (ports) so they can be swapped.
+* **External writes go only through `Action`** (do / undo / verify / find_existing), so approval, auditing and rollback are attached automatically.
+* **Important decisions are made by rule code.** The LLM only extracts and polishes text.
 
-See [docs/architecture.md](docs/architecture.md) (Korean) for the full contract and rules.
+See [docs/architecture.md](docs/architecture.md) (Korean) for the contract, state transitions and tables.
 
 <a id="workflow"></a>
-### Workflow (Jeonse Fraud Detector Dog)
+### Common Flow
+
+Every agent works in the same order.
 
 ```text
-1. Detect      5-minute patrol (scheduled) or region/listing input from the house
-2. Assess      LLM extracts address, deposit, area → query public data → rules decide the risk level
-3. Approve     pause with interrupt → KakaoTalk card → approve/reject on a confirmation page
-4. Execute     Google Calendar viewing appointment → to-do app pre-contract tasks
-               (on failure, delete what was already created in reverse order)
-5. Verify &    re-query to confirm the changes → KakaoTalk completion notice
-   notify
+1. Start      Schedule or user input. No new run if the business key was already handled
+2. Gather     The agent collects what it needs
+3. Structure  The LLM structures text, validated by a schema (FAILED after retries)
+4. Decide     Rule code decides whether there is work to do (SKIPPED if not)
+5. Approve    Pause and show an approval card → approve / reject / expire after 24 hours
+6. Execute    After approval, run Actions in order, then re-check all of them
+7. Recover    On a midway failure, undo in reverse order. MANUAL_REQUIRED if it cannot undo or the result is unknown
 ```
-
-Risk is decided by **rule code**. The LLM only extracts information and writes sentences.
-
-| Check | Data | 🔴 Danger | 🟡 Caution |
-| --- | --- | --- | --- |
-| Jeonse-to-price ratio | MOLIT real transaction prices | 80% or higher | 70–80% |
-| Building use | MOLIT building register | Not residential (e.g., neighborhood living facility) | Officetel |
-
-> Results are for reference only, based on public data, and are not legal advice. A human reviews the contract and checks the property registry.
-
-<a id="workflow-workout"></a>
-### Workflow (Three-Day Hamster)
-
-```text
-1. Detect     Daily schedule at 08:30 (right after quiet hours end)
-2. Collect    Registered activities + last 7 days of logs + calendar (booked PT, Pilates) + completed to-dos
-3. Extract    LLM maps calendar titles/notes to a registered activity and duration → schema validation
-4. Decide     Rules: no workout for 3 days, or behind the weekly goal → pick a free slot and activity
-              (if on track, no run is created; only SKIPPED is logged)
-5. Approve    Pause with interrupt → KakaoTalk card "Add a 30-min run tomorrow at 19:00?" → approve/reject
-6. Execute    Google Calendar workout event → to-do app "Pack running shoes"
-              (if the to-do fails, delete the event → re-check)
-7. Verify     Re-read to confirm → KakaoTalk done message
-```
-
-The LLM only extracts `{source_id, activity: registered | null, minutes: 1-600, date: not in future}`. Alerts and slot choice are **rule code**; it never recommends intensity or weights.
 
 <a id="external-tools"></a>
 ### External Tools
 
-| Type | Tool | Role | Write | Compensation |
-| --- | --- | --- | --- | --- |
-| Required 1 | Public Data Portal (MOLIT real transaction prices & building register) | Evidence for risk checks | Read | - |
-| Required 2 | Google Calendar | Viewing appointments | ✅ | Delete event |
-| Required 3 | To-do app (Todoist by default, swappable) | Pre-contract tasks / workout gear; completed tasks read as workout logs | ✅ | Delete task |
-| Supporting | KakaoTalk Message API | Approval requests, completion notices | ✅ | Irreversible → correction message |
-| Supporting | MOIS Road Name Address API | Address → legal-dong code | Read | - |
+| Agent | Read | Write (after approval, undoable) |
+| --- | --- | --- |
+| Jeonse Fraud Detector | Public Data Portal (MOLIT transaction prices, etc.) | Google Calendar viewing event, Todoist pre-contract tasks |
+| Workout Agent | Open-Meteo weather | Google Calendar workout event, messenger routine card |
+| Fridge Keeper | TBD | TBD |
 
-> **The to-do app is swappable.** Agents only use `TodoPort` in `adapters/todo/` (create, delete, get, find by business key, list completed). Todoist is the default; switching to a to-do service built by the team means adding one adapter that implements the same interface (`TODO_PROVIDER`).
-> * A service the team builds itself may **not count toward the three external tools** (it is treated like an internal DB). Confirm with the tutor first.
-> * Building our own app inspired by a real service is fine, but calling another service's private API is off-limits (terms of service, account bans). Only official public APIs are connected.
+* **Notifications are not business messages.** Approval requests and result notices sent through Discord webhooks are not undone and do not count as external tools. Business results posted after approval, such as the Workout Agent's routine card, are `Action`s and can be rolled back.
+* **One shared service account for calendars.** Invite the service account email to your own calendar, and keep the real calendar ID only in `.env`. In a shared calendar, titles start with a tag such as `[전세]` or `[운동]`.
+* We connect only to official public APIs of external services.
 
 <a id="safety"></a>
 ### Safety
 
-* **No changes before approval:** External writes always happen only after approval. Simply opening the link does not approve anything; a one-time, 24-hour signed token is verified via POST.
-* **Duplicate protection:** A business key blocks runs already in progress, and before writing, it checks whether the same event or task already exists.
-* **A timeout is not a failure:** If a write's result is unclear, it checks by querying. If it still can't tell, it hands off as `MANUAL_REQUIRED`.
-* **Compensation:** If something fails after partial success, completed work is undone in reverse order and re-queried. If compensation also fails, the remaining state and recovery steps are recorded in the runbook.
-* **KakaoTalk quiet hours:** Checks finished between 23:00 and 08:00 are batched and sent at 08:00.
-* **Audit log:** Each run appends state transitions, external calls, approver, errors, and compensations to a JSONL file (append-only). Addresses are stored only down to the dong (neighborhood) level.
+These are the shared policies `core` will guarantee. Some are not implemented yet (see [Current Status](#current-status)).
+
+* **No changes before approval:** External writes always happen after approval. Only the globe owner, logged in on the web, can approve; opening a link does not approve. No setting can turn this off.
+* **Duplicate protection:** Only one run exists per `(installation, business key, attempt)`, and an approval that was already decided is not processed again (409).
+* **A timeout is not a failure:** If a write result is unclear, check with `find_existing`; if still unknown, hand over as `MANUAL_REQUIRED`.
+* **Rollback:** After a partial success followed by a failure, `undo` → `verify` in reverse creation order. If anything remains, hand it to a person with the remaining external IDs.
+* **Quiet hours:** Notifications from 23:00 to 08:00 are batched and sent at 08:00.
+* **Audit log:** Append-only. No secrets, full addresses or text written by the user.
+* **LLM:** At most 3 calls per run, with output validated by a schema. External text and LLM output are not trusted; only allowed tools and targets run.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -223,17 +230,13 @@ The LLM only extracts `{source_id, activity: registered | null, minutes: 1-600, 
 <a id="prerequisites"></a>
 ### Prerequisites
 
-* Python 3.12+
-* Node.js 20+
-* Keys to obtain
-  * [Public Data Portal](https://www.data.go.kr) serviceKey: apartment / row-house & multi-family sale and rent transaction prices, Building HUB building register
-  * [Road Name Address API](https://business.juso.go.kr) approval key
-  * Google Calendar service account (share a test calendar with the service account)
-  * To-do app API token (Todoist by default, or the team's own to-do service key)
-  * [Kakao Developers](https://developers.kakao.com) app (Kakao Login, `talk_message` consent)
-  * An API key for the LLM you plan to use
+* Python 3.13
+* [uv](https://docs.astral.sh/uv/getting-started/installation/)
+* A Postgres database: one [Neon](https://neon.tech) project (or local Postgres 18)
+* A Google Cloud service account key file and a **test** calendar (invite the service account email to the calendar)
+* Keys depending on the agent: LLM API key, Public Data Portal serviceKey, Todoist token, Discord webhook URL
 
-> All external changes are made only on test accounts and a test calendar.
+> Make every external change only in test accounts and test calendars. Do not share key files between teammates; each person creates their own.
 
 <a id="installation"></a>
 ### Installation
@@ -243,34 +246,23 @@ The LLM only extracts `{source_id, activity: registered | null, minutes: 1-600, 
    git clone https://github.com/mjlee0914/my-home.git
    cd my-home
    ```
-2. Install backend dependencies.
+2. Install dependencies.
    ```sh
-   python -m venv .venv
-   source .venv/bin/activate
-   pip install -r requirements.txt
+   uv sync
    ```
-3. Fill in the environment variables. Never commit `.env`.
+3. Fill in environment variables. Never commit `.env`. The full list is in [.env.example](.env.example).
    ```sh
    cp .env.example .env
    ```
+   The demo needs only these three values.
    ```env
-   DATA_GO_KR_SERVICE_KEY=your-decoded-key
-   JUSO_CONFM_KEY=your-juso-key
+   DATABASE_URL=your-neon-url
    GOOGLE_SERVICE_ACCOUNT_FILE=./secrets/sa.json
    GOOGLE_CALENDAR_ID=xxxx@group.calendar.google.com
-   TODO_PROVIDER=todoist            # todoist | house_todo
-   TODO_API_TOKEN=your-token
-   TODO_API_BASE=                    # only for the team's own to-do service
-   KAKAO_REST_API_KEY=your-rest-api-key
-   KAKAO_REFRESH_TOKEN=your-refresh-token
-   APPROVAL_BASE_URL=https://your-fixed-domain.ngrok-free.app
-   APPROVAL_LINK_SECRET=change-me
-   LLM_API_KEY=your-llm-key
    ```
-4. Install frontend dependencies.
+4. Create the tables. `core` tables are created first, then each agent's tables.
    ```sh
-   cd web
-   npm install
+   uv run --env-file .env python -m globee.core.db
    ```
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
@@ -281,24 +273,24 @@ The LLM only extracts `{source_id, activity: registered | null, minutes: 1-600, 
 <a id="usage"></a>
 ## Usage
 
-1. Start the backend and scheduler.
-   ```sh
-   uvicorn platform.api:app --reload
-   ```
-2. Start the 3D house.
-   ```sh
-   cd web && npm run dev
-   ```
-3. Open the house in your browser and click an object.
+For now, a terminal demo walks the Jeonse Fraud Detector from intake to approval. **It uses a real DB and calendar**, so run it only against a test calendar.
 
-   | Main | Detector Dog | Penguin Fridge | Three-Day Hamster |
-   | --- | --- | --- | --- |
-   | ![Main](images/main.png) | ![Detector Dog](images/dog.png) | ![Fridge](images/fridge.png) | ![Three-Day Hamster](images/workout.png) |
+```sh
+uv run --env-file .env python -m globee.demo "listing text"
+```
 
-4. Enter a region in the Detector Dog to see risky complexes. Choose "Go see it" and an approval request arrives on KakaoTalk. Tap the KakaoTalk button → approve on the confirmation page, and the changes are applied to Calendar and the to-do app.
-5. Register your workouts with the hamster; every morning it checks for a 3-day gap or a missed weekly goal and proposes a workout the same way.
+1. It accepts the text and creates a run. For now, any text is judged as a fixed sample listing.
+2. It shows the approval card (reasons, and what will be created on approval) and pauses.
+3. Press `y` to create a viewing event in the calendar and re-check it. Press `n` to change nothing.
+4. It prints the final status, the external IDs it created, and the status changes in the audit log.
 
-> To open the approval page on your phone, expose only the approval page on a fixed domain (ngrok, etc.) and register that domain in Kakao Developers.
+Submitting the same text again creates no new run, because that business key was already handled.
+
+The web UI is in progress. Below are prototype screens from the previous concept.
+
+| Main | Jeonse Fraud Detector | Fridge Keeper | Workout |
+| --- | --- | --- | --- |
+| ![Main](images/main.png) | ![Jeonse Fraud Detector](images/dog.png) | ![Fridge Keeper](images/fridge.png) | ![Workout](images/workout.png) |
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -306,25 +298,33 @@ The LLM only extracts `{source_id, activity: registered | null, minutes: 1-600, 
 
 <!-- TESTING -->
 <a id="testing"></a>
-## Test Scenarios
+## Tests and Scenarios
+
+Run the same checks as CI locally.
 
 ```sh
-pytest tests/platform tests/agents
-pytest tests/scenarios   # T1–T8
+uv run ruff check src tests
+uv run ruff format --check src tests
+uv run lint-imports                 # agents do not import each other; dependency direction
+uv run --env-file .env pytest       # DB tests are skipped without DATABASE_URL
 ```
+
+Each DB test creates a temporary schema and rolls everything back at the end, so existing data is untouched. CI never calls the real Calendar, Todoist or Discord.
+
+Each agent proves approval, duplicate handling and recovery with these scenarios.
 
 | ID | Test | Expected result |
 | --- | --- | --- |
-| T1 | Normal → approve | SUCCEEDED, event & task created, then re-queried |
-| T2 | Normal → reject | REJECTED, no external changes |
-| T3 | Invalid input / broken LLM output | FAILED after 2 retries, no writes |
-| T4 | Same event received again | No new run, no duplicates |
-| T5 | Same approval resent / unauthorized approval | Both rejected |
-| T6 | External API error / timeout | Limited retries; writes decided after querying |
-| T7 | Task creation fails after event creation | Event deleted and re-queried, COMPENSATED |
-| T8 | Event deletion also fails | MANUAL_REQUIRED, recorded in runbook |
+| T1 | Normal → approve | SUCCEEDED, created items confirmed by re-reading |
+| T2 | Normal → reject | REJECTED, no external change |
+| T3 | Invalid input / broken LLM output | FAILED after retries, no writes |
+| T4 | Same work received again | No new run, no duplicates |
+| T5 | Same approval resent / unauthorized approval | Both refused |
+| T6 | External API error or timeout | Limited retries; writes are checked before deciding |
+| T7 | First write succeeds, second write fails | First one undone and re-checked, COMPENSATED |
+| T8 | Undo also fails | MANUAL_REQUIRED, remaining external IDs and recovery steps recorded |
 
-Results, and whether each used real calls or fault injection, are recorded in `tests/scenarios/RESULTS.md`.
+Results, marked as real calls or injected errors, will be recorded in `tests/scenarios/RESULTS.md`.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -334,19 +334,19 @@ Results, and whether each used real calls or fault injection, are recorded in `t
 <a id="roadmap"></a>
 ## Roadmap
 
-- [x] Topic & concept finalized (house + personal agents)
-- [x] 3D house prototype
-- [x] Architecture & agent contract draft
-- [ ] Shared platform
-    - [ ] Agent contract, FakeAgent
-    - [ ] Approval (KakaoTalk card → confirmation page → resume)
-    - [ ] Audit log, outbox, compensation executor, scheduler
-- [ ] Jeonse Fraud Detector Dog + T1–T8
-- [ ] Fridge Guardian
-- [ ] Three-Day Hamster (register workouts, 3-day alert, slot proposals)
-- [ ] Pick the to-do adapter (Todoist / team-built service)
-- [ ] Replace 3D models (GLB)
-- [ ] Optional: recover after restart with a persistent Checkpointer
+- [x] Topic and concept (Globee + personal agents)
+- [x] Architecture and agent contract
+- [x] CI (Ruff, import direction check, pytest, Gitleaks)
+- [ ] core
+    - [x] Contract, state transitions, error types
+    - [x] Minimal runner, wait for approval and resume
+    - [ ] Compensation runner, notifications (outbox), audit log export
+    - [ ] Scheduler, automatic approval expiry
+    - [ ] API, login (Keycloak), per-globe permissions
+    - [ ] Postgres checkpointer for recovery after restart
+- [ ] Phase 1 agents: Jeonse Fraud Detector, Workout, Fridge Keeper + T1–T8 each
+- [ ] Web: 3D globe, approval inbox, dashboard
+- [ ] Phase 2 agents: Meetup Course Manager, Project Reviver, Mentality Forge
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -357,14 +357,16 @@ Results, and whether each used real calls or fault injection, are recorded in `t
 ## Project Structure
 
 ```text
-├── platform/      # The house: contract, runner, approval, outbox, audit, compensation, scheduler, API
-├── agents/        # The furniture: dog/, fridge/, workout/
-├── adapters/      # External tools: public data, Calendar, todo/ (Todoist or own service), KakaoTalk
-├── web/           # 3D house (Model.jsx + Panel.jsx per object)
-├── tests/         # platform/, agents/, scenarios/
-├── docs/          # problem.md, architecture.md, runbook.md
-├── logs/          # Audit logs (not committed)
-└── images/        # README screenshots
+├── src/globee/
+│   ├── core/          # contract, states, runner, store, DB, logging (later approvals, compensation, outbox, audit, scheduler, API)
+│   ├── agents/        # agent code; each owner edits only their folder (dog/, later workout/, fridge/ ...)
+│   ├── adapters/      # external tool connections (google_calendar.py, later todo/, messenger/ ...)
+│   └── demo.py        # terminal demo
+├── agents/            # per-agent docs (workout/README.md, design blueprint)
+├── tests/             # core/, adapters/, agents/{name}/, later scenarios/ (T1–T8)
+├── docs/              # architecture.md, later problem, tool-contracts, runbook
+├── images/            # README screenshots
+└── web/               # (planned) 3D globe, approval inbox, dashboard
 ```
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
@@ -375,16 +377,16 @@ Results, and whether each used real calls or fault injection, are recorded in `t
 <a id="contributing"></a>
 ## Contributing
 
-1. Create an issue or pick one assigned to you.
-2. Create a branch (`git checkout -b feat/dog-risk-rules`).
-3. Commit (`git commit -m "feat(dog): add jeonse ratio rule"`).
-4. Push (`git push origin feat/dog-risk-rules`).
-5. Open a PR and get a review from **at least one other team member**.
+1. Open an issue and get its number.
+2. Branch from `dev` (`git switch -c feat/23-dog-graph dev`).
+3. Commit (`git commit -m "feat(dog): add first detector graph"`).
+4. Push and open a PR into `dev`. `dev` only accepts changes through PRs.
+5. Get a review from **at least one other teammate**, and merge only when CI passes.
 
-* Edit agent code only inside your own `agents/{name}/` folder.
-* PRs that change `platform/` must pass the FakeAgent tests.
-* Never commit keys, tokens, `.env`, or real personal data.
-* Record each person's code, PRs, tests, and reviews in `contributions.md`.
+* Edit agent code only inside your own `src/globee/agents/{name}/` folder.
+* PRs that change `core/` must pass the FakeAgent tests.
+* Never commit keys, tokens, `.env` or real personal data. Gitleaks in CI scans the commit history for keys.
+* Record each person's code, PRs, tests and reviews in `contributions.md`.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -394,11 +396,11 @@ Results, and whether each used real calls or fault injection, are recorded in `t
 <a id="team"></a>
 ## Team
 
-| Name | Agent | Platform role |
-| --- | --- | --- |
-| Myungji Lee | Three-Day Hamster | (TBD) |
-| Justine Won | Fridge Guardian Penguin | (TBD) |
-| Seungju Lee | Jeonse Fraud Detector Dog | (TBD) |
+| Name | Agents |
+| --- | --- |
+| Myungji Lee | Workout Agent |
+| Justine Won | Fridge Keeper, Meetup Course Manager |
+| Seungju Lee | Jeonse Fraud Detector, Project Reviver, Mentality Forge |
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -408,7 +410,7 @@ Results, and whether each used real calls or fault injection, are recorded in `t
 <a id="license"></a>
 ## License
 
-A license will be added as a `LICENSE` file once the team decides on one.
+The team will choose a license and add it as a `LICENSE` file.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -418,8 +420,9 @@ A license will be added as a `LICENSE` file once the team decides on one.
 <a id="acknowledgments"></a>
 ## Acknowledgments
 
-* [HOUSE-SAFE-PRJ](https://github.com/Jyundev/HOUSE-SAFE-PRJ): Referenced for the jeonse fraud check items and data sources. No code was taken.
-* [Public Data Portal](https://www.data.go.kr): MOLIT real transaction prices & building register, MFDS food nutrition data
+* [HOUSE-SAFE-PRJ](https://github.com/Jyundev/HOUSE-SAFE-PRJ): referenced for jeonse fraud checks and data sources. No code was copied.
+* [Public Data Portal](https://www.data.go.kr): Korean Ministry of Land, Infrastructure and Transport transaction data
+* [Open-Meteo](https://open-meteo.com) (CC BY 4.0): weather data for the Workout Agent (planned)
 * [React Three Fiber](https://github.com/pmndrs/react-three-fiber), [drei](https://github.com/pmndrs/drei)
 * [Best-README-Template](https://github.com/othneildrew/Best-README-Template)
 * [Shields.io](https://shields.io)
@@ -440,6 +443,8 @@ A license will be added as a `LICENSE` file once the team decides on one.
 [Python-url]: https://www.python.org/
 [LangGraph-badge]: https://img.shields.io/badge/LangGraph-1C3C3C?style=for-the-badge&logo=langchain&logoColor=white
 [LangGraph-url]: https://langchain-ai.github.io/langgraph/
+[Postgres-badge]: https://img.shields.io/badge/PostgreSQL-4169E1?style=for-the-badge&logo=postgresql&logoColor=white
+[Postgres-url]: https://www.postgresql.org/
 [FastAPI-badge]: https://img.shields.io/badge/FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white
 [FastAPI-url]: https://fastapi.tiangolo.com/
 [React-badge]: https://img.shields.io/badge/React-20232A?style=for-the-badge&logo=react&logoColor=61DAFB
