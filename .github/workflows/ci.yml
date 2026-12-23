@@ -20,6 +20,17 @@ jobs:
       - run: uv run --locked ruff format --check src tests
       - run: uv run --locked pytest
 
+    services:
+      postgres: # 시험용 빈 DB. 끝나면 사라진다
+        image: postgres:18
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres@localhost:5432/postgres
+
   secrets:
     runs-on: ubuntu-latest
     steps:
