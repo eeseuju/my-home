@@ -1,0 +1,39 @@
+name: PR-Agent
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review]
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  review:
+    # 공개 저장소라 아무나 댓글로 키를 쓰지 못하게 팀원만 허용한다
+    if: >-
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'issue_comment' &&
+       github.event.issue.pull_request &&
+       startsWith(github.event.comment.body, '/') &&
+       contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      # 0.51.0-github_action. 우리 키를 받으므로 내용이 바뀌지 않게 고유 번호로 고정한다
+      - uses: docker://pragent/pr-agent@sha256:94c7134dc1d6addde4e3d62738d6076996e3cf0ef561fc5e15eb72d46667e2dd
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GOOGLE_AI_STUDIO.GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          config.model: gemini/gemini-3.8-flash
+          config.fallback_models: "[]"
+          config.response_language: ko-KR
+          github_action_config.auto_review: "true"
+          github_action_config.auto_describe: "false" # PR 본문을 바꾸지 않는다
+          github_action_config.auto_improve: "false"
+          pr_reviewer.enable_review_labels_security: "false" # 라벨은 쓰지 않는다
+          pr_reviewer.enable_review_labels_effort: "false"
