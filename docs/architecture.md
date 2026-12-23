@@ -21,6 +21,8 @@
 | 캘린더 어댑터 | `adapters/google_calendar.py` 한 파일 | `adapters/calendar/`(`port.py`, `google.py`) |
 | 등록된 에이전트 | `dog` 하나 (`AGENTS = [DogAgent()]`) | `dog`, `workout`, `fridge`, `reviver`, `forge` |
 | Checkpointer | 메모리 방식 | Postgres 방식 |
+| 방해 금지 | 없음 (알림 기능 전) | 에이전트별 `quiet_hours` |
+| 날씨 | 없음 | `adapters/open_meteo.py`, `core/weather.py`, `GET /workspaces/{ws}/weather` |
 
 ---
 
@@ -112,6 +114,7 @@ my-home/
 │   │   ├── outbox.py        # 알림 발송, 방해 금지, 재시도
 │   │   ├── audit.py         # 감사로그
 │   │   ├── scheduler.py     # 설치별 정기 실행
+│   │   ├── weather.py       # 글로브 위치 날씨 캐시 (웹 연출용)
 │   │   └── api.py           # /agents/{name}/... 공통 라우터
 │   ├── agents/              # 각자 자기 폴더만 수정
 │   │   ├── __init__.py      # AGENTS 등록 목록
@@ -122,10 +125,11 @@ my-home/
 │   │   └── forge/
 │   └── adapters/            # 외부 도구 연결 (공유)
 │       ├── public_data.py
+│       ├── open_meteo.py    # 날씨 예보(운동)·지금 날씨(웹 연출) 함께 사용
 │       ├── calendar/        # port.py, google.py
 │       ├── todo/            # port.py, todoist.py
 │       └── messenger/       # port.py, discord.py
-├── web/                     # React Three Fiber, 승인함, 대시보드
+├── web/                     # React Three Fiber, 승인함, 대시보드, 날씨 연출
 ├── tests/                   # core/, agents/{name}/, scenarios/ (T1~T8)
 └── docs/                    # problem, architecture, tool-contracts, runbook
 ```
@@ -307,6 +311,8 @@ erDiagram
 - **붙이기:** 폴더 추가 → `AGENTS`에 한 줄 → 글로브에 설치. 플랫폼 코드는 고치지 않는다.
 - **떼기:** `enabled = false`. 새 실행은 멈추고, 승인 대기는 만료시키고, 실행 중인 건은 끝내거나 되돌린다. 기록은 남긴다.
 - *[컨셉]* 글로비는 개인용 라이프스타일 매니저다. 모든 글로브는 한 사람만 쓰고 함께 쓰지 않는다.
+  - **조직 글로브도 개인 공간이다.** 예) "칸트 라운지"는 칸트 부트캠프 생활을 관리하는 *나만의* 에이전트 방이다. 팀원과 함께 쓰는 공유 공간이 아니다.
+  - 기본 글로브 "나의 방"은 일상, 조직 글로브는 그 조직과 관련된 일을 맡는 요정들이 산다.
 
 ### 캘린더 연결
 
@@ -327,7 +333,8 @@ erDiagram
 | --- | --- |
 | 승인 | 웹에서 로그인한 글로브 주인만 가능. 링크를 여는 것만으로 승인되지 않는다 |
 | 승인 만료 | 24시간 → `EXPIRED`, 외부 변경 없음 |
-| 알림 | Discord 채널 웹훅. 기본 즉시, 23:00~08:00은 08:00에 모아서. 요약과 링크만, 주소는 동 단위 |
+| 알림 | Discord 채널 웹훅. 기본 즉시. 요약과 링크만, 주소는 동 단위 |
+| 방해 금지 | **에이전트별 설정** (`quiet_hours`). 기본 23:00~08:00, 그 사이 알림은 끝나는 시각에 모아서. 운동 에이전트는 기상 시간에 맞춰 23:00~06:30 |
 | 알림 실패 | 롤백 없음. 최대 3회 재시도 후 감사로그 |
 | 읽기 실패 | 2회 재시도 후 `FAILED` |
 | timeout 값 | 읽기 10초, 쓰기 15초로 시작한다 (임시값) |
@@ -340,6 +347,7 @@ erDiagram
 | Phoenix | 기본은 LLM 입력·출력 본문을 남기지 않는다. 끄는 방법은 U10에서 확인하고, 확인 전에는 가상 데이터만 쓴다 |
 | `collect` 실패 | 아직 실행이 없으므로 서버 로그에 오류 종류만 남기고 다음 회차에 다시 시도한다 |
 | 시간 | 저장은 시간대 포함, 판단과 표시는 Asia/Seoul |
+| 날씨 | Open-Meteo 하나를 운동 에이전트(예보)와 웹 연출(지금 날씨)이 함께 쓴다. 웹용은 글로브별 30분 캐시, 실패하면 마지막 값 또는 "맑음". 좌표는 동 단위(소수 2자리)로만 저장 |
 | 입력 | 외부 글과 LLM 출력은 믿지 않는다. 허용된 도구와 대상만 실행한다 |
 
 ---
@@ -354,6 +362,7 @@ erDiagram
 | `GET /runs/{run_id}` | 실행 상세와 감사로그 요약 | 글로브 주인 |
 | `GET /approvals/{run_id}` | 승인 카드 | 글로브 주인 |
 | `POST /approvals/{run_id}/decision` | 승인·거절, 선택값(`choice`) | 글로브 주인 |
+| `GET /workspaces/{ws}/weather` | 글로브 위치의 지금 날씨 (스노우볼·창문 연출용). Open-Meteo를 30분 캐시해서 돌려준다 | 글로브 주인 |
 
 토큰이 없으면 401, 권한이 없으면 403, 이미 처리된 승인은 409를 돌려준다.
 
@@ -362,6 +371,7 @@ erDiagram
 ## 8. 프론트 (`web/`)
 
 - 3D 글로브, 에이전트별 `Model.jsx`·`Panel.jsx`
+- **실제 날씨 연출:** `GET /workspaces/{ws}/weather`로 지금 날씨를 받아 스노우볼 안(눈·비·꽃잎·낙엽)과 방 창문(낮/밤·비·눈·성에)을 바꾼다. 웹은 Open-Meteo를 직접 부르지 않는다(좌표를 화면 코드에 두지 않기 위해). 날씨 버튼으로 미리보기 전환 가능, 출처 "날씨: Open-Meteo" 표기. 자세한 규칙은 [`agents/workout/weather-effects.md`](../agents/workout/weather-effects.md)
 - 종합 대시보드: `web/` 안의 한 페이지로 추가한다
   - 각 에이전트가 자기 기록을 공통 카드(제목, 요약, 상태, 항목, 링크)로 바꿔 주고, 화면은 카드만 그린다
   - 카드를 누르면 레시피나 일기처럼 긴 글을 **문서 보기**로 읽는다. 원본은 각 에이전트 테이블에 있다
