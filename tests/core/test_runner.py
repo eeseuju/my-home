@@ -97,6 +97,21 @@ def test_second_decision_is_blocked(runner, agent, start):
     assert len(agent.external) == 1
 
 
+def test_decided_while_approving(monkeypatch, runner, agent, start):
+    run_id = start()
+    real = runner._graph
+
+    def someone_else_first(*args):
+        monkeypatch.setattr(runner, "_graph", real)
+        runner.decide(run_id, approved=True, by="user-1")
+        return real(*args)
+
+    monkeypatch.setattr(runner, "_graph", someone_else_first)
+    with pytest.raises(AlreadyDecided):
+        runner.decide(run_id, approved=True, by="user-1")
+    assert len(agent.external) == 1
+
+
 def test_unknown_choice_keeps_waiting(session, runner, start):
     run_id = start()
 

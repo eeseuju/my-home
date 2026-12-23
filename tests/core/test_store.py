@@ -1,14 +1,40 @@
 import pytest
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from globee.core.db import migrate
-from globee.core.models import Outbox
-from globee.core.states import RunStatus
-from globee.core.store import create_run, get_run, open_approval, save_decision
+from globee.core.models import Audit, Outbox
+from globee.core.states import InvalidTransition, RunStatus
+from globee.core.store import (
+    create_run,
+    get_run,
+    open_approval,
+    save_decision,
+    set_status,
+)
 
 
 def test_migrate_twice_changes_nothing(session):
     assert migrate(session.connection()) == []
+
+
+def test_migrate_allows_percent_sign(session, monkeypatch, tmp_path):
+    folder = tmp_path / "core/sql"
+    folder.mkdir(parents=True)
+    sql = "-- 80% 규칙\ncreate table percent_test (id int); select 'a' like 'a%';"
+    (folder / "001_percent.sql").write_text(sql, encoding="utf-8")
+    monkeypatch.setattr("globee.core.db.ROOT", tmp_path)
+
+    assert migrate(session.connection()) == ["core/sql/001_percent.sql"]
+
+
+def test_wrong_current_status_is_refused(session, install):
+    run_id, _ = create_run(session, install(), "매물-1")
+
+    with pytest.raises(InvalidTransition):
+        set_status(session, run_id, RunStatus.VALIDATED, RunStatus.FAILED)
+    assert get_run(session, run_id).status == RunStatus.RECEIVED
+    assert session.scalar(select(func.count()).select_from(Audit)) == 0
 
 
 def test_save_and_read_run(session, install):

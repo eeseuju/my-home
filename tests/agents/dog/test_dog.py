@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 import pytest
 from pydantic import ValidationError
 from sqlalchemy import func, select
+from sqlalchemy.exc import DataError
 
 from globee.agents.dog import DogAgent, DogConfig
 from globee.agents.dog.models import DogListing
@@ -117,6 +118,12 @@ def test_bad_input_is_not_saved(session, runner, installation, payload):
     with pytest.raises(InvalidInput):
         runner.submit(installation, payload)
     assert session.scalar(select(func.count()).select_from(DogListing)) == 0
+
+
+def test_db_error_hides_listing_text(runner, installation):
+    with pytest.raises(DataError) as caught:
+        runner.submit(installation, {"text": "비밀 원문\x00"})
+    assert "비밀 원문" not in str(caught.value)
 
 
 @pytest.mark.parametrize("config", [{"danger_ratio_pct": 90}, {"danger_ratio_pct": 65}])

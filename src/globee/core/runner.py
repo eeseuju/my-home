@@ -15,6 +15,7 @@ from globee.core.contract import Agent, ApprovalCard, PlatformContext, Step
 from globee.core.db import transaction
 from globee.core.errors import InvalidInput, RejectedError, ResultUnknownError
 from globee.core.log import current_run
+from globee.core.models import Run
 from globee.core.states import RunStatus
 
 log = logging.getLogger(__name__)
@@ -31,13 +32,6 @@ class ResumeUnavailable(Exception):
 
 def _request_approval(card: ApprovalCard) -> str | None:
     return interrupt(asdict(card))["choice"]
-
-
-def _waiting_card(graph, config: dict) -> dict:
-    waiting = graph.get_state(config).interrupts
-    if not waiting:
-        raise ResumeUnavailable
-    return waiting[0].value
 
 
 class Runner:
@@ -66,14 +60,9 @@ class Runner:
 
     def card(self, run_id: UUID) -> dict:
         """승인을 기다리는 실행의 승인 카드."""
-        with self.db() as session:
-            run = store.get_run(session, run_id)
-        if run is None:
-            raise InvalidInput("없는 실행입니다")
-        if run.status != S.WAITING_APPROVAL:
-            raise AlreadyDecided
+        run = self._waiting_run(run_id)
         agent, ctx = self._load(run.installation_id)
-        return _waiting_card(*self._graph(agent, ctx, run_id))
+        return self._waiting_card(run_id, *self._graph(agent, ctx, run_id))
 
     def decide(
         self,
@@ -84,17 +73,12 @@ class Runner:
         reason: str | None = None,
     ) -> RunStatus:
         """승인하거나 거절한다. 승인하면 멈춘 곳부터 이어서 실행한다."""
-        with self.db() as session:
-            run = store.get_run(session, run_id)
-        if run is None:
-            raise InvalidInput("없는 실행입니다")
-        if run.status != S.WAITING_APPROVAL:
-            raise AlreadyDecided
-
+        run = self._waiting_run(run_id)
         if approved:  # 거절은 에이전트가 꺼져 있어도 할 수 있다
             agent, ctx = self._load(run.installation_id)
             graph, config = self._graph(agent, ctx, run_id)
-            if choice not in (_waiting_card(graph, config)["choices"] or [None]):
+            card = self._waiting_card(run_id, graph, config)
+            if choice not in (card["choices"] or [None]):
                 raise InvalidInput("고를 수 없는 값입니다")
 
         with self.db() as session:
@@ -119,12 +103,28 @@ class Runner:
             return new  # 그래프를 이어서 돌리지 않으므로 외부는 바뀌지 않는다
         return self._resume(agent, graph, config, run_id, choice)
 
+    def _waiting_run(self, run_id: UUID) -> Run:
+        with self.db() as session:
+            run = store.get_run(session, run_id)
+        if run is None:
+            raise InvalidInput("없는 실행입니다")
+        if run.status != S.WAITING_APPROVAL:
+            raise AlreadyDecided
+        return run
+
+    def _waiting_card(self, run_id: UUID, graph, config: dict) -> dict:
+        waiting = graph.get_state(config).interrupts
+        if not waiting:
+            self._waiting_run(run_id)  # 그 사이 다른 요청이 결정했으면 AlreadyDecided
+            raise ResumeUnavailable
+        return waiting[0].value
+
     def _load(self, installation_id: UUID) -> tuple[Agent, PlatformContext]:
         with self.db() as session:
             row = store.get_installation(session, installation_id)
-        agent = self.agents.get(row.agent) if row else None
-        if agent is None or not row.enabled:
+        if row is None or not row.enabled or row.agent not in self.agents:
             raise InvalidInput("설치되지 않았거나 꺼진 에이전트입니다")
+        agent = self.agents[row.agent]
         ctx = PlatformContext(
             workspace_id=str(row.workspace_id),
             installation_id=str(installation_id),
@@ -181,7 +181,8 @@ class Runner:
         except Exception as error:
             # shortcut: 자동으로 되돌리지 않고 사람에게 넘긴다. 향후에 보상을 붙인다
             with self.db() as session:
-                made = store.get_run(session, run_id).external_ids
+                run = store.get_run(session, run_id)
+            made = run is None or run.external_ids  # 모르면 만든 것으로 본다
             nothing_made = isinstance(error, RejectedError) and not made
             new = S.FAILED if nothing_made else S.MANUAL_REQUIRED
             return self._finish(run_id, S.EXECUTING, new, error)
@@ -208,7 +209,8 @@ class Runner:
         self, agent: Agent, ctx: PlatformContext, run_id: UUID, steps: list[Step]
     ) -> dict[str, str]:
         with self.db() as session:
-            if store.get_run(session, run_id).status != S.EXECUTING:
+            run = store.get_run(session, run_id)
+            if run is None or run.status != S.EXECUTING:
                 raise PermissionError("승인되지 않은 실행입니다")
 
         # 쓰기 전에 전부 확인한다. 허용되지 않은 Action이면 여기서 KeyError로 멈춘다
