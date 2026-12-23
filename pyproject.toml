@@ -3,7 +3,9 @@ name = "globee"
 version = "0.1.0"
 description = "글로비: AI 요정에게 스케쥴링 태스크를 맡기는 HITL 워크플로우 플랫폼"
 requires-python = ">=3.13,<3.14"
-dependencies = []
+dependencies = [
+    "pydantic>=2.14.4",
+]
 
 [dependency-groups]
 dev = [
