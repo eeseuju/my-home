@@ -1,0 +1,120 @@
+from contextlib import nullcontext
+from datetime import datetime, timedelta
+
+import pytest
+from pydantic import ValidationError
+
+from globee.agents.dog import DogAgent, DogConfig
+from globee.agents.dog.rules import SEOUL
+from globee.core.contract import Action
+from globee.core.errors import InvalidInput
+from globee.core.runner import Runner
+from globee.core.states import RunStatus as S
+from globee.core.store import get_run
+
+TEXT = "OO동 123-4 OO빌라 3층 투룸, 전용 49㎡, 전세 2억 9천"
+
+
+class FakeCalendar:
+    def __init__(self):
+        self.events = {}
+
+    def create_event_action(self):
+        def create(data, marker):
+            self.events[marker] = data
+            return marker
+
+        return Action(
+            name="calendar.create_event",
+            do=create,
+            undo=self.events.pop,
+            verify=lambda external_id: external_id in self.events,
+            find_existing=lambda marker: marker if marker in self.events else None,
+        )
+
+
+@pytest.fixture
+def calendar():
+    return FakeCalendar()
+
+
+@pytest.fixture
+def runner(conn, calendar):
+    def db():
+        return nullcontext(conn)
+
+    return Runner([DogAgent(calendar=lambda: calendar, db=db)], db=db)
+
+
+@pytest.fixture
+def installation(install):
+    return install(agent="dog")
+
+
+def test_listing_to_calendar(conn, runner, calendar, installation):
+    visit = (datetime.now(SEOUL) + timedelta(days=3)).replace(microsecond=0)
+    runner.submit(installation, {"text": TEXT, "visit_at": visit.isoformat()})
+    [run_id] = runner.run_pending(installation)
+
+    card = runner.card(run_id)
+    assert card["title"] == "🔴 위험 · OO동 OO빌라 · 전세 29,000만 원"
+    assert "가상 자료" in card["summary"][0]
+    assert "93.5%" in card["summary"][1]
+    assert calendar.events == {}  # 승인 전에는 아무것도 없다
+
+    assert runner.decide(run_id, approved=True, by="user-1") == S.SUCCEEDED
+    [event] = calendar.events.values()
+    assert event["title"] == "[전세] 🔴 위험 OO동 OO빌라 집보기"
+    assert datetime.fromisoformat(event["start"]) == visit
+    assert datetime.fromisoformat(event["end"]) == visit + timedelta(hours=1)
+
+
+def test_reject_makes_nothing(runner, calendar, installation):
+    runner.submit(installation, {"text": TEXT})
+    [run_id] = runner.run_pending(installation)
+
+    assert runner.decide(run_id, approved=False, by="user-1") == S.REJECTED
+    assert calendar.events == {}
+
+
+def test_same_listing_runs_once(runner, installation, install):
+    first = runner.submit(installation, {"text": TEXT})
+    assert len(runner.run_pending(installation)) == 1
+
+    assert runner.submit(installation, {"text": TEXT + "\n"}) == first
+    assert runner.run_pending(installation) == []
+    assert runner.run_pending(install("KANT", agent="dog")) == []
+
+
+def test_visit_passed_while_waiting(conn, monkeypatch, runner, calendar, installation):
+    runner.submit(installation, {"text": TEXT})
+    past = datetime(2020, 1, 1, tzinfo=SEOUL)
+    monkeypatch.setattr("globee.agents.dog.visit_time", lambda now, wanted: past)
+    [run_id] = runner.run_pending(installation)
+
+    assert runner.decide(run_id, approved=True, by="user-1") == S.FAILED
+    assert get_run(conn, run_id)["errors"] == ["RejectedError"]
+    assert calendar.events == {}
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"text": "  "},
+        {"text": "가" * 5001},
+        {"text": TEXT, "visit_at": "내일"},
+        {"text": TEXT, "visit_at": 20261226},
+        {"text": TEXT, "visit_at": "2020-01-01T11:00:00+09:00"},
+    ],
+)
+def test_bad_input_is_not_saved(conn, runner, installation, payload):
+    with pytest.raises(InvalidInput):
+        runner.submit(installation, payload)
+    assert conn.execute("select count(*) n from dog_listings").fetchone()["n"] == 0
+
+
+@pytest.mark.parametrize("config", [{"danger_ratio_pct": 90}, {"danger_ratio_pct": 65}])
+def test_loose_settings_are_refused(config):
+    with pytest.raises(ValidationError):
+        DogConfig(**config)

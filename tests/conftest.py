@@ -22,9 +22,9 @@ def conn():
 
 @pytest.fixture
 def install(conn):
-    """글로브를 만들고 연습용 에이전트를 설치하는 함수."""
+    """글로브를 만들고 에이전트를 설치하는 함수."""
 
-    def _install(name="my-home"):
+    def _install(name="my-home", agent="fake"):
         globe = conn.execute(
             "insert into workspaces (owner_user_id, name)"
             " values ('user-1', %s) returning id",
@@ -32,8 +32,8 @@ def install(conn):
         ).fetchone()
         return conn.execute(
             "insert into agent_installations (workspace_id, agent)"
-            " values (%s, 'fake') returning id",
-            [globe["id"]],
+            " values (%s, %s) returning id",
+            [globe["id"], agent],
         ).fetchone()["id"]
 
     return _install
