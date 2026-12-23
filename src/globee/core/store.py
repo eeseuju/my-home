@@ -1,10 +1,11 @@
-"""실행을 저장하고 읽는다. SQL CRUD는 이 파일에만 둔다."""
+"""실행과 승인을 저장하고 읽는다. SQL CRUD는 이 파일에만 둔다."""
 
 from uuid import UUID
 
 import psycopg
+from psycopg.types.json import Jsonb
 
-from globee.core.states import RunStatus
+from globee.core.states import InvalidTransition, RunStatus, check_transition
 
 
 def create_run(
@@ -32,3 +33,71 @@ def create_run(
 
 def get_run(conn: psycopg.Connection, run_id: UUID) -> dict | None:
     return conn.execute("select * from runs where id = %s", [run_id]).fetchone()
+
+
+def get_installation(conn: psycopg.Connection, installation_id: UUID) -> dict | None:
+    return conn.execute(
+        "select * from agent_installations where id = %s", [installation_id]
+    ).fetchone()
+
+
+def set_status(
+    conn: psycopg.Connection,
+    run_id: UUID,
+    now: RunStatus,
+    new: RunStatus,
+    actor: str = "core",
+    error: str | None = None,
+) -> None:
+    """지금 상태가 now일 때만 new로 바꾸고, 감사로그를 함께 남긴다."""
+    check_transition(now, new)
+    changed = conn.execute(
+        "update runs set status = %s, errors = errors || %s, updated_at = now()"
+        " where id = %s and status = %s",
+        [new, Jsonb([error] if error else []), run_id, now],
+    ).rowcount
+    if not changed:
+        raise InvalidTransition(f"{now} 상태가 아닙니다")
+    conn.execute(
+        "insert into audit (run_id, event, from_status, to_status, actor)"
+        " values (%s, 'status', %s, %s, %s)",
+        [run_id, now, new, actor],
+    )
+
+
+def save_external_id(
+    conn: psycopg.Connection, run_id: UUID, key: str, external_id: str
+) -> None:
+    conn.execute(
+        "update runs set external_ids = external_ids || %s, updated_at = now()"
+        " where id = %s",
+        [Jsonb({key: external_id}), run_id],
+    )
+
+
+def open_approval(conn: psycopg.Connection, run_id: UUID) -> None:
+    conn.execute(
+        "insert into approvals (run_id, expires_at)"
+        " values (%s, now() + interval '24 hours')",
+        [run_id],
+    )
+
+
+def save_decision(
+    conn: psycopg.Connection,
+    run_id: UUID,
+    decision: str,
+    by: str,
+    choice: str | None,
+    reason: str | None,
+) -> str | None:
+    """저장된 결정을 돌려준다. 24시간이 지났으면 expired, 이미 결정됐으면 None."""
+    row = conn.execute(
+        "update approvals set"
+        " decision = case when expires_at <= now() then 'expired' else %s end,"
+        " decided_by = %s, choice = %s, reason = %s, decided_at = now()"
+        " where run_id = %s and decision is null"
+        " returning decision",
+        [decision, by, choice, reason, run_id],
+    ).fetchone()
+    return row["decision"] if row else None

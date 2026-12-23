@@ -39,13 +39,21 @@ class ApprovalCard:
     choices: list[str] = field(default_factory=list)  # 비어 있으면 승인·거절만
 
 
+def _not_running(*args: Any) -> Any:
+    raise RuntimeError("실행 중인 그래프 안에서만 쓸 수 있습니다")
+
+
 @dataclass
 class PlatformContext:
-    """core가 에이전트에게 건네는 것. 승인·실행·알림 기능은 향후 추가."""
+    """core가 에이전트에게 건네는 것. 알림 기능은 향후 추가."""
 
     workspace_id: str
     installation_id: str
     config: BaseModel  # config_model로 검증을 마친 값
+    # 승인 카드를 보여 주고 멈춘다. 승인되면 고른 값(choice)을 돌려준다
+    request_approval: Callable[[ApprovalCard], str | None] = _not_running
+    # 승인된 Step을 순서대로 실행하고 external_id를 돌려준다
+    execute: Callable[[list[Step]], dict[str, str]] = _not_running
 
 
 @runtime_checkable
