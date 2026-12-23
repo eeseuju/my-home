@@ -1,7 +1,7 @@
 name: PR-Agent
 on:
   pull_request:
-    types: [opened, reopened, ready_for_review]
+    types: [opened, reopened, ready_for_review, synchronize] # synchronize: 새 커밋
   issue_comment:
     types: [created]
 
@@ -19,6 +19,9 @@ jobs:
        contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association))
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    concurrency: # 커밋을 연달아 올리면 마지막 것만 리뷰한다
+      group: pr-agent-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     permissions:
       contents: read
       issues: write
@@ -35,5 +38,13 @@ jobs:
           github_action_config.auto_review: "true"
           github_action_config.auto_describe: "false" # PR 본문을 바꾸지 않는다
           github_action_config.auto_improve: "false"
+          github_action_config.handle_push_trigger: "true"
+          github_action_config.push_commands: '["/review"]' # 안 적으면 /describe도 돈다
+          # 요약표에는 보안만 남긴다. 찾은 문제는 코드 줄에 따로 달린다
+          pr_reviewer.enable_risk_checks: "false"
+          pr_reviewer.require_ticket_analysis_review: "false"
+          pr_reviewer.require_estimate_effort_to_review: "false"
+          pr_reviewer.require_tests_review: "false"
+          pr_reviewer.enable_intro_text: "false"
           pr_reviewer.enable_review_labels_security: "false" # 라벨은 쓰지 않는다
           pr_reviewer.enable_review_labels_effort: "false"
