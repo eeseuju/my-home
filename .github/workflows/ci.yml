@@ -20,7 +20,11 @@ jobs:
       - run: uv run --locked ruff format --check src tests
       - run: uv run --locked mypy
       - run: uv run --locked lint-imports
-      - run: uv run --locked pytest --cov=globee --cov-report=term-missing
+      - name: 테스트와 커버리지 표 # 표는 실행의 Summary 화면에 나온다
+        run: |
+          echo "### 테스트 커버리지" >> "$GITHUB_STEP_SUMMARY"
+          uv run --locked pytest --cov=globee --cov-report=term-missing \
+            --cov-report="markdown-append:$GITHUB_STEP_SUMMARY"
 
     services:
       postgres: # 시험용 빈 DB. 끝나면 사라진다
