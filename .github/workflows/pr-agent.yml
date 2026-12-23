@@ -34,7 +34,7 @@ jobs:
           OPENAI_KEY: ${{ secrets.OPENAI_API_KEY }}
           config.model: gpt-6-luna
           config.fallback_models: "[]"
-          config.response_language: ko-KR
+          config.response_language: Korean # ko-KR로 쓰면 고정 문구의 커밋 링크가 깨진다
           github_action_config.auto_review: "true"
           github_action_config.auto_describe: "false" # PR 본문을 바꾸지 않는다
           github_action_config.auto_improve: "false"
