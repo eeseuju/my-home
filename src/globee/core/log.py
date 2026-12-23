@@ -17,9 +17,11 @@ def _add_run(record: logging.LogRecord) -> bool:
 def _hide_error_message(record: logging.LogRecord) -> bool:
     """오류 메시지에는 사용자가 쓴 글이 섞일 수 있어 종류와 위치만 남긴다."""
     if record.exc_info:
-        kind, _, trace = record.exc_info
+        _, error, trace = record.exc_info
         last = traceback.extract_tb(trace)[-1]
-        record.msg = f"{kind.__name__} ({Path(last.filename).name}:{last.lineno})"
+        record.msg = (
+            f"{type(error).__name__} ({Path(last.filename).name}:{last.lineno})"
+        )
         record.args, record.exc_info = (), None
     return True
 

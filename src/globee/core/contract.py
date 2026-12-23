@@ -13,7 +13,7 @@ class Action:
 
     name: str  # "calendar.create_event"
     do: Callable[[dict, str], str]  # (입력, 표식) -> external_id. 표식을 함께 남긴다
-    undo: Callable[[str], None]  # external_id로 되돌리기
+    undo: Callable[[str], object]  # external_id로 되돌리기. 돌려준 값은 쓰지 않는다
     verify: Callable[[str], bool]  # 지금 외부에 있는지 다시 조회
     find_existing: Callable[[str], str | None]  # 표식 -> external_id. 읽기만 한다
 
@@ -49,7 +49,7 @@ class PlatformContext:
 
     workspace_id: str
     installation_id: str
-    config: BaseModel  # config_model로 검증을 마친 값
+    config: Any  # config_model로 검증을 마친 값
     # 승인 카드를 보여 주고 멈춘다. 승인되면 고른 값(choice)을 돌려준다
     request_approval: Callable[[ApprovalCard], str | None] = _not_running
     # 승인된 Step을 순서대로 실행하고 external_id를 돌려준다
@@ -80,7 +80,7 @@ class Agent(Protocol):
         """LangGraph StateGraph를 만든다."""
         ...
 
-    def approval_card(self, state: dict) -> ApprovalCard: ...
+    def approval_card(self, state: Any) -> ApprovalCard: ...
 
     def actions(self, ctx: PlatformContext) -> dict[str, Action]:
         """허용된 외부 쓰기 목록. 키는 Action의 name과 같다."""

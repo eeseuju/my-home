@@ -18,6 +18,7 @@ jobs:
       - run: uv sync --locked
       - run: uv run --locked ruff check --output-format=github src tests
       - run: uv run --locked ruff format --check src tests
+      - run: uv run --locked mypy
       - run: uv run --locked lint-imports
       - run: uv run --locked pytest --cov=globee --cov-report=term-missing
 
