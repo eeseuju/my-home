@@ -100,7 +100,7 @@
 | 단계 | 에이전트 | 코드 이름 | 담당 | 실행 시점 | 외부 도구 |
 | --- | --- | --- | --- | --- | --- |
 | 1 | 전세사기탐지 | `dog` | 이승주 | 매물 접수 후 5분 스케줄 | 공공데이터(읽기), Google Calendar, Todoist |
-| 1 | [운동 에이전트](agents/workout/README.md) | `workout` | 이명지 | 매일 06:30 | Open-Meteo(읽기), Google Calendar, 메신저(시험: Discord) |
+| 1 | [운동 에이전트](src/globee/agents/workout/README.md) | `workout` | 이명지 | 매일 06:30 | Open-Meteo(읽기), Google Calendar, 메신저(시험: Discord) |
 | 1 | 냉장고지킴이 | `fridge` | 원정린 | 18:00쯤 레시피 제안, 유통기한 임박 | 미정 |
 | 2 | 모임코스매니저 | 미정 | 원정린 | 미정 | 미정 |
 | 2 | 프로젝트소생기 | `reviver` | 이승주 | 매일 09:00 또는 직접 실행 | GitHub, Linear, Discord (초안) |

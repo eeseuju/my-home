@@ -731,7 +731,7 @@ tests/adapters/
 ```
 
 - 웹 화면(기록 입력, 이번 주 현황, 몸무게, 설정)의 위치는 팀 웹 폴더가 생기면 정합니다.
-- 개인 README(`agents/workout/README.md`)도 코드 옆(`src/globee/agents/workout/`)으로 옮길지 팀과 정합니다.
+- 개인 README와 설계 문서는 코드 옆(`src/globee/agents/workout/`)에 둡니다.
 
 ## 테스트 계획
 
@@ -813,7 +813,7 @@ tests/adapters/
 - [x] 승인함·기록 입력 화면과 API: 내가 만들고 승주님이 리뷰
 - [ ] 냉장고 지킴이와 공유할 Neon 읽기 전용 뷰의 필드, wger 영양 일기 협업 여부 (정린님 확인 중)
 - [ ] 친밀도 계산을 플랫폼(웹)에 두는 것, 감소 수치
-- [ ] 웹 화면 폴더 위치, 개인 README 위치
+- [ ] 웹 화면 폴더 위치
 - [ ] `architecture.md`, 팀 README의 할 일 앱(Todoist)·햄스터·`agents/` 경로 표기를 고치는 시점
 - [ ] 캐릭터·글로브 이름 확정
 
