@@ -1,15 +1,22 @@
 """연습용 에이전트. 외부 도구 대신 메모리에 저장한다. 새 에이전트를 만들 때 견본으로 쓴다."""
 
+from typing import TypedDict
 from uuid import uuid4
 
+from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
-from globee.core.contract import Action, ApprovalCard, PlatformContext
+from globee.core.contract import Action, ApprovalCard, PlatformContext, Step
 from globee.core.errors import InvalidInput
 
 
 class FakeConfig(BaseModel):
     prefix: str = Field(default="[연습]", max_length=10)
+
+
+class FakeState(TypedDict, total=False):
+    item: dict  # collect가 돌려준 대상 하나
+    title: str  # 만들 메모 제목. 비어 있으면 할 일이 없다
 
 
 class FakeAgent:
@@ -27,18 +34,47 @@ class FakeAgent:
         text = payload.get("text")
         if not isinstance(text, str) or not text.strip():
             raise InvalidInput("text가 필요합니다")
-        item = {"id": uuid4().hex, "text": text.strip()}
+        item = {
+            "id": uuid4().hex,
+            "installation_id": ctx.installation_id,
+            "text": text.strip(),
+        }
         self.inbox.append(item)
         return item["id"]
 
     def collect(self, ctx: PlatformContext) -> list[dict]:
-        return list(self.inbox)
+        # 다른 글로브에 접수된 글을 가져오지 않는다
+        mine = ctx.installation_id
+        return [item for item in self.inbox if item["installation_id"] == mine]
 
     def business_key(self, item: dict) -> str:
         return item["id"]
 
-    def build_graph(self, ctx: PlatformContext):
-        raise NotImplementedError("U05에서 만든다")
+    def build_graph(self, ctx: PlatformContext) -> StateGraph:
+        def plan(state: FakeState) -> dict:
+            text = state["item"]["text"]
+            return {"title": "" if text == "할 일 없음" else text}
+
+        def approval(state: FakeState) -> dict:
+            # 재개하면 이 노드는 처음부터 다시 돈다. 여기서 외부에 쓰지 않는다
+            ctx.request_approval(self.approval_card(state))
+            return {}
+
+        def execute(state: FakeState) -> dict:
+            ctx.execute([Step("fake.create_note", {"title": state["title"]})])
+            return {}
+
+        graph = StateGraph(FakeState)
+        graph.add_node("plan", plan)
+        graph.add_node("approval", approval)
+        graph.add_node("execute", execute)
+        graph.add_edge(START, "plan")
+        graph.add_conditional_edges(
+            "plan", lambda state: "approval" if state["title"] else END
+        )
+        graph.add_edge("approval", "execute")
+        graph.add_edge("execute", END)
+        return graph
 
     def approval_card(self, state: dict) -> ApprovalCard:
         return ApprovalCard(
