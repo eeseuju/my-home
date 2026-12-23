@@ -1,7 +1,9 @@
 """서버 로그 설정. 키, 토큰, 연결 주소, 사용자가 쓴 글은 남기지 않는다."""
 
 import logging
+import traceback
 from contextvars import ContextVar
+from pathlib import Path
 
 # 지금 처리 중인 실행. 예: "dog:1a2b". 실행 밖에서는 "-"
 current_run: ContextVar[str] = ContextVar("current_run", default="-")
@@ -9,6 +11,16 @@ current_run: ContextVar[str] = ContextVar("current_run", default="-")
 
 def _add_run(record: logging.LogRecord) -> bool:
     record.run = current_run.get()
+    return True
+
+
+def _hide_error_message(record: logging.LogRecord) -> bool:
+    """오류 메시지에는 사용자가 쓴 글이 섞일 수 있어 종류와 위치만 남긴다."""
+    if record.exc_info:
+        kind, _, trace = record.exc_info
+        last = traceback.extract_tb(trace)[-1]
+        record.msg = f"{kind.__name__} ({Path(last.filename).name}:{last.lineno})"
+        record.args, record.exc_info = (), None
     return True
 
 
@@ -23,3 +35,4 @@ def setup_logging() -> None:
     logger = logging.getLogger("globee")
     logger.handlers = [handler]
     logger.setLevel(logging.INFO)
+    logging.getLogger("uvicorn.error").addFilter(_hide_error_message)
