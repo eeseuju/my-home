@@ -116,13 +116,14 @@ Everyday chores are scattered across many apps. Checking a single jeonse listing
 | Architecture and agent contract design | ✅ [docs/architecture.md](docs/architecture.md) |
 | core: contract, state transitions, error types | ✅ Done |
 | core: minimal runner (intake, business-key dedup, wait for approval and resume, re-check after execution) | ✅ Done |
-| Shared Neon tables and migrate | ✅ Done |
+| Shared Neon tables and migrate, SQLAlchemy 2.0 models | ✅ Done |
+| core: web API (globe list, intake, run list, approval card, approval decision) | ✅ Done (login with one test token; 403 if you do not own the globe) |
 | Google Calendar adapter | ✅ Done |
 | CI (Ruff, import direction check, pytest with coverage, Gitleaks) | ✅ Done |
 | Jeonse Fraud Detector first graph (sample listing → verdict → approval → calendar event) | 🚧 First integration |
 | Workout Agent | 🚧 Design done, not implemented |
 | Fridge Keeper | ⏳ Planned |
-| core: compensation, notifications (outbox), scheduler, automatic approval expiry, API, login (Keycloak) | ⏳ Planned |
+| core: compensation, notifications (outbox), scheduler, automatic approval expiry, login (Keycloak) | ⏳ Planned |
 | Web (3D globe, approval inbox, dashboard) | ⏳ Planned (only previous-concept prototype screens exist) |
 | T1–T8 scenario tests | ⏳ Planned |
 
@@ -131,9 +132,10 @@ Everyday chores are scattered across many apps. Checking a single jeonse listing
 
 * [![Python][Python-badge]][Python-url] 3.13, [uv](https://docs.astral.sh/uv/)
 * [![LangGraph][LangGraph-badge]][LangGraph-url]
-* [![PostgreSQL][Postgres-badge]][Postgres-url] [Neon](https://neon.tech), psycopg
+* [![FastAPI][FastAPI-badge]][FastAPI-url]
+* [![PostgreSQL][Postgres-badge]][Postgres-url] [Neon](https://neon.tech), [SQLAlchemy 2.0](https://docs.sqlalchemy.org/) (driver: psycopg)
 * [Pydantic](https://docs.pydantic.dev/): validation of settings and LLM output
-* Planned: [![FastAPI][FastAPI-badge]][FastAPI-url] [![React][React-badge]][React-url] [![Three.js][Three-badge]][Three-url] [React Three Fiber](https://r3f.docs.pmnd.rs/), Keycloak, Phoenix
+* Planned: [![React][React-badge]][React-url] [![Three.js][Three-badge]][Three-url] [React Three Fiber](https://r3f.docs.pmnd.rs/), Keycloak, Phoenix
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -254,11 +256,16 @@ These are the shared policies `core` will guarantee. Some are not implemented ye
    ```sh
    cp .env.example .env
    ```
-   The demo needs only these three values.
+   The demo and the API server need these four values.
    ```env
    DATABASE_URL=your-neon-url
    GOOGLE_SERVICE_ACCOUNT_FILE=./secrets/sa.json
    GOOGLE_CALENDAR_ID=xxxx@group.calendar.google.com
+   API_TEST_TOKEN=your-test-token   # only for the API server; at least 32 characters
+   ```
+   Create `API_TEST_TOKEN` with this command.
+   ```sh
+   uv run python -c "import secrets; print(secrets.token_urlsafe(32))"
    ```
 4. Create the tables. `core` tables are created first, then each agent's tables.
    ```sh
@@ -273,7 +280,9 @@ These are the shared policies `core` will guarantee. Some are not implemented ye
 <a id="usage"></a>
 ## Usage
 
-For now, a terminal demo walks the Jeonse Fraud Detector from intake to approval. **It uses a real DB and calendar**, so run it only against a test calendar.
+### Terminal demo
+
+A terminal demo walks the Jeonse Fraud Detector from intake to approval. **It uses a real DB and calendar**, so run it only against a test calendar.
 
 ```sh
 uv run --env-file .env python -m globee.demo "listing text"
@@ -285,6 +294,28 @@ uv run --env-file .env python -m globee.demo "listing text"
 4. It prints the final status, the external IDs it created, and the status changes in the audit log.
 
 Submitting the same text again creates no new run, because that business key was already handled.
+
+### API server
+
+This is the API the web UI will call. For now, login uses a single test token, and whoever holds it is treated as the demo user.
+
+```sh
+uv run --env-file .env uvicorn globee.main:app
+```
+
+Once the server is running, you can try the API at http://localhost:8000/docs. Requests need an `Authorization: Bearer <API_TEST_TOKEN>` header.
+
+| Path | Description |
+| --- | --- |
+| `GET /workspaces` | My globes |
+| `POST /workspaces/{ws}/agents/{name}/trigger` | Accept user input |
+| `GET /workspaces/{ws}/runs` | Runs, filterable by status |
+| `GET /approvals/{run_id}` | Approval card |
+| `POST /approvals/{run_id}/decision` | Approve or reject, with an optional `choice` |
+
+It returns 401 for a missing or wrong token, 403 if the globe is not yours, and 409 for an approval that was already decided.
+
+### Web UI
 
 The web UI is in progress. Below are prototype screens from the previous concept.
 
@@ -342,7 +373,8 @@ Results, marked as real calls or injected errors, will be recorded in `tests/sce
     - [x] Minimal runner, wait for approval and resume
     - [ ] Compensation runner, notifications (outbox), audit log export
     - [ ] Scheduler, automatic approval expiry
-    - [ ] API, login (Keycloak), per-globe permissions
+    - [x] Web API, per-globe permissions (test token)
+    - [ ] Login (Keycloak)
     - [ ] Postgres checkpointer for recovery after restart
 - [ ] Phase 1 agents: Jeonse Fraud Detector, Workout, Fridge Keeper + T1–T8 each
 - [ ] Web: 3D globe, approval inbox, dashboard
@@ -358,9 +390,10 @@ Results, marked as real calls or injected errors, will be recorded in `tests/sce
 
 ```text
 ├── src/globee/
-│   ├── core/          # contract, states, runner, store, DB, logging (later approvals, compensation, outbox, audit, scheduler, API)
+│   ├── core/          # contract, states, runner, store, DB and models (SQLAlchemy), API, logging (later compensation, outbox, scheduler)
 │   ├── agents/        # agent code; each owner edits only their folder (dog/, later workout/, fridge/ ...)
 │   ├── adapters/      # external tool connections (google_calendar.py, later todo/, messenger/ ...)
+│   ├── main.py        # API server (uvicorn globee.main:app)
 │   └── demo.py        # terminal demo
 ├── agents/            # per-agent docs (workout/README.md, design blueprint)
 ├── tests/             # core/, adapters/, agents/{name}/, later scenarios/ (T1–T8)

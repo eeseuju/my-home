@@ -9,7 +9,7 @@ Dec 23, 2026 · @myungji · 상태: 설계 (구현 전)
 ```mermaid
 flowchart LR
   OM[Open-Meteo<br/>현재 날씨] --> AD[adapters/open_meteo.py<br/>운동 에이전트와 같은 어댑터]
-  AD --> API["GET /api/weather<br/>(30분 캐시)"]
+  AD --> API["GET /workspaces/{ws}/weather<br/>(30분 캐시)"]
   API --> WEB[우리 웹]
   WEB --> G[스노우볼 안<br/>눈·비·꽃잎·낙엽]
   WEB --> W[방 창문<br/>낮/밤 · 구름 · 비 · 눈 · 성에]
@@ -70,7 +70,7 @@ flowchart LR
 ## 6. 할 일
 
 1. `src/globee/adapters/open_meteo.py`에 `current(lat, lon)` 추가 (운동 에이전트용 `hourly`와 함께)
-2. 백엔드 `GET /api/weather` + 30분 캐시 (#25 웹 API에 추가, 승주님과 공유)
+2. `core/weather.py` + `GET /workspaces/{ws}/weather` + 글로브별 30분 캐시 (core/api.py에 추가, 승주님과 공유)
 3. 웹: `weather_code` → 연출 타입 변환 함수 + 단위 테스트
 4. 스노우볼 입자(프로토타입에 이미 있음)에 연결, 방 창문 연출 추가
 
