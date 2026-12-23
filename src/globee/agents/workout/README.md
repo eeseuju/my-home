@@ -177,7 +177,7 @@ uv run pytest
 | T2 | 3일 공백 → 거절 | REJECTED, 외부 변경 없음, 거절 이유 저장 | 실제 |
 | T3 | 잘못된 기록 / 깨진 LLM 출력 | 재시도 2회 후 FAILED, 쓰기 없음 | 기록 실제, LLM 오류 주입 |
 | T4 | 같은 날 스케줄 2번 | 중복 없음 | 실제 |
-| T5 | 같은 승인 재전송 / 권한 없는 승인 | 재전송 거부 (`AlreadyDecided`), 권한 없는 승인 거부 (core 승인자 인증 후) | 실제 |
+| T5 | 같은 승인 재전송 / 권한 없는 승인 | 재전송 409, 내 글로브가 아닌 승인 403 (core API로 시험) | 실제 |
 | T6 | 날씨 timeout / 캘린더·디스코드 쓰기 결과 모름 | 날씨는 FAILED, 쓰기는 조회 후 판단 | 오류 주입 |
 | T7 | 일정 생성 후 카드 게시 실패 | 일정 삭제 후 재조회, COMPENSATED (core 보상 후) | 일정 생성·삭제 실제, 카드 실패 주입 |
 | T8 | 일정 삭제도 실패 | MANUAL_REQUIRED, 복구 절차 기록 | 오류 주입 |
@@ -208,7 +208,7 @@ uv run pytest
     - [ ] 주간·월간 어워즈 데이터
     - [ ] 냉장고 지킴이와 공유할 읽기 전용 뷰, wger 영양 일기 연결
 
-> 4일차에 T1~T8이 끝나지 않았으면 2단계는 멈추고 필수 기준부터 마칩니다. V2는 발제 기간이 끝난 뒤 진행합니다. T5의 권한 없는 승인과 T7은 core의 승인자 인증·보상 기능이 붙어야 증빙할 수 있습니다.
+> 4일차에 T1~T8이 끝나지 않았으면 2단계는 멈추고 필수 기준부터 마칩니다. V2는 발제 기간이 끝난 뒤 진행합니다. T7은 core의 보상 기능이 붙어야 증빙할 수 있습니다. T5의 권한 없는 승인은 core API(`#26`)의 글로브 주인 검사로 시험합니다.
 
 <p align="right">(<a href="#readme-top">맨 위로</a>)</p>
 
@@ -225,7 +225,7 @@ src/globee/agents/workout/
 ├── rules.py           # 판단·부위·슬롯·날씨 규칙 (순수 함수)
 ├── graph.py           # build_graph(ctx)
 ├── cards.py           # 승인 카드, 루틴 카드, 알림 문구
-├── store.py           # workout_* 테이블 읽기·쓰기
+├── models.py          # workout_* 테이블 (SQLAlchemy 모델, 탐지견과 같은 방식)
 ├── seed_exercises.py  # wger → workout_exercises
 └── sql/001_workout.sql
 src/globee/adapters/

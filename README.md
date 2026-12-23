@@ -116,13 +116,14 @@
 | 아키텍처·에이전트 계약 설계 | ✅ [docs/architecture.md](docs/architecture.md) |
 | core: 계약, 상태 전이, 오류 종류 | ✅ 완료 |
 | core: 최소 실행기 (접수, 업무 키 중복 방지, 승인 대기·재개, 실행 후 재조회) | ✅ 완료 |
-| Neon 공통 테이블과 migrate | ✅ 완료 |
+| Neon 공통 테이블과 migrate, SQLAlchemy 2.0 모델 | ✅ 완료 |
+| core: 웹용 API (글로브 목록, 접수, 실행 목록, 승인 카드, 승인 결정) | ✅ 완료 (시험용 토큰 1개로 로그인, 글로브 주인이 아니면 403) |
 | Google Calendar 어댑터 | ✅ 완료 |
 | CI (Ruff, import 방향 검사, pytest·커버리지, Gitleaks) | ✅ 완료 |
 | 전세사기탐지 첫 그래프 (가상 매물 → 판정 → 승인 → 캘린더 일정) | 🚧 1차 합치기 |
 | 운동 에이전트 | 🚧 설계 완료, 구현 전 |
 | 냉장고지킴이 | ⏳ 예정 |
-| core: 보상, 알림(outbox), 스케줄러, 승인 자동 만료, API, 로그인(Keycloak) | ⏳ 예정 |
+| core: 보상, 알림(outbox), 스케줄러, 승인 자동 만료, 로그인(Keycloak) | ⏳ 예정 |
 | 웹 (3D 글로브, 승인함, 종합 대시보드) | ⏳ 예정 (이전 컨셉 프로토타입 화면만 있음) |
 | T1~T8 시나리오 시험 | ⏳ 예정 |
 
@@ -131,9 +132,10 @@
 
 * [![Python][Python-badge]][Python-url] 3.13, [uv](https://docs.astral.sh/uv/)
 * [![LangGraph][LangGraph-badge]][LangGraph-url]
-* [![PostgreSQL][Postgres-badge]][Postgres-url] [Neon](https://neon.tech), psycopg
+* [![FastAPI][FastAPI-badge]][FastAPI-url]
+* [![PostgreSQL][Postgres-badge]][Postgres-url] [Neon](https://neon.tech), [SQLAlchemy 2.0](https://docs.sqlalchemy.org/) (드라이버: psycopg)
 * [Pydantic](https://docs.pydantic.dev/): 설정과 LLM 출력 검증
-* 예정: [![FastAPI][FastAPI-badge]][FastAPI-url] [![React][React-badge]][React-url] [![Three.js][Three-badge]][Three-url] [React Three Fiber](https://r3f.docs.pmnd.rs/), Keycloak, Phoenix
+* 예정: [![React][React-badge]][React-url] [![Three.js][Three-badge]][Three-url] [React Three Fiber](https://r3f.docs.pmnd.rs/), Keycloak, Phoenix
 
 <p align="right">(<a href="#readme-top">맨 위로</a>)</p>
 
@@ -254,11 +256,16 @@ flowchart LR
    ```sh
    cp .env.example .env
    ```
-   데모를 돌리는 데 꼭 필요한 값은 아래 세 개입니다.
+   데모와 API 서버에 꼭 필요한 값은 아래 네 개입니다.
    ```env
    DATABASE_URL=your-neon-url
    GOOGLE_SERVICE_ACCOUNT_FILE=./secrets/sa.json
    GOOGLE_CALENDAR_ID=xxxx@group.calendar.google.com
+   API_TEST_TOKEN=your-test-token   # API 서버를 켤 때만. 32자 이상
+   ```
+   `API_TEST_TOKEN`은 아래 명령으로 만듭니다.
+   ```sh
+   uv run python -c "import secrets; print(secrets.token_urlsafe(32))"
    ```
 4. 테이블을 만듭니다. `core`의 테이블을 먼저 만들고, 그다음 에이전트별 테이블을 만듭니다.
    ```sh
@@ -273,7 +280,9 @@ flowchart LR
 <a id="usage"></a>
 ## 사용법
 
-지금은 터미널 데모로 전세사기탐지의 접수부터 승인까지 해 볼 수 있습니다. **진짜 DB와 캘린더를 쓰니** 시험용 캘린더로만 돌립니다.
+### 터미널 데모
+
+전세사기탐지의 접수부터 승인까지 터미널에서 해 볼 수 있습니다. **진짜 DB와 캘린더를 쓰니** 시험용 캘린더로만 돌립니다.
 
 ```sh
 uv run --env-file .env python -m globee.demo "매물 글"
@@ -285,6 +294,28 @@ uv run --env-file .env python -m globee.demo "매물 글"
 4. 결과 상태, 만든 외부 ID, 감사로그의 상태 변화를 출력합니다.
 
 같은 글을 다시 넣으면 이미 처리한 업무라서 새 실행을 만들지 않습니다.
+
+### API 서버
+
+웹 화면이 부를 API입니다. 지금은 시험용 토큰 하나로 로그인하고, 그 토큰을 가진 사람을 데모 사용자로 봅니다.
+
+```sh
+uv run --env-file .env uvicorn globee.main:app
+```
+
+서버를 켠 뒤 http://localhost:8000/docs 에서 API를 직접 눌러 볼 수 있습니다. 요청에는 `Authorization: Bearer <API_TEST_TOKEN>` 헤더가 필요합니다.
+
+| 경로 | 설명 |
+| --- | --- |
+| `GET /workspaces` | 내 글로브 목록 |
+| `POST /workspaces/{ws}/agents/{name}/trigger` | 사용자 입력 접수 |
+| `GET /workspaces/{ws}/runs` | 실행 목록, 상태로 거르기 |
+| `GET /approvals/{run_id}` | 승인 카드 |
+| `POST /approvals/{run_id}/decision` | 승인·거절, 선택값(`choice`) |
+
+토큰이 없거나 틀리면 401, 내 글로브가 아니면 403, 이미 결정된 승인은 409를 돌려줍니다.
+
+### 웹 화면
 
 웹 화면은 준비 중입니다. 아래는 이전 컨셉으로 만든 프로토타입 화면입니다.
 
@@ -342,7 +373,8 @@ DB 테스트는 실행할 때마다 임시 schema를 만들고 끝나면 전부 
     - [x] 최소 실행기, 승인 대기·재개
     - [ ] 보상 실행기, 알림(outbox), 감사로그 내보내기
     - [ ] 스케줄러, 승인 자동 만료
-    - [ ] API, 로그인(Keycloak), 글로브별 권한
+    - [x] 웹용 API, 글로브별 권한 (시험용 토큰)
+    - [ ] 로그인(Keycloak)
     - [ ] Postgres Checkpointer로 재시작 후 복구
 - [ ] 1단계 에이전트: 전세사기탐지, 운동, 냉장고지킴이 + 각자 T1~T8
 - [ ] 웹: 3D 글로브, 승인함, 종합 대시보드
@@ -358,9 +390,10 @@ DB 테스트는 실행할 때마다 임시 schema를 만들고 끝나면 전부 
 
 ```text
 ├── src/globee/
-│   ├── core/          # 계약, 상태, 실행기, 저장소, DB, 로그 (이후 승인·보상·알림·감사·스케줄러·API)
+│   ├── core/          # 계약, 상태, 실행기, 저장소, DB·모델(SQLAlchemy), API, 로그 (이후 보상·알림·스케줄러)
 │   ├── agents/        # 에이전트 코드. 각자 자기 폴더만 (dog/, 이후 workout/, fridge/ ...)
 │   ├── adapters/      # 외부 도구 연결 (google_calendar.py, 이후 todo/, messenger/ ...)
+│   ├── main.py        # API 서버 (uvicorn globee.main:app)
 │   └── demo.py        # 터미널 데모
 ├── agents/            # 에이전트별 문서 (workout/README.md, 설계 블루프린트)
 ├── tests/             # core/, adapters/, agents/{name}/, 이후 scenarios/ (T1~T8)
