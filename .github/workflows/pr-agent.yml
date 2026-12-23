@@ -46,5 +46,6 @@ jobs:
           pr_reviewer.require_estimate_effort_to_review: "false"
           pr_reviewer.require_tests_review: "false"
           pr_reviewer.enable_intro_text: "false"
+          pr_reviewer.final_update_message: "false" # 리뷰할 때마다 알림 댓글을 달지 않는다
           pr_reviewer.enable_review_labels_security: "false" # 라벨은 쓰지 않는다
           pr_reviewer.enable_review_labels_effort: "false"
