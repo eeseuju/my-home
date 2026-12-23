@@ -1,0 +1,79 @@
+"""모든 에이전트가 지키는 약속."""
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any, Protocol, runtime_checkable
+
+from pydantic import BaseModel
+
+
+@dataclass
+class Action:
+    """외부 쓰기 하나. 승인 후에만 실행되고, 실패하면 역순으로 되돌린다."""
+
+    name: str  # "calendar.create_event"
+    do: Callable[[dict, str], str]  # (입력, 표식) -> external_id. 표식을 함께 남긴다
+    undo: Callable[[str], None]  # external_id로 되돌리기
+    verify: Callable[[str], bool]  # 지금 외부에 있는지 다시 조회
+    find_existing: Callable[[str], str | None]  # 표식 -> external_id. 읽기만 한다
+
+
+@dataclass
+class Step:
+    """실행할 Action 한 번. 예를 들어, 할 일 3개를 만들면 Step도 3개다."""
+
+    action: str  # Action의 name
+    input: dict
+    item: str = ""  # 같은 Action을 여러 번 할 때 구분값
+
+
+@dataclass
+class ApprovalCard:
+    """승인 화면에 보여 줄 내용."""
+
+    title: str
+    summary: list[str]  # 판단 근거 2~3줄
+    planned: list[str]  # 승인하면 생길 일
+    approve_label: str = "진행"
+    reject_label: str = "멈춤"
+    choices: list[str] = field(default_factory=list)  # 비어 있으면 승인·거절만
+
+
+@dataclass
+class PlatformContext:
+    """core가 에이전트에게 건네는 것. 승인·실행·알림 기능은 향후 추가."""
+
+    workspace_id: str
+    installation_id: str
+    config: BaseModel  # config_model로 검증을 마친 값
+
+
+@runtime_checkable
+class Agent(Protocol):
+    name: str  # 스코프 (e.g."dog")
+    title: str  # 스코프 타이틀 (e.g."전세사기탐지")
+    schedule: str | None  # cron. 정기 실행이 없으면 None
+    run_on_accept: bool  # 접수하면 바로 실행할지
+    config_model: type[BaseModel]  # 글로브마다 다르게 줄 설정
+
+    def accept(self, ctx: PlatformContext, payload: dict) -> str:
+        """입력을 검증해 저장하고 접수 ID를 돌려준다. 잘못되면 InvalidInput."""
+        ...
+
+    def collect(self, ctx: PlatformContext) -> list[dict]:
+        """새로 처리할 대상을 모은다."""
+        ...
+
+    def business_key(self, item: dict) -> str:
+        """같은 일을 두 번 하지 않게 구분하는 키."""
+        ...
+
+    def build_graph(self, ctx: PlatformContext) -> Any:
+        """LangGraph StateGraph를 만든다."""
+        ...
+
+    def approval_card(self, state: dict) -> ApprovalCard: ...
+
+    def actions(self, ctx: PlatformContext) -> dict[str, Action]:
+        """허용된 외부 쓰기 목록. 키는 Action의 name과 같다."""
+        ...
