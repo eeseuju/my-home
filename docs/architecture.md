@@ -1,51 +1,96 @@
-# 우리 집 (Agent House) — 아키텍처
+# 글로비 (Globee) — 통합 계획
 
-> 작성일: 2026-12-22 · 상태: 초안 (팀 확정 전)
-> 한 줄 요약: **집(플랫폼)이 승인·감사·알림·보상을 공통으로 제공하고, 에이전트(가구)는 정해진 계약만 지키면 꽂힌다.**
+> 작성일: 2026-12-23 · 기준: 팀 노션 "글로비 통합 계획"
+> 한 줄 요약: **플랫폼이 승인·감사·알림·보상을 공통으로 제공하고, 에이전트는 정해진 계약만 지키면 어느 스노우글로브에나 붙는다.**
+
+> [!NOTE]
+> 이 문서는 **목표 구조**입니다. 아직 코드에 없는 부분은 [0. 지금 코드와 다른 점](#0-지금-코드와-다른-점)에 모았습니다.
+
+---
+
+## 0. 지금 코드와 다른 점
+
+`dev` 기준(`4be583f`)으로 코드에 있는 것과 이 문서의 목표를 비교했습니다.
+
+| 항목 | 지금 코드 | 이 문서의 목표 |
+| --- | --- | --- |
+| core 모듈 | `contract`, `states`, `errors`, `runner`, `store`, `db`, `log` | `registry`, `approvals`, `auth`, `compensation`, `outbox`, `audit`, `scheduler`, `api` 추가 |
+| `PlatformContext` | `workspace_id`, `installation_id`, `config`, `request_approval`, `execute` | `audit`, `notify` 추가 |
+| 실행 중 오류 | 자동으로 되돌리지 않고 `MANUAL_REQUIRED`로 사람에게 넘김 | `COMPENSATING`에서 역순으로 되돌리기 |
+| 승인 만료 | 24시간이 지난 뒤 결정을 보내면 `EXPIRED`. 아무도 결정하지 않으면 `WAITING_APPROVAL`에 그대로 남음 | 24시간 뒤 스스로 `EXPIRED` |
+| 캘린더 어댑터 | `adapters/google_calendar.py` 한 파일 | `adapters/calendar/`(`port.py`, `google.py`) |
+| 등록된 에이전트 | `dog` 하나 (`AGENTS = [DogAgent()]`) | `dog`, `workout`, `fridge`, `reviver`, `forge` |
+| Checkpointer | 메모리 방식 | Postgres 방식 |
 
 ---
 
 ## 1. 개념
 
-| 비유 | 실제 | 담당 |
+| 화면의 말 | 코드 이름 | 뜻 |
 | --- | --- | --- |
-| 집 | 공통 플랫폼 (`platform/`) + 3D 랜딩 (`web/`) | 공동 |
-| 강아지 (하트 쿠션) | 전세사기 탐지견 에이전트 (`agents/dog/`) | 승주님 |
-| 펭귄 냉장고 | 냉장고 지킴이 펭귄: 유통기한·음식 관리 에이전트 (`agents/fridge/`) | 주스틴 |
-| 햄스터 (책상 위 쳇바퀴) | 작심삼일 햄스터: 내가 등록한 운동의 3일 공백·주간 목표를 지키는 운동 코치 (`agents/workout/`) | 나 |
+| 스노우글로브 | `Workspace` | 집, 회사 같은 공간 |
+| 에이전트 종류 | `Agent` (계약을 구현한 코드) | 탐지견의 코드. 한 번만 만든다 |
+| 글로브 안의 요정 | `AgentInstallation` | 특정 글로브에 설치된 탐지견과 그 설정 |
 
-- 평가용 대표 Use Case: **전세사기 탐지견** (외부 도구 3종, HITL, 보상, T1~T8 전체 증빙) — 팀 확정 필요
-- 펭귄 냉장고·햄스터는 같은 플랫폼 기능(승인, 카톡, 감사, 보상)을 재사용한다는 것을 시나리오 2~3개로 보여 준다
+| phase | agent | code name | owner | trigger | integrations |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 전세사기탐지 | `dog` | 이승주 | 매물 접수 후 5분 스케줄 | 공공데이터(읽기), Calendar, Todoist |
+| 1 | 운동에이전트 | `workout` | 이명지 | 매일 06:30 | Open-Meteo(읽기), Calendar, 메신저 |
+| 1 | 냉장고지킴이 | `fridge` | 원정린 | 18:00쯤 레시피 제안, 유통기한 임박 | |
+| 2 | 모임코스매니저 | | 원정린 | | |
+| 2 | 프로젝트소생기 | `reviver` | 이승주 | 매일 09:00 또는 직접 실행 | GitHub(활동 읽기, 기록 쓰기), Linear, Discord (초안) |
+| 2 | 멘탈리티제련소 | `forge` | 이승주 | 웹에서 글 제출 | Todoist, Calendar, Discord 고지서 (초안) |
+
+### 에이전트 통합 전체 흐름
 
 ```mermaid
 flowchart LR
-  subgraph Web["web/ (3D 우리 집)"]
-    M1[강아지 Model+Panel]
-    M2[펭귄 냉장고 Model+Panel]
-    M3[햄스터 Model+Panel]
+  U["사용자"] --> WEB["web/<br/>3D 글로브, 승인함, 종합 대시보드"]
+  WEB --> KC["Keycloak"]
+  WEB --> API["core/api.py"]
+  subgraph Platform["core/"]
+    API --> RUN["runner 실행·재개"]
+    SCH["scheduler"] --> RUN
+    APR["approvals 승인"]
+    CMP["compensation 되돌리기"]
+    OUT["outbox 알림"]
+    AUD["audit 감사로그"]
   end
-  subgraph Platform["platform/ (집)"]
-    API[api.py /agents/...]
-    RUN[runner.py 그래프 실행·재개]
-    APR[approvals.py 승인 토큰·확인 페이지]
-    OUT[outbox.py 카톡·방해 금지]
-    AUD[audit.py 감사로그]
-    CMP[compensation.py do/undo]
-    SCH[scheduler.py 순찰]
+  subgraph Agents["agents/"]
+    A1["dog"]
+    A2["workout"]
+    A3["fridge"]
+    A4["reviver"]
+    A5["forge"]
   end
-  subgraph Agents["agents/ (가구)"]
-    A1[dog]
-    A2[fridge]
-    A3[workout]
-  end
-  ADP[adapters/ 외부 도구]
-  Web --> API
-  API --> RUN
-  SCH --> RUN
-  RUN --> A1 & A2 & A3
-  A1 & A2 & A3 -->|ctx 로만 접근| APR & OUT & AUD & CMP
-  CMP --> ADP
+  RUN --> Agents
+  Agents -->|ctx로만 접근| APR & CMP & OUT & AUD
+  CMP --> ADP["adapters/ 외부 도구"]
   OUT --> ADP
+  Platform --> DB[("Neon")]
+```
+
+### 모든 에이전트 공통 흐름
+
+```mermaid
+flowchart LR
+  T["시작: 사용자 입력, 스케줄"] --> D{"이미 처리한 업무 키인가?"}
+  D -- "예" --> X["기존 실행 반환"]
+  D -- "아니요" --> C["정보 모으기"]
+  C --> L["LLM: 구조화"]
+  L -- "검증 실패, 재시도 소진" --> FA["FAILED"]
+  L --> R{"규칙: 할 일이 있나?"}
+  R -- "없음" --> S["SKIPPED"]
+  R -- "있음" --> W["WAITING_APPROVAL"]
+  W --> H{"사람의 결정"}
+  H -- "거절" --> E1["REJECTED"]
+  H -- "24시간 무응답" --> E2["EXPIRED"]
+  H -- "승인" --> A["EXECUTING: Action을 순서대로 실행"]
+  A -- "모두 성공, 재조회 확인" --> OK["SUCCEEDED"]
+  A -- "중간 실패" --> B["COMPENSATING: 역순으로 되돌리기"]
+  B -- "되돌림 확인" --> F["COMPENSATED"]
+  B -- "되돌리기 실패" --> M["MANUAL_REQUIRED"]
+  A -- "결과를 알 수 없음" --> M
 ```
 
 ---
@@ -53,221 +98,276 @@ flowchart LR
 ## 2. 폴더 구조
 
 ```text
-house/
-├── platform/              # 집: 공통 (에이전트 이름을 모름)
-│   ├── contract.py        # 에이전트 계약 (Agent, Action, ApprovalCard)
-│   ├── registry.py        # 에이전트 등록·조회
-│   ├── runner.py          # LangGraph 실행, Checkpointer, 승인 후 재개
-│   ├── approvals.py       # 승인 토큰 발급·검증, 확인 페이지
-│   ├── outbox.py          # 카톡 발송, 방해 금지(23:00~08:00), 재시도
-│   ├── audit.py           # 실행별 JSONL 감사로그
-│   ├── compensation.py    # do/undo 실행기, 보상 실패 → MANUAL_REQUIRED
-│   ├── scheduler.py       # 에이전트별 순찰 (회차 키)
-│   └── api.py             # /agents/{name}/... 공통 라우터
-├── agents/                # 가구: 각자 자기 폴더만 수정
-│   ├── __init__.py        # AGENTS = [DogAgent(), FridgeAgent(), WorkoutAgent()]
-│   ├── dog/               # graph.py, state.py, rules.py, prompts.py
-│   ├── fridge/
-│   └── workout/           # graph.py, state.py, rules.py (3일 경보·슬롯 선택), prompts.py
-├── adapters/              # 외부 도구 어댑터 (공유)
-│   ├── public_data.py     # 국토부 실거래가·건축물대장, 식약처
-│   ├── calendar.py        # Google Calendar (일정 읽기·쓰기)
-│   ├── todo/              # 할 일 앱 (교체 가능)
-│   │   ├── port.py        # TodoPort 인터페이스
-│   │   ├── todoist.py     # 기본 구현
-│   │   └── house_todo.py  # 팀 자체 할 일 서비스 (만들면 추가)
-│   └── kakao.py
-├── web/                   # 3D 집 (React Three Fiber + drei)
-│   └── agents/{name}/Model.jsx, Panel.jsx
-└── tests/
-    ├── platform/          # 가짜 에이전트로 승인·중복·보상·만료 검증
-    ├── agents/{name}/     # 에이전트별 추출·판정 로직
-    └── scenarios/         # T1~T8 (대표 Use Case)
+my-home/
+├── src/globee/
+│   ├── core/                # 공통. 에이전트 이름을 모른다
+│   │   ├── contract.py      # Agent, Action, ApprovalCard, PlatformContext
+│   │   ├── states.py        # RunStatus와 허용된 상태 전이
+│   │   ├── registry.py      # 등록된 에이전트 조회
+│   │   ├── db.py            # Neon 연결, 공통 테이블
+│   │   ├── runner.py        # 실행, Checkpointer, 승인 후 재개
+│   │   ├── approvals.py     # 승인·거절·만료
+│   │   ├── auth.py          # Keycloak 토큰 검사, 글로브별 권한
+│   │   ├── compensation.py  # do/undo/verify 실행기
+│   │   ├── outbox.py        # 알림 발송, 방해 금지, 재시도
+│   │   ├── audit.py         # 감사로그
+│   │   ├── scheduler.py     # 설치별 정기 실행
+│   │   └── api.py           # /agents/{name}/... 공통 라우터
+│   ├── agents/              # 각자 자기 폴더만 수정
+│   │   ├── __init__.py      # AGENTS 등록 목록
+│   │   ├── dog/             # state, schema, prompts, rules, graph, cards, store
+│   │   ├── workout/
+│   │   ├── fridge/
+│   │   ├── reviver/
+│   │   └── forge/
+│   └── adapters/            # 외부 도구 연결 (공유)
+│       ├── public_data.py
+│       ├── calendar/        # port.py, google.py
+│       ├── todo/            # port.py, todoist.py
+│       └── messenger/       # port.py, discord.py
+├── web/                     # React Three Fiber, 승인함, 대시보드
+├── tests/                   # core/, agents/{name}/, scenarios/ (T1~T8)
+└── docs/                    # problem, architecture, tool-contracts, runbook
 ```
 
 ### 규칙
-1. **에이전트끼리 import 금지.** `agents/dog`는 `agents/fridge`를 모른다.
-2. **플랫폼은 에이전트 이름을 모른다.** `registry`에 등록된 목록만 돈다.
-3. **외부 쓰기는 반드시 `Action`(do/undo/verify)으로만.** 에이전트가 어댑터를 직접 호출해 쓰지 않는다. 그래야 승인·감사·보상이 자동으로 붙는다.
-4. **외부 변경 전에는 반드시 `ctx.request_approval`.** 승인 전 쓰기 금지.
-5. **중요한 분기(위험 등급, 폐기 판정 등)는 규칙 코드.** LLM은 추출·문장 작성만.
+
+1. 에이전트끼리 import하지 않는다.
+2. 플랫폼은 에이전트 이름을 모른다. 등록된 목록만 돈다.
+3. 외부 쓰기는 `Action`(do/undo/verify)으로만 한다. 그래야 승인·감사·보상이 붙는다.
+4. 외부 변경 전에는 반드시 승인받는다. 어떤 설정으로도 끌 수 없다.
+5. 중요한 분기는 규칙 코드가 정한다. LLM은 추출과 문장 정리만 맡는다.
+6. `rules.py`는 LangGraph·DB·외부 API를 모른다.
+   - 흐름은 `graph.py`, 연결은 `adapters/`가 맡는다.
+7. 코드에 `if 글로브 == "회사"`를 쓰지 않는다.
+   - 설정값 → 규칙 교체 → 새 에이전트 순서로 해결한다.
 
 ---
 
-## 3. 에이전트 계약 (`platform/contract.py`)
+## 3. 에이전트 계약 (`core/contract.py`)
 
 ```python
-from dataclasses import dataclass, field
-from typing import Any, Callable, Protocol
-
 @dataclass
 class Action:
-    """외부 쓰기 하나. 승인 후에만 실행되고, 실패 시 역순으로 undo된다."""
-    name: str                                  # "calendar.create_event"
-    do: Callable[[dict], str]                  # params -> external_id
-    undo: Callable[[str], None]                # external_id -> None (보상)
-    verify: Callable[[str], bool]              # external_id -> 실제 반영됐는지 재조회
-    find_existing: Callable[[str], str | None] # business_key -> 이미 있으면 external_id (중복 방지)
+    """외부 쓰기 하나. 승인 후에만 실행되고, 실패하면 역순으로 되돌린다."""
+    name: str                                   # "calendar.create_event"
+    do: Callable[[dict, str], str]              # (입력, 표식) -> external_id. 표식을 함께 남긴다
+    undo: Callable[[str], None]                 # 되돌리기
+    verify: Callable[[str], bool]               # 지금 외부에 있는지 재조회
+    find_existing: Callable[[str], str | None]  # 표식 -> 이미 만든 external_id. 확인할 수 없으면 LookupUnavailable
+
+@dataclass
+class Step:
+    """실행할 Action 한 번. 할 일 3개를 만들면 Step도 3개다."""
+    action: str                   # "todo.create_task"
+    input: dict
+    item: str = ""                # 같은 Action을 여러 번 할 때 구분값 (순번, 이슈 ID)
 
 @dataclass
 class ApprovalCard:
-    """카톡 카드와 확인 페이지에 보일 내용. 되돌릴 수 없으니 요약만."""
-    title: str                                 # "천호동 OO빌라 · 위험"
-    summary: list[str]                         # 근거 2~3줄, 주소는 동 단위까지
-    planned: list[str]                         # "토 11:00 집보기 일정 생성"
+    title: str
+    summary: list[str]            # 판단 근거 2~3줄
+    planned: list[str]            # 승인하면 만들어질 것
     approve_label: str = "진행"
     reject_label: str = "멈춤"
+    choices: list[str] = field(default_factory=list)  # 비어 있으면 승인·거절만
 
 class Agent(Protocol):
-    name: str                                  # "dog"
-    title: str                                 # "전세사기 탐지견"
-    schedule: str | None                       # "*/5 * * * *" 또는 None
+    name: str                     # "dog"
+    title: str                    # "전세사기탐지"
+    schedule: str | None          # cron 또는 None
+    run_on_accept: bool           # 접수하면 바로 실행할지. 탐지견은 False(5분 스케줄), 제련소는 True
+    config_model: type[BaseModel] # 글로브마다 다르게 줄 설정과 허용 범위
 
-    def collect(self) -> list[dict]: ...                 # 새로 처리할 대상
-    def business_key(self, item: dict) -> str: ...       # 업무 키 (중복 방지)
-    def build_graph(self, ctx: "PlatformContext"): ...   # LangGraph StateGraph
+    def accept(self, ctx, payload: dict) -> str: ... # 사용자 입력을 검증해 내 테이블에 저장, 접수 ID 반환
+    def collect(self, ctx) -> list[dict]: ...        # 새로 처리할 대상
+    def business_key(self, item: dict) -> str: ...   # 중복 확인용 업무 키
+    def build_graph(self, ctx): ...                  # StateGraph
     def approval_card(self, state: dict) -> ApprovalCard: ...
-    def actions(self) -> dict[str, Action]: ...          # 허용된 쓰기 목록
+    def actions(self, ctx) -> dict[str, Action]: ... # 허용된 쓰기 목록
 ```
 
-### 할 일 어댑터 (`adapters/todo/port.py`)
+- `verify`는 "지금 있는가"만 답한다. 만든 뒤에는 `True`, 되돌린 뒤에는 `False`여야 정상이다.
+- 표식은 `run_id` 또는 `run_id:item`이다. `do`는 만들 때 이 표식을 외부에 함께 남긴다. `find_existing`은 읽기만 한다. "없음"은 `None`, "확인할 수 없음"은 예외 `LookupUnavailable`로 구분하며 예외면 `MANUAL_REQUIRED`가 된다.
+- `choices`가 있으면 승인할 때 그중 하나를 함께 보내고 서버가 허용된 값인지 다시 검사한다. 소생기의 부활·연명·정리, 운동의 "가볍게"가 여기에 해당한다.
+- 사용자 입력이 없는 에이전트의 `accept`는 "지원하지 않음"으로 거절한다. `run_on_accept`가 참이면 플랫폼이 접수 직후 `collect`를 한 번 불러 실행을 만들고, 거짓이면 다음 스케줄까지 기다린다.
+- 대시보드용 카드 변환은 선택 기능으로 추가한다. 지금 계약에는 넣지 않는다.
 
-할 일 앱은 바뀔 수 있어서 에이전트는 구현이 아니라 인터페이스만 씁니다. `TODO_PROVIDER` 값으로 구현을 고릅니다.
+---
 
-```python
-class TodoPort(Protocol):
-    def create(self, title: str, due: str | None, key: str) -> str: ...   # key = run_id 표식, external_id 반환
-    def delete(self, task_id: str) -> None: ...                           # 보상
-    def get(self, task_id: str) -> dict | None: ...                       # verify
-    def find_by_key(self, key: str) -> str | None: ...                    # 중복 방지 (find_existing)
-    def completed_since(self, since: str) -> list[dict]: ...              # 완료 체크 → 운동 기록
-
-# adapters/todo/todoist.py   TodoistTodo(TodoPort)    기본
-# adapters/todo/house_todo.py HouseTodo(TodoPort)     팀 자체 할 일 서비스를 만들면 추가
-```
-
-- 자체 서비스는 외부 도구 3종에 들어가지 않을 수 있음 → 튜터님 확인 전까지 기본은 Todoist
-- 실서비스의 비공개 API를 분석해 호출하지 않음. 외부 서비스는 공식 공개 API만
-
-## 4. 플랫폼 컨텍스트 (`platform/runner.py`)
+## 4. 플랫폼 컨텍스트
 
 ```python
 @dataclass
 class PlatformContext:
-    audit: "Audit"                      # ctx.audit.log(node=..., event=..., data=...)
-    request_approval: Callable          # interrupt() + 카톡 승인 요청 카드 발송
-    execute: Callable                   # actions를 순서대로 실행, 실패 시 역순 undo → verify
-    notify: Callable                    # 마지막 알림 (outbox 경유, 실패해도 롤백 없음)
+    workspace_id: str
+    installation_id: str
+    config: BaseModel            # config_model로 검증을 마친 값
+    audit: Audit
+    request_approval: Callable   # 멈추고 승인 요청
+    execute: Callable            # Step 목록을 순서대로 실행, 실패 시 역순 되돌리기
+    notify: Callable             # outbox를 거쳐 알림
 ```
 
-### 에이전트 그래프 예시 (탐지견)
-
-```python
-def build_graph(ctx):
-    g = StateGraph(DogState)
-    g.add_node("extract", extract_listing)     # LLM 구조화 추출 + 스키마 검증
-    g.add_node("check", check_risk)            # 공공데이터 조회 + 규칙 판정
-    g.add_node("approve", ctx.request_approval)
-    g.add_node("apply", lambda s: ctx.execute(s, ["calendar.create_event", "todo.create_task"]))
-    g.add_node("notify", ctx.notify)
-    # extract → check → approve → (승인) apply → notify / (거절) END
-    return g
-```
-
-### 에이전트 그래프 예시 (작심삼일 햄스터)
-
-```python
-def build_graph(ctx):
-    g = StateGraph(WorkoutState)
-    g.add_node("collect", collect_week)        # 등록 종목, 7일 기록, 캘린더 일정, 완료한 할 일
-    g.add_node("extract", classify_sessions)   # LLM: 캘린더 제목·메모 → {activity, minutes, date} + 스키마 검증
-    g.add_node("decide", decide_nudge)         # 규칙: 3일 공백 / 주간 목표 미달 → 빈 시간·종목 선택
-    g.add_node("approve", ctx.request_approval)
-    g.add_node("apply", lambda s: ctx.execute(s, ["calendar.create_event", "todo.create_task"]))
-    g.add_node("notify", ctx.notify)
-    # collect → extract → decide → (순항) END[SKIPPED] / (경보) approve → (승인) apply → notify / (거절) END
-    return g
-```
-
-```mermaid
-flowchart LR
-  S[08:30 스케줄] --> C[수집: 종목·7일 기록·캘린더·완료 할 일]
-  C --> E[LLM 분류·추출 + 스키마 검증]
-  E -->|검증 실패 2회| F[FAILED]
-  E --> D{규칙: 3일 공백 또는 주간 미달?}
-  D -->|아니오| K[SKIPPED, 알림 없음]
-  D -->|예| A[승인 대기 · 카톡 카드]
-  A -->|거절| R[REJECTED]
-  A -->|24시간 무응답| X[EXPIRED]
-  A -->|승인| P[Calendar 일정 생성]
-  P --> T[할 일 생성]
-  T -->|성공| V[재조회 → SUCCEEDED → 카톡 완료]
-  T -->|실패| U[일정 삭제 → COMPENSATED]
-  U -->|삭제도 실패| M[MANUAL_REQUIRED]
-```
-
-| 판단 규칙 | 내용 |
-| --- | --- |
-| 3일 경보 | 마지막 운동 뒤 3일째까지 기록 없음 |
-| 주간 목표 | 종목별 또는 전체 주 N회 |
-| 예약형 (PT·필라테스) | 캘린더 예약을 운동으로 세고 새 일정 제안 안 함 |
-| 자율형 / 긴 운동 | 빈 시간 30~60분 / 주말 반나절 |
-| 종목 고르기 | 가장 오래 안 한 종목부터 |
-| 하루 한 번 | business_key = 날짜 (`workout:2026-12-22`) |
+> [!WARNING]
+> LangGraph는 승인 후 재개할 때 멈췄던 노드를 처음부터 다시 실행한다. 승인 노드 안에서 멈추기 전에 외부 쓰기나 알림을 직접 하지 않는다. 승인 요청 알림은 `outbox`에 실행당 한 번만 등록되게 한다.
 
 ---
 
 ## 5. 상태와 저장소
 
+### 상태 전이
+
+아래 표에 없는 상태(`SUCCEEDED`, `SKIPPED`, `REJECTED`, `EXPIRED`, `FAILED`, `COMPENSATED`, `MANUAL_REQUIRED`)는 끝난 상태다.
+
+| 지금 | 다음으로 갈 수 있는 상태 |
+| --- | --- |
+| `RECEIVED` | `VALIDATED`, `FAILED` |
+| `VALIDATED` | `PLANNED`, `SKIPPED`, `FAILED` |
+| `PLANNED` | `WAITING_APPROVAL`, `SKIPPED`, `FAILED` |
+| `WAITING_APPROVAL` | `EXECUTING`, `REJECTED`, `EXPIRED` |
+| `EXECUTING` | `SUCCEEDED`, `FAILED`(아무것도 만들지 못한 것이 확실할 때), `COMPENSATING`, `MANUAL_REQUIRED` |
+| `COMPENSATING` | `COMPENSATED`, `MANUAL_REQUIRED` |
+
+### 공통 테이블
+
+```mermaid
+erDiagram
+  workspaces ||--o{ agent_installations : "설치"
+  agent_installations ||--o{ runs : "실행"
+  runs ||--o| approvals : "승인"
+  runs ||--o{ outbox : "알림"
+  runs ||--o{ audit : "감사로그"
+  workspaces {
+    uuid id PK
+    text owner_user_id "Keycloak 사용자 ID, 글로브 주인"
+    text name
+  }
+  agent_installations {
+    uuid id PK
+    uuid workspace_id FK
+    text agent "dog"
+    jsonb config "키 값은 넣지 않음"
+    boolean enabled
+  }
+  runs {
+    uuid id PK
+    uuid installation_id FK
+    text business_key
+    int attempt "다시 실행할 때 1씩 증가"
+    text status
+    jsonb external_ids
+    jsonb errors
+    timestamptz created_at
+    timestamptz updated_at
+  }
+  approvals {
+    uuid run_id PK
+    text decision "approved, rejected, expired"
+    text choice "선택지가 있을 때만"
+    text decided_by
+    text reason
+    timestamptz expires_at
+    timestamptz decided_at
+  }
+  outbox {
+    uuid id PK
+    uuid run_id FK
+    text kind "approval_request, result"
+    jsonb payload
+    text status "pending, sent, failed"
+    int tries
+  }
+  audit {
+    bigint id PK
+    uuid run_id FK
+    timestamptz at
+    text node
+    text event
+    text from_status
+    text to_status
+    text actor
+    jsonb detail "마스킹한 내용"
+  }
+```
+
 | 항목 | 규칙 |
 | --- | --- |
-| thread_id | `"{agent}:{business_key}"` (예: `dog:천호동-OO빌라-29000`) → 같은 Checkpointer에서도 섞이지 않음 |
-| BaseState (플랫폼 관리) | `run_id`, `agent`, `status`, `approval`, `completed_actions`, `external_ids`, `errors`, `retry_count`, `compensation` |
-| 에이전트 상태 | BaseState 상속 후 추가 (dog: `listing`, `risk` / workout: `activities`, `sessions`, `last_done`, `plan` / fridge: `items`) |
-| DB 테이블 | 공용 `runs`, `approvals`, `outbox`, `audit` + `agent` 컬럼으로 구분 |
+| `thread_id` | `{agent}:{run_id}` |
+| 중복 실행 | `(installation_id, business_key, attempt)`를 유일하게. 자동 실행은 항상 `attempt = 1`이라 같은 업무가 두 번 생기지 않는다. 사용자가 직접 "다시 실행"할 때만 늘린다 |
+| 중복 승인 | `WAITING_APPROVAL`인 실행만 `EXECUTING`으로 바꾸는 갱신을 한 번에 처리하고, 바뀐 행이 없으면 거부 |
+| 중복 알림 | `(run_id, kind)`를 유일하게 |
+| 에이전트 테이블 | 이름은 `{agent}_*`, `installation_id`를 반드시 둔다 |
+| 에이전트 상태 | `BaseState`(run_id, agent, status, approval, completed_actions, external_ids, errors, retry_count, compensation)를 상속 |
+| 도구 키 | 실제 값은 `.env`. DB에는 연결 이름만 |
+| Checkpointer | 1차 합치기는 메모리 방식도 가능. 이후 Postgres 방식으로 바꾼다 |
 
-### 상태 전이 (공통)
-`RECEIVED → VALIDATED → PLANNED → WAITING_APPROVAL → EXECUTING → SUCCEEDED`
-분기: `REJECTED · EXPIRED · FAILED · COMPENSATING · COMPENSATED · MANUAL_REQUIRED`
+### 에이전트 붙이기와 떼기
+
+- **붙이기:** 폴더 추가 → `AGENTS`에 한 줄 → 글로브에 설치. 플랫폼 코드는 고치지 않는다.
+- **떼기:** `enabled = false`. 새 실행은 멈추고, 승인 대기는 만료시키고, 실행 중인 건은 끝내거나 되돌린다. 기록은 남긴다.
+- *[컨셉]* 글로비는 개인용 라이프스타일 매니저다. 모든 글로브는 한 사람만 쓰고 함께 쓰지 않는다.
+
+### 캘린더 연결
+
+- 서비스 계정은 하나를 함께 쓴다. **서비스 계정 이메일을 각 캘린더에 초대**하고, 캘린더 주인은 사용자로 둔다. 초대를 취소하면 접근도 끊긴다.
+- 처음에는 글로브 하나에 캘린더 하나를 쓴다. 같은 글로브의 에이전트들은 제목 앞에 `[전세]`, `[운동]`처럼 표시한다.
+- 설치 설정에는 연결 이름(`calendar_connection`)만 적고, 실제 캘린더 ID는 `.env`에 둔다.
+- 서비스 계정은 초대받은 모든 캘린더에 접근할 수 있다. 그래서 플랫폼이 그 설치에 정해진 캘린더만 넘겨준다. 에이전트가 캘린더 ID를 직접 고르지 못하게 한다.
+- 개발할 때는 각자 서비스 계정과 시험 캘린더를 따로 만들고 키 파일을 주고받지 않는다.
+- 일반 사용자가 늘면 "구글로 로그인"(OAuth) 방식을 검토한다. 첫 버전에서는 제외한다.
 
 ---
 
-## 6. 공통 정책 (플랫폼이 보장)
+## 6. 공통 정책 (플랫폼(core)이 보장)
+
+**알림과 업무 메시지는 다르다.** `outbox` 알림은 되돌리지 않고 외부 도구로 세지 않는다. 운동의 루틴 카드처럼 승인 후 게시하는 업무 결과는 `Action`이며 보상 대상이다.
 
 | 항목 | 정책 |
 | --- | --- |
-| 승인 | 외부 쓰기는 항상 승인. 카톡 카드 → 확인 페이지 → POST로만 승인 (1회용·24시간 서명 토큰) |
+| 승인 | 웹에서 로그인한 글로브 주인만 가능. 링크를 여는 것만으로 승인되지 않는다 |
 | 승인 만료 | 24시간 → `EXPIRED`, 외부 변경 없음 |
-| 카톡 발송 | 기본 즉시, 23:00~08:00은 08:00에 모아서. 요약만, 주소는 동 단위 |
-| 중복 | 같은 business_key 진행 중이면 새 실행 없음. 쓰기 전 `find_existing`으로 조회 |
-| timeout | 쓰기 timeout은 실패로 단정하지 않고 `find_existing`으로 확인 후 판단, 불확실하면 `MANUAL_REQUIRED` |
-| 보상 | 완료된 Action을 역순 undo → verify. 보상 실패 시 `MANUAL_REQUIRED` + runbook 기록 |
-| 통지 실패 | 롤백 없음. 감사로그 기록, 최대 3회 재시도 |
-| LLM 예산 | 실행 1건당 최대 3회 호출 |
-| 감사로그 | run_id별 JSONL, KST 시각, 노드, 상태 전이, Action, external_id, 승인자, 오류, 보상 |
+| 알림 | Discord 채널 웹훅. 기본 즉시, 23:00~08:00은 08:00에 모아서. 요약과 링크만, 주소는 동 단위 |
+| 알림 실패 | 롤백 없음. 최대 3회 재시도 후 감사로그 |
+| 읽기 실패 | 2회 재시도 후 `FAILED` |
+| timeout 값 | 읽기 10초, 쓰기 15초로 시작한다 (임시값) |
+| 쓰기 timeout | 실패로 단정하지 않는다. `find_existing`으로 확인한다. 중복 방지 키나 직접 정한 ID가 있는 도구는 같은 내용으로 1회만 다시 보낼 수 있다. 그래도 알 수 없으면 `MANUAL_REQUIRED` |
+| 최종 확인 | 모든 Step 뒤에 전부 `verify`한다. 하나라도 "없음"이면 보상을 시작하고, 확인할 수 없으면 `MANUAL_REQUIRED` |
+| 보상 | 도구가 4xx로 분명히 거절했으면 "반영 안 됨"으로 확정한다. 그 밖에는 실패한 Step이 실제로 반영됐는지 먼저 확인하고, 만든 순서의 역순으로 `undo` → `verify`. 하나가 실패해도 나머지는 계속 되돌린다. 하나라도 남으면 `MANUAL_REQUIRED`와 남은 외부 ID 기록 |
+| LLM | `gpt-6-luna`, 실행 1건당 최대 3회(재시도 포함). 출력은 스키마로 검증. 모델 이름은 `.env` |
+| 감사로그 | 추가만 하고 고치지 않는다. 비밀값, 주소 원문, 민감한 글은 남기지 않는다 |
+| 입력 본문 | trigger로 받은 글은 에이전트 테이블에만 저장한다. 서버 로그, 감사로그, 오류 응답에 남기지 않는다 |
+| Phoenix | 기본은 LLM 입력·출력 본문을 남기지 않는다. 끄는 방법은 U10에서 확인하고, 확인 전에는 가상 데이터만 쓴다 |
+| `collect` 실패 | 아직 실행이 없으므로 서버 로그에 오류 종류만 남기고 다음 회차에 다시 시도한다 |
+| 시간 | 저장은 시간대 포함, 판단과 표시는 Asia/Seoul |
+| 입력 | 외부 글과 LLM 출력은 믿지 않는다. 허용된 도구와 대상만 실행한다 |
 
 ---
 
 ## 7. API
 
-| 경로 | 설명 |
-| --- | --- |
-| `GET /agents` | 등록된 에이전트 목록 (3D 집이 가구 배치에 사용) |
-| `POST /agents/{name}/trigger` | 사용자 입력으로 실행 시작 (지역, 운동 기록 등) |
-| `GET /agents/{name}/runs` | 실행 목록과 상태 |
-| `GET /agents/{name}/runs/{run_id}` | 실행 상세 (타임라인, 감사로그 요약) |
-| `GET /approvals/{run_id}?t=토큰` | 확인 페이지 (열기만으로는 승인 안 됨) |
-| `POST /approvals/{run_id}/decision` | 승인·거절 (토큰·상태 검증 후 재개) |
+| 경로 | 설명 | 권한 |
+| --- | --- | --- |
+| `GET /workspaces/{ws}/agents` | 글로브에 설치된 에이전트 | 글로브 주인 |
+| `POST /workspaces/{ws}/agents/{name}/trigger` | 사용자 입력 접수. 접수 ID를 돌려준다 | 글로브 주인 |
+| `GET /workspaces/{ws}/runs` | 실행 목록, 에이전트·상태로 거르기 | 글로브 주인 |
+| `GET /runs/{run_id}` | 실행 상세와 감사로그 요약 | 글로브 주인 |
+| `GET /approvals/{run_id}` | 승인 카드 | 글로브 주인 |
+| `POST /approvals/{run_id}/decision` | 승인·거절, 선택값(`choice`) | 글로브 주인 |
+
+토큰이 없으면 401, 권한이 없으면 403, 이미 처리된 승인은 409를 돌려준다.
 
 ---
 
 ## 8. 프론트 (`web/`)
 
-- `GET /agents`로 목록을 받아 가구 배치
-- 가구마다 `Model.jsx`(3D 물체, 클릭 시 카메라 이동·애니메이션)와 `Panel.jsx`(에이전트 화면) 두 파일
-- 패널은 `/agents/{name}/...` API만 호출. 다른 에이전트 패널을 import하지 않음
-- 프로토타입: React Three Fiber + drei, 기본 도형 → 이후 GLB 모델로 교체
-- 디자인 레퍼런스: 닌텐독스, 보스베이비 (분위기만, 캐릭터·에셋 복제 금지)
+- 3D 글로브, 에이전트별 `Model.jsx`·`Panel.jsx`
+- 종합 대시보드: `web/` 안의 한 페이지로 추가한다
+  - 각 에이전트가 자기 기록을 공통 카드(제목, 요약, 상태, 항목, 링크)로 바꿔 주고, 화면은 카드만 그린다
+  - 카드를 누르면 레시피나 일기처럼 긴 글을 **문서 보기**로 읽는다. 원본은 각 에이전트 테이블에 있다
+  - 글은 md 파일로 내보낼 수 있다. Notion으로 내보내기는 그다음에 붙인다. 글을 고치는 편집기는 만들지 않는다
+  - 첫 버전은 읽기 전용으로 구현한다: 글로브 선택, 카드 목록, 상태로 거르기, 상세 창
+- 다른 에이전트의 패널을 import하지 않는다. 패키지는 npm으로 관리한다
 
 ---
 
@@ -275,31 +375,37 @@ flowchart LR
 
 | 범위 | 내용 |
 | --- | --- |
-| 플랫폼 | 가짜 에이전트(FakeAgent)로 승인·거절·만료·중복·timeout·보상 성공/실패 검증 → 세 에이전트 공통 보장 |
-| 에이전트 | 각자 추출·판정 로직 단위 테스트 (LLM은 스텁) |
-| 시나리오 | 대표 Use Case로 T1~T8 (실제 호출 / 오류 주입 구분 기록) |
+| 플랫폼 | `FakeAgent`로 승인·거절·만료·중복·timeout·보상 성공과 실패 |
+| 에이전트 | 추출·판정 단위 테스트. LLM은 가짜 응답 |
+| 시나리오 | 탐지견으로 T1~T8. 실제 호출과 오류 주입을 구분해 기록 |
+| 확장 | E1 설정이 다른 두 글로브 / E2 플랫폼 수정 없이 에이전트 추가 / E3 승인 대기 중 비활성화 / E4 글로브 주인이 아닌 사용자는 403 |
+| CI | 실제 Calendar·Todoist·Discord를 호출하지 않는다 |
 
 ---
 
-## 10. 일정 (안)
+## 10. 요구사항 → 채점 기준 → 할 일
 
-| 일차 | 플랫폼 | 에이전트 |
-| --- | --- | --- |
-| 1 | `contract.py`, FakeAgent, 감사로그 | API 키 신청, 각자 추출·판정 로직을 함수로 |
-| 2 | runner(interrupt·재개), approvals, outbox | 어댑터 기본 호출, 업무 키 정의 |
-| 3 | compensation, scheduler, api | 계약에 맞춰 각 에이전트 꽂기 |
-| 4 | 플랫폼 테스트 통과 | 대표 Use Case T1~T6 |
-| 5 | 3D 집 ↔ API 연결 | T7~T8, 나머지 에이전트 시나리오 2~3개 |
-| 6 | 문서·재현·발표 | |
+T5는 중복 승인과 권한 없는 승인을 모두 기록한다. 실패한 시험은 지우지 않고 재시험과 나눠 남긴다.
+
+| No. | 채점 항목 | 할 일 | 문서·증빙 |
+| --- | --- | --- | --- |
+| T1 | 업무 문제·자동화 범위 | 사용자, 기존·개선 흐름, 제외 범위 | `docs/problem.md` |
+| T2 | 승인·성공·복구 정책 | 시험 전에 정책과 T1~T8 예상 결과 확정 | `docs/problem.md`, `tests/scenarios/plan.md` |
+| T3 | 트리거·입력 검증 | 5분 스케줄, 회차 키, 실제 예약 실행 1회 이상 | `docs/architecture.md`, 실행 로그 |
+| T4 | 상태·분기·LLM | 그래프, 상태 전이, 출력 스키마 | `docs/architecture.md` |
+| T5 | 외부 도구 3종 | 권한, 입출력, timeout, 확인, 취소 방법 | `docs/tool-contracts.md` |
+| T6 | HITL 중단·재개 | 승인 전 변경 없음, 같은 실행 재개 | T1·T2 기록 |
+| T7 | 통합 시험 | 예상과 실제 비교, 실제/주입 구분 | `tests/scenarios/RESULTS.md` |
+| T8 | 감사·비밀정보 | 실행별 이력, 마스킹 | 감사로그 내보내기, `docs/security.md` |
+| T9 | 중복·timeout | 중복 키, 재조회 | T4·T5·T6 기록 |
+| T10 | 보상·수동 복구 | 되돌린 뒤 재조회, 복구 순서 | T7·T8 기록, `docs/runbook.md` |
+| T11 | 도입 판단 | 성공률 산식, 시간, 비용, 한계 | `report.md` |
+| T12 | 협업·재현·시연 | 개인별 기여, 다른 팀원 재실행 | `README.md`, `contributions.md`, 발표자료, 태그 |
 
 ---
 
-## 11. 미정 사항
+## 11. 나중에 검토할 아이디어
 
-- [ ] 대표 Use Case 확정 (탐지견 추천)
-- [ ] 필수 외부 도구 3종 확정 (탐지견: 공공데이터포털 + Google Calendar + 할 일 앱 / 햄스터: Google Calendar + 할 일 앱 + 카카오톡)
-- [ ] 할 일 앱 확정: Todoist 또는 팀 자체 서비스 (자체 서비스가 외부 도구로 인정되는지, Google Tasks를 Calendar와 다른 1종으로 보는지 튜터님 확인)
-- [ ] 4종 이상 사용 가능 여부 튜터님 확인
-- [ ] 플랫폼 모듈별 담당자 (승인·카톡 / 감사·스케줄러 / 보상·어댑터)
-- [ ] 냉장고 지킴이 펭귄의 HITL 지점과 외부 쓰기 정의
-- [ ] 작심삼일 햄스터: 운동 종목 등록 화면, 방해 금지와 08:30 스케줄 충돌 여부
+- 레시피 추천 RAG: 저장 → 조건 검색 → 통계 → RAG 순서로 넓힌다. 유통기한과 재고는 SQL로 정확히 찾고, "따뜻하고 간단한 것" 같은 느낌 검색에만 RAG를 쓴다.
+- 일기 검색: 날짜와 태그로 찾는 것부터 한다. RAG는 글을 AI 회사에 다시 보내므로 본인이 켰을 때만 쓴다.
+- Notion으로 내보내기: 노션에 종속된 환경을 너무 강요하는 데 익숙해지면 안 될 것 같다. 요즘 세상이 빠르게 돌아가는데 다양한 툴에 금방 익숙해지는 연습도 필요하지 않나.
