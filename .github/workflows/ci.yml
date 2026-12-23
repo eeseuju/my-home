@@ -19,6 +19,8 @@ jobs:
       - run: uv run --locked ruff check --output-format=github src tests
       - run: uv run --locked ruff format --check src tests
       - run: uv run --locked pytest
+      - run: uv run --locked lint-imports
+      - run: uv run --locked pytest --cov=globee --cov-report=term-missing
 
     services:
       postgres: # 시험용 빈 DB. 끝나면 사라진다

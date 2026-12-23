@@ -12,7 +12,9 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "import-linter>=2.18",
     "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
     "ruff>=0.17.8",
 ]
 
@@ -26,3 +28,16 @@ addopts = "--import-mode=importlib"
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.importlinter]
+root_package = "globee"
+
+[[tool.importlinter.contracts]]
+name = "위에서 아래로만 가져다 쓴다: agents, adapters, core"
+type = "layers"
+layers = ["globee.agents", "globee.adapters", "globee.core"]
+
+[[tool.importlinter.contracts]]
+name = "에이전트끼리 가져다 쓰지 않는다"
+type = "independence"
+modules = ["globee.agents.*"]
