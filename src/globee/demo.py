@@ -2,40 +2,40 @@
 
 import sys
 
+from sqlalchemy import select
+
 from globee.agents import AGENTS
-from globee.core.db import connect
+from globee.core.db import transaction
 from globee.core.log import setup_logging
+from globee.core.models import AgentInstallation, Audit, Workspace
 from globee.core.runner import Runner
 from globee.core.store import get_run
 
 OWNER = "demo-user"
 
 
-def demo_installation(conn):
+def demo_installation(session):
     """시연용 글로브를 찾고, 없으면 만든다."""
-    found = conn.execute(
-        "select i.id from agent_installations i"
-        " join workspaces w on w.id = i.workspace_id"
-        " where w.owner_user_id = %s and i.agent = 'dog'",
-        [OWNER],
-    ).fetchone()
+    found = session.scalar(
+        select(AgentInstallation.id)
+        .join(Workspace, Workspace.id == AgentInstallation.workspace_id)
+        .where(Workspace.owner_user_id == OWNER, AgentInstallation.agent == "dog")
+    )
     if found:
-        return found["id"]
-    globe = conn.execute(
-        "insert into workspaces (owner_user_id, name) values (%s, '시연') returning id",
-        [OWNER],
-    ).fetchone()
-    return conn.execute(
-        "insert into agent_installations (workspace_id, agent)"
-        " values (%s, 'dog') returning id",
-        [globe["id"]],
-    ).fetchone()["id"]
+        return found
+    globe = Workspace(owner_user_id=OWNER, name="시연")
+    session.add(globe)
+    session.flush()
+    installation = AgentInstallation(workspace_id=globe.id, agent="dog")
+    session.add(installation)
+    session.flush()
+    return installation.id
 
 
 def main(text: str) -> None:
     runner = Runner(AGENTS)
-    with connect() as conn:
-        installation = demo_installation(conn)
+    with transaction() as session:
+        installation = demo_installation(session)
 
     print("1. 접수:", runner.submit(installation, {"text": text}))
     runs = runner.run_pending(installation)
@@ -52,12 +52,12 @@ def main(text: str) -> None:
         status = runner.decide(run_id, approved=answer.strip() == "y", by=OWNER)
         print("\n3. 결과:", status)
 
-        with connect() as conn:
-            print("   외부 ID:", get_run(conn, run_id)["external_ids"] or "없음")
-            rows = conn.execute(
-                "select to_status from audit where run_id = %s order by id", [run_id]
+        with transaction() as session:
+            print("   외부 ID:", get_run(session, run_id).external_ids or "없음")
+            statuses = session.scalars(
+                select(Audit.to_status).where(Audit.run_id == run_id).order_by(Audit.id)
             )
-            print("   감사로그:", " -> ".join(row["to_status"] for row in rows))
+            print("   감사로그:", " -> ".join(statuses))
 
 
 if __name__ == "__main__":

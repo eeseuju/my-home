@@ -1,44 +1,46 @@
-import psycopg
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from globee.core.db import migrate
+from globee.core.models import Outbox
 from globee.core.states import RunStatus
 from globee.core.store import create_run, get_run
 
 
-def test_migrate_twice_changes_nothing(conn):
-    assert migrate(conn) == []
+def test_migrate_twice_changes_nothing(session):
+    assert migrate(session) == []
 
 
-def test_save_and_read_run(conn, install):
-    run_id, created = create_run(conn, install(), "매물-1")
-    run = get_run(conn, run_id)
+def test_save_and_read_run(session, install):
+    run_id, created = create_run(session, install(), "매물-1")
+    run = get_run(session, run_id)
 
     assert created
-    assert run["business_key"] == "매물-1"
-    assert run["status"] == RunStatus.RECEIVED
-    assert run["created_at"].tzinfo is not None
+    assert run.business_key == "매물-1"
+    assert run.status == RunStatus.RECEIVED
+    assert run.created_at.tzinfo is not None
 
 
-def test_same_work_returns_existing_run(conn, install):
+def test_same_work_returns_existing_run(session, install):
     installation = install()
-    first, _ = create_run(conn, installation, "매물-1")
+    first, _ = create_run(session, installation, "매물-1")
 
-    assert create_run(conn, installation, "매물-1") == (first, False)
+    assert create_run(session, installation, "매물-1") == (first, False)
 
 
-def test_retry_and_other_globe_make_new_run(conn, install):
+def test_retry_and_other_globe_make_new_run(session, install):
     installation = install()
-    create_run(conn, installation, "매물-1")
+    create_run(session, installation, "매물-1")
 
-    assert create_run(conn, installation, "매물-1", attempt=2)[1]
-    assert create_run(conn, install("KANT"), "매물-1")[1]
+    assert create_run(session, installation, "매물-1", attempt=2)[1]
+    assert create_run(session, install("KANT"), "매물-1")[1]
 
 
-def test_same_notice_is_blocked(conn, install):
-    run_id, _ = create_run(conn, install(), "매물-1")
-    add = "insert into outbox (run_id, kind, payload) values (%s, 'result', '{}')"
-    conn.execute(add, [run_id])
+def test_same_notice_is_blocked(session, install):
+    run_id, _ = create_run(session, install(), "매물-1")
+    session.add(Outbox(run_id=run_id, kind="result", payload={}))
+    session.flush()
 
-    with pytest.raises(psycopg.errors.UniqueViolation):
-        conn.execute(add, [run_id])
+    session.add(Outbox(run_id=run_id, kind="result", payload={}))
+    with pytest.raises(IntegrityError):
+        session.flush()

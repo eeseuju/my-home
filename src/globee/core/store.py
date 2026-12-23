@@ -1,48 +1,58 @@
-"""실행과 승인을 저장하고 읽는다. SQL CRUD는 이 파일에만 둔다."""
+"""실행과 승인을 저장하고 읽는다. core 테이블의 읽기·쓰기는 이 파일에만 둔다."""
 
+from datetime import timedelta
 from uuid import UUID
 
-import psycopg
-from psycopg.types.json import Jsonb
+from sqlalchemy import case, func, select, type_coerce, update
+from sqlalchemy.dialects.postgresql import JSONB, insert
+from sqlalchemy.orm import Session
 
+from globee.core.models import AgentInstallation, Approval, Audit, Run
 from globee.core.states import InvalidTransition, RunStatus, check_transition
+
+APPROVAL_TTL = timedelta(hours=24)
+
+
+def _jsonb(value: dict | list):
+    """jsonb 열에 `||`로 이어 붙일 값."""
+    return type_coerce(value, JSONB)
 
 
 def create_run(
-    conn: psycopg.Connection, installation_id: UUID, business_key: str, attempt: int = 1
+    session: Session, installation_id: UUID, business_key: str, attempt: int = 1
 ) -> tuple[UUID, bool]:
     """(실행 ID, 새로 만들었는지). 이미 있는 일이면 기존 실행의 ID를 돌려준다."""
-    key = [installation_id, business_key, attempt]
-    new = conn.execute(
-        "insert into runs (installation_id, business_key, attempt, status)"
-        " values (%s, %s, %s, %s)"
-        " on conflict (installation_id, business_key, attempt) do nothing"
-        " returning id",
-        [*key, RunStatus.RECEIVED],
-    ).fetchone()
+    key = {
+        "installation_id": installation_id,
+        "business_key": business_key,
+        "attempt": attempt,
+    }
+    new = session.scalar(
+        insert(Run)
+        .values(**key, status=RunStatus.RECEIVED)
+        .on_conflict_do_nothing(index_elements=list(key))
+        .returning(Run.id)
+    )
     if new:
-        return new["id"], True
+        return new, True
 
-    old = conn.execute(
-        "select id from runs"
-        " where installation_id = %s and business_key = %s and attempt = %s",
-        key,
-    ).fetchone()
-    return old["id"], False
+    old = session.scalar(select(Run.id).filter_by(**key))
+    return old, False
 
 
-def get_run(conn: psycopg.Connection, run_id: UUID) -> dict | None:
-    return conn.execute("select * from runs where id = %s", [run_id]).fetchone()
+def get_run(session: Session, run_id: UUID) -> Run | None:
+    # 이 세션이 앞서 읽어 둔 값이 아니라 지금 DB에 있는 값을 읽는다
+    return session.get(Run, run_id, populate_existing=True)
 
 
-def get_installation(conn: psycopg.Connection, installation_id: UUID) -> dict | None:
-    return conn.execute(
-        "select * from agent_installations where id = %s", [installation_id]
-    ).fetchone()
+def get_installation(
+    session: Session, installation_id: UUID
+) -> AgentInstallation | None:
+    return session.get(AgentInstallation, installation_id, populate_existing=True)
 
 
 def set_status(
-    conn: psycopg.Connection,
+    session: Session,
     run_id: UUID,
     now: RunStatus,
     new: RunStatus,
@@ -51,40 +61,47 @@ def set_status(
 ) -> None:
     """지금 상태가 now일 때만 new로 바꾸고, 감사로그를 함께 남긴다."""
     check_transition(now, new)
-    changed = conn.execute(
-        "update runs set status = %s, errors = errors || %s, updated_at = now()"
-        " where id = %s and status = %s",
-        [new, Jsonb([error] if error else []), run_id, now],
+    changed = session.execute(
+        update(Run)
+        .where(Run.id == run_id, Run.status == now)
+        .values(
+            status=new,
+            errors=Run.errors.op("||")(_jsonb([error] if error else [])),
+            updated_at=func.now(),
+        )
+        .execution_options(synchronize_session=False)
     ).rowcount
     if not changed:
         raise InvalidTransition(f"{now} 상태가 아닙니다")
-    conn.execute(
-        "insert into audit (run_id, event, from_status, to_status, actor)"
-        " values (%s, 'status', %s, %s, %s)",
-        [run_id, now, new, actor],
+    session.add(
+        Audit(
+            run_id=run_id, event="status", from_status=now, to_status=new, actor=actor
+        )
     )
+    session.flush()
 
 
 def save_external_id(
-    conn: psycopg.Connection, run_id: UUID, key: str, external_id: str
+    session: Session, run_id: UUID, key: str, external_id: str
 ) -> None:
-    conn.execute(
-        "update runs set external_ids = external_ids || %s, updated_at = now()"
-        " where id = %s",
-        [Jsonb({key: external_id}), run_id],
+    session.execute(
+        update(Run)
+        .where(Run.id == run_id)
+        .values(
+            external_ids=Run.external_ids.op("||")(_jsonb({key: external_id})),
+            updated_at=func.now(),
+        )
+        .execution_options(synchronize_session=False)
     )
 
 
-def open_approval(conn: psycopg.Connection, run_id: UUID) -> None:
-    conn.execute(
-        "insert into approvals (run_id, expires_at)"
-        " values (%s, now() + interval '24 hours')",
-        [run_id],
-    )
+def open_approval(session: Session, run_id: UUID) -> None:
+    session.add(Approval(run_id=run_id, expires_at=func.now() + APPROVAL_TTL))
+    session.flush()
 
 
 def save_decision(
-    conn: psycopg.Connection,
+    session: Session,
     run_id: UUID,
     decision: str,
     by: str,
@@ -92,12 +109,18 @@ def save_decision(
     reason: str | None,
 ) -> str | None:
     """저장된 결정을 돌려준다. 24시간이 지났으면 expired, 이미 결정됐으면 None."""
-    row = conn.execute(
-        "update approvals set"
-        " decision = case when expires_at <= now() then 'expired' else %s end,"
-        " decided_by = %s, choice = %s, reason = %s, decided_at = now()"
-        " where run_id = %s and decision is null"
-        " returning decision",
-        [decision, by, choice, reason, run_id],
-    ).fetchone()
-    return row["decision"] if row else None
+    return session.scalar(
+        update(Approval)
+        .where(Approval.run_id == run_id, Approval.decision.is_(None))
+        .values(
+            decision=case(
+                (Approval.expires_at <= func.now(), "expired"), else_=decision
+            ),
+            decided_by=by,
+            choice=choice,
+            reason=reason,
+            decided_at=func.now(),
+        )
+        .returning(Approval.decision)
+        .execution_options(synchronize_session=False)
+    )
