@@ -1,0 +1,107 @@
+"""Google Calendar 일정 만들기, 조회, 삭제."""
+
+import hashlib
+import os
+from urllib.parse import quote
+
+from google.auth.exceptions import GoogleAuthError
+from google.auth.transport.requests import AuthorizedSession
+from google.oauth2.service_account import Credentials
+from requests import RequestException, Response, Session
+
+from globee.core.contract import Action
+from globee.core.errors import LookupUnavailable, RejectedError, ResultUnknownError
+
+SCOPE = "https://www.googleapis.com/auth/calendar.events"
+READ_TIMEOUT = 10
+WRITE_TIMEOUT = 15
+
+
+def event_id(marker: str) -> str:
+    """표식이 같으면 일정 ID도 같다. 그래서 두 번 보내도 일정은 하나만 생긴다."""
+    return hashlib.sha256(marker.encode()).hexdigest()
+
+
+class GoogleCalendar:
+    def __init__(self, session: Session, calendar_id: str) -> None:
+        self.session = session
+        calendar = quote(calendar_id, safe="")
+        self.url = f"https://www.googleapis.com/calendar/v3/calendars/{calendar}/events"
+
+    def get(self, external_id: str) -> dict | None:
+        """일정을 읽는다. 없거나 지워졌으면 None. 화면에 띄울 주소는 htmlLink에 있다."""
+        for _ in range(3):  # 처음 1번 + 다시 2번
+            response = self._send("GET", f"{self.url}/{external_id}", READ_TIMEOUT)
+            if response is not None:
+                break
+        else:
+            raise LookupUnavailable("캘린더를 조회할 수 없습니다")
+
+        if response.status_code in (404, 410):
+            return None
+        if not response.ok:
+            raise LookupUnavailable(f"캘린더 조회 거절: {response.status_code}")
+        event = response.json()
+        return None if event["status"] == "cancelled" else event
+
+    def create(self, data: dict, marker: str) -> str:
+        """data: title, start, end(ISO 형식 글자), description(선택)"""
+        external_id = event_id(marker)
+        body = {
+            "id": external_id,
+            "summary": data["title"],
+            "description": data.get("description", ""),
+            "start": {"dateTime": data["start"], "timeZone": "Asia/Seoul"},
+            "end": {"dateTime": data["end"], "timeZone": "Asia/Seoul"},
+        }
+        for _ in range(2):  # 결과를 모르면 조회해 보고, 없을 때만 한 번 더 보낸다
+            response = self._send("POST", self.url, WRITE_TIMEOUT, json=body)
+            if response is not None and response.ok:
+                return external_id
+            if response is not None and response.status_code != 409:
+                raise RejectedError(f"일정 만들기 거절: {response.status_code}")
+            if self.get(external_id):
+                return external_id
+            if response is not None:
+                raise RejectedError("같은 표식의 일정이 이미 지워졌습니다")
+        raise ResultUnknownError("일정이 만들어졌는지 알 수 없습니다")
+
+    def delete(self, external_id: str) -> None:
+        response = self._send("DELETE", f"{self.url}/{external_id}", WRITE_TIMEOUT)
+        if response is None:
+            raise ResultUnknownError("일정이 지워졌는지 알 수 없습니다")
+        if not response.ok and response.status_code not in (404, 410):
+            raise RejectedError(f"일정 삭제 거절: {response.status_code}")
+
+    def find(self, marker: str) -> str | None:
+        external_id = event_id(marker)
+        return external_id if self.get(external_id) else None
+
+    def create_event_action(self) -> Action:
+        return Action(
+            name="calendar.create_event",
+            do=self.create,
+            undo=self.delete,
+            verify=lambda external_id: self.get(external_id) is not None,
+            find_existing=self.find,
+        )
+
+    def _send(self, method: str, url: str, timeout: int, **body) -> Response | None:
+        """결과를 알 수 없으면(응답 없음, 구글 쪽 오류, 요청 과다) None."""
+        try:
+            response = self.session.request(method, url, timeout=timeout, **body)
+        except (RequestException, GoogleAuthError):
+            return None
+        if response.status_code == 429 or response.status_code >= 500:
+            return None
+        return response
+
+
+def open_calendar() -> GoogleCalendar:
+    # shortcut: 캘린더가 하나다. 글로브를 하나 더 만들 때 설치마다 정해진 캘린더를 고르게 한다
+    credentials = Credentials.from_service_account_file(
+        os.environ["GOOGLE_SERVICE_ACCOUNT_FILE"], scopes=[SCOPE]
+    )
+    return GoogleCalendar(
+        AuthorizedSession(credentials), os.environ["GOOGLE_CALENDAR_ID"]
+    )
