@@ -1,5 +1,6 @@
 """웹이 부르는 API. 로그인을 붙이기 전까지 시험용 토큰 하나로 사용자 한 명을 확인한다."""
 
+import logging
 import secrets
 from typing import Annotated
 from uuid import UUID
@@ -9,11 +10,14 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, StrictBool
+from sqlalchemy.exc import DataError
 
 from globee.core import store
 from globee.core.errors import InvalidInput
 from globee.core.runner import AlreadyDecided, ResumeUnavailable, Runner
 from globee.core.states import RunStatus
+
+log = logging.getLogger(__name__)
 
 Token = Annotated[
     HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))
@@ -60,6 +64,8 @@ def create_app(runner: Runner, token: str, user: str) -> FastAPI:
             if run is None:
                 raise ApiError(404, "NOT_FOUND", "없는 실행이에요")
             installation = store.get_installation(session, run.installation_id)
+            if installation is None:
+                raise ApiError(404, "NOT_FOUND", "설치되지 않은 에이전트예요")
             check_globe(session, installation.workspace_id, owner)
 
     @app.get("/workspaces")
@@ -120,6 +126,13 @@ def _add_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(RequestValidationError)
     def invalid_request(request: Request, error: RequestValidationError):
         return reply(request, 422, "INVALID_INPUT", "보낸 값의 형식이 올바르지 않아요")
+
+    @app.exception_handler(DataError)
+    @app.exception_handler(UnicodeEncodeError)
+    def cannot_save(request: Request, error: Exception):
+        # 우리 코드 잘못일 수도 있어 종류를 남긴다. 메시지에는 원문이 섞일 수 있다
+        log.warning("저장하지 못함: %s", type(error).__name__)
+        return reply(request, 422, "INVALID_INPUT", "저장할 수 없는 글자가 들어 있어요")
 
     @app.exception_handler(AlreadyDecided)
     def already_decided(request: Request, error: AlreadyDecided):

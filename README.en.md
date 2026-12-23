@@ -100,7 +100,7 @@ Everyday chores are scattered across many apps. Checking a single jeonse listing
 | Phase | Agent | Code name | Owner | When it runs | External tools |
 | --- | --- | --- | --- | --- | --- |
 | 1 | Jeonse Fraud Detector | `dog` | Seungju Lee | 5-minute schedule after a listing is submitted | Public data (read), Google Calendar, Todoist |
-| 1 | [Workout Agent](agents/workout/README.md) | `workout` | Myungji Lee | Daily at 06:30 | Open-Meteo (read), Google Calendar, messenger (tested with Discord) |
+| 1 | [Workout Agent](src/globee/agents/workout/README.md) | `workout` | Myungji Lee | Daily at 06:30 | Open-Meteo (read), Google Calendar, messenger (tested with Discord) |
 | 1 | Fridge Keeper | `fridge` | Justine Won | Recipe suggestion around 18:00, items near expiry | TBD |
 | 2 | Meetup Course Manager | TBD | Justine Won | TBD | TBD |
 | 2 | Project Reviver | `reviver` | Seungju Lee | Daily at 09:00 or on demand | GitHub, Linear, Discord (draft) |

@@ -36,8 +36,7 @@ def create_run(
     if new:
         return new, True
 
-    old = session.scalar(select(Run.id).filter_by(**key))
-    return old, False
+    return session.scalars(select(Run.id).filter_by(**key)).one(), False
 
 
 def get_run(session: Session, run_id: UUID) -> Run | None:
@@ -61,7 +60,7 @@ def set_status(
 ) -> None:
     """지금 상태가 now일 때만 new로 바꾸고, 감사로그를 함께 남긴다."""
     check_transition(now, new)
-    changed = session.execute(
+    changed = session.scalar(
         update(Run)
         .where(Run.id == run_id, Run.status == now)
         .values(
@@ -69,8 +68,9 @@ def set_status(
             errors=Run.errors.op("||")(_jsonb([error] if error else [])),
             updated_at=func.now(),
         )
+        .returning(Run.id)
         .execution_options(synchronize_session=False)
-    ).rowcount
+    )
     if not changed:
         raise InvalidTransition(f"{now} 상태가 아닙니다")
     session.add(

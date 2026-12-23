@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from datetime import datetime, timedelta
-from typing import TypedDict
+from typing import Any, TypedDict
 from uuid import UUID
 
 from langgraph.graph import END, START, StateGraph
@@ -21,7 +21,7 @@ from globee.core.errors import InvalidInput, RejectedError
 from globee.core.models import Run
 
 # shortcut: 어떤 글을 넣어도 이 가상 매물로 판정한다. U10(글 읽기), U11(실거래가)에서 바꾼다
-SAMPLE = {
+SAMPLE: dict[str, Any] = {
     "place": "OO동 OO빌라",
     "deposit": 29000,  # 만원
     "prices": [30500, 31000, 31000, 32000],  # 같은 지번의 매매 거래, 만원
@@ -52,9 +52,9 @@ class DogState(TypedDict, total=False):
 class DogAgent:
     name = "dog"
     title = "전세사기탐지"
-    schedule = "*/5 * * * *"
+    schedule: str | None = "*/5 * * * *"
     run_on_accept = False  # 접수만 하고, 실행은 5분 스케줄이 한다
-    config_model = DogConfig
+    config_model: type[BaseModel] = DogConfig
 
     def __init__(
         self,
@@ -109,7 +109,7 @@ class DogAgent:
         return item["business_key"]
 
     def build_graph(self, ctx: PlatformContext) -> StateGraph:
-        config = ctx.config
+        config: DogConfig = ctx.config
 
         def judge(state: DogState) -> dict:
             grade, ratio = judge_ratio(
@@ -158,7 +158,7 @@ class DogAgent:
         graph.add_edge("apply", END)
         return graph
 
-    def approval_card(self, state: dict) -> ApprovalCard:
+    def approval_card(self, state: DogState) -> ApprovalCard:
         start = datetime.fromisoformat(state["start"])
         ratio = "계산할 수 없음" if state["ratio"] is None else f"{state['ratio']}%"
         return ApprovalCard(
@@ -179,7 +179,7 @@ class DogAgent:
         return {action.name: action}
 
 
-def _read_visit(value: object) -> datetime | None:
+def _read_visit(value: Any) -> datetime | None:
     if value is None:
         return None
     try:

@@ -53,15 +53,17 @@ def main(text: str) -> None:
         print("\n3. 결과:", status)
 
         with transaction() as session:
-            print("   외부 ID:", get_run(session, run_id).external_ids or "없음")
+            run = get_run(session, run_id)
+            print("   외부 ID:", run and run.external_ids or "없음")
             statuses = session.scalars(
                 select(Audit.to_status).where(Audit.run_id == run_id).order_by(Audit.id)
             )
-            print("   감사로그:", " -> ".join(statuses))
+            print("   감사로그:", " -> ".join(str(s) for s in statuses))
 
 
 if __name__ == "__main__":
-    sys.stdout.reconfigure(encoding="utf-8")  # Git Bash에서 🔴를 출력하기 위해서다
+    # Git Bash에서 🔴를 출력하기 위해서다
+    sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
     setup_logging()
     if len(sys.argv) != 2:
         sys.exit('사용법: python -m globee.demo "매물 글"')

@@ -1,0 +1,51 @@
+name: PR-Agent
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, synchronize] # synchronize: 새 커밋
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  review:
+    # 공개 저장소라 아무나 댓글로 키를 쓰지 못하게 팀원만 허용한다
+    if: >-
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'issue_comment' &&
+       github.event.issue.pull_request &&
+       startsWith(github.event.comment.body, '/review') &&
+       contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency: # 커밋을 연달아 올리면 마지막 것만 리뷰한다
+      group: pr-agent-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      # 0.51.0-github_action. 우리 키를 받으므로 내용이 바뀌지 않게 고유 번호로 고정한다
+      - uses: docker://pragent/pr-agent@sha256:94c7134dc1d6addde4e3d62738d6076996e3cf0ef561fc5e15eb72d46667e2dd
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPENAI_KEY: ${{ secrets.OPENAI_API_KEY }}
+          config.model: gpt-6-luna
+          config.fallback_models: "[]"
+          config.response_language: Korean # ko-KR로 쓰면 고정 문구의 커밋 링크가 깨진다
+          github_action_config.auto_review: "true"
+          github_action_config.auto_describe: "false" # PR 본문을 바꾸지 않는다
+          github_action_config.auto_improve: "false"
+          github_action_config.handle_push_trigger: "true"
+          github_action_config.push_commands: '["/review"]' # 안 적으면 /describe도 돈다
+          # 요약표에는 보안만 남긴다. 찾은 문제는 코드 줄에 따로 달린다
+          pr_reviewer.enable_risk_checks: "false"
+          pr_reviewer.require_ticket_analysis_review: "false"
+          pr_reviewer.require_estimate_effort_to_review: "false"
+          pr_reviewer.require_tests_review: "false"
+          pr_reviewer.enable_intro_text: "false"
+          pr_reviewer.final_update_message: "false" # 리뷰할 때마다 알림 댓글을 달지 않는다
+          pr_reviewer.enable_review_labels_security: "false" # 라벨은 쓰지 않는다
+          pr_reviewer.enable_review_labels_effort: "false"

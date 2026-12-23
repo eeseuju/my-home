@@ -135,6 +135,25 @@ def test_bad_input_is_not_echoed(client, ws, run_id):
         check(decision, 422, "INVALID_INPUT", run_id)
 
 
+def test_unsavable_letters_keep_waiting(client, agent, run_id):
+    body = {"approved": True, "reason": "비밀 원문\x00"}
+    decision = client.post(f"/approvals/{run_id}/decision", json=body)
+    check(decision, 422, "INVALID_INPUT", run_id)
+    assert client.get(f"/approvals/{run_id}").status_code == 200  # 아직 대기 중이다
+    assert agent.external == {}
+
+
+def test_broken_letters_are_refused(monkeypatch, client, agent, ws):
+    # 탐지견처럼 글을 바이트로 바꾸는 에이전트
+    monkeypatch.setattr(agent, "accept", lambda ctx, payload: payload["text"].encode())
+    trigger = client.post(
+        f"/workspaces/{ws}/agents/fake/trigger",
+        content='{"text": "\\ud800"}',
+        headers={"Content-Type": "application/json"},
+    )
+    check(trigger, 422, "INVALID_INPUT")
+
+
 def test_agent_that_waits_for_schedule_also_runs(monkeypatch, client, agent, ws):
     # 탐지견처럼 접수할 때 스스로 실행하지 않는 에이전트
     monkeypatch.setattr(agent, "run_on_accept", False)

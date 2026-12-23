@@ -22,9 +22,9 @@ class FakeState(TypedDict, total=False):
 class FakeAgent:
     name = "fake"
     title = "연습용"
-    schedule = None
+    schedule: str | None = None
     run_on_accept = True
-    config_model = FakeConfig
+    config_model: type[BaseModel] = FakeConfig
 
     def __init__(self) -> None:
         self.inbox: list[dict] = []
@@ -76,7 +76,7 @@ class FakeAgent:
         graph.add_edge("execute", END)
         return graph
 
-    def approval_card(self, state: dict) -> ApprovalCard:
+    def approval_card(self, state: FakeState) -> ApprovalCard:
         return ApprovalCard(
             title="연습 승인",
             summary=["연습용 에이전트라 항상 승인을 요청해요"],

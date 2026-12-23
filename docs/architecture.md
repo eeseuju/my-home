@@ -371,7 +371,7 @@ erDiagram
 ## 8. 프론트 (`web/`)
 
 - 3D 글로브, 에이전트별 `Model.jsx`·`Panel.jsx`
-- **실제 날씨 연출:** `GET /workspaces/{ws}/weather`로 지금 날씨를 받아 스노우볼 안(눈·비·꽃잎·낙엽)과 방 창문(낮/밤·비·눈·성에)을 바꾼다. 웹은 Open-Meteo를 직접 부르지 않는다(좌표를 화면 코드에 두지 않기 위해). 날씨 버튼으로 미리보기 전환 가능, 출처 "날씨: Open-Meteo" 표기. 자세한 규칙은 [`agents/workout/weather-effects.md`](../agents/workout/weather-effects.md)
+- **실제 날씨 연출:** `GET /workspaces/{ws}/weather`로 지금 날씨를 받아 스노우볼 안(눈·비·꽃잎·낙엽)과 방 창문(낮/밤·비·눈·성에)을 바꾼다. 웹은 Open-Meteo를 직접 부르지 않는다(좌표를 화면 코드에 두지 않기 위해). 날씨 버튼으로 미리보기 전환 가능, 출처 "날씨: Open-Meteo" 표기. 자세한 규칙은 [`weather-effects.md`](../src/globee/agents/workout/weather-effects.md)
 - 종합 대시보드: `web/` 안의 한 페이지로 추가한다
   - 각 에이전트가 자기 기록을 공통 카드(제목, 요약, 상태, 항목, 링크)로 바꿔 주고, 화면은 카드만 그린다
   - 카드를 누르면 레시피나 일기처럼 긴 글을 **문서 보기**로 읽는다. 원본은 각 에이전트 테이블에 있다

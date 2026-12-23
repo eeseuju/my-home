@@ -29,7 +29,12 @@ def engine() -> Engine:
     # DATABASE_URL은 postgresql://로 적어도 된다. 드라이버는 항상 psycopg 3이다
     url = make_url(os.environ["DATABASE_URL"]).set(drivername="postgresql+psycopg")
     # Neon은 쉬는 연결을 끊으니 꺼내 쓰기 전에 살아 있는지 확인한다
-    return create_engine(url, pool_pre_ping=True, connect_args={"connect_timeout": 10})
+    return create_engine(
+        url,
+        pool_pre_ping=True,
+        hide_parameters=True,  # 오류 메시지에 저장하려던 값(매물 원문)을 넣지 않는다
+        connect_args={"connect_timeout": 10},
+    )
 
 
 @cache
@@ -59,8 +64,11 @@ def migrate(conn: Connection) -> list[str]:
             name = file.relative_to(ROOT).as_posix()
             if name in done:
                 continue
-            # 파일 하나에 문장이 여럿 있으니 값을 넘기지 않고 그대로 보낸다
-            conn.exec_driver_sql(file.read_text(encoding="utf-8"))
+            # 파일에 문장이 여럿이거나 %가 있어도 되게, 값 없이 그대로 보낸다
+            conn.exec_driver_sql(
+                file.read_text(encoding="utf-8"),
+                execution_options={"no_parameters": True},
+            )
             conn.execute(
                 text("insert into schema_migrations values (:name)"), {"name": name}
             )
