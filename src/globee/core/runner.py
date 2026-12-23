@@ -6,13 +6,13 @@ from contextlib import AbstractContextManager
 from dataclasses import asdict, replace
 from uuid import UUID
 
-import psycopg
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command, interrupt
+from sqlalchemy.orm import Session
 
 from globee.core import store
 from globee.core.contract import Agent, ApprovalCard, PlatformContext, Step
-from globee.core.db import connect
+from globee.core.db import transaction
 from globee.core.errors import InvalidInput, RejectedError, ResultUnknownError
 from globee.core.log import current_run
 from globee.core.states import RunStatus
@@ -44,7 +44,7 @@ class Runner:
     def __init__(
         self,
         agents: list[Agent],
-        db: Callable[[], AbstractContextManager[psycopg.Connection]] = connect,
+        db: Callable[[], AbstractContextManager[Session]] = transaction,
     ) -> None:
         self.agents = {agent.name: agent for agent in agents}
         self.db = db
@@ -66,13 +66,13 @@ class Runner:
 
     def card(self, run_id: UUID) -> dict:
         """승인을 기다리는 실행의 승인 카드."""
-        with self.db() as conn:
-            run = store.get_run(conn, run_id)
+        with self.db() as session:
+            run = store.get_run(session, run_id)
         if run is None:
             raise InvalidInput("없는 실행입니다")
-        if run["status"] != S.WAITING_APPROVAL:
+        if run.status != S.WAITING_APPROVAL:
             raise AlreadyDecided
-        agent, ctx = self._load(run["installation_id"])
+        agent, ctx = self._load(run.installation_id)
         return _waiting_card(*self._graph(agent, ctx, run_id))
 
     def decide(
@@ -84,22 +84,27 @@ class Runner:
         reason: str | None = None,
     ) -> RunStatus:
         """승인하거나 거절한다. 승인하면 멈춘 곳부터 이어서 실행한다."""
-        with self.db() as conn:
-            run = store.get_run(conn, run_id)
+        with self.db() as session:
+            run = store.get_run(session, run_id)
         if run is None:
             raise InvalidInput("없는 실행입니다")
-        if run["status"] != S.WAITING_APPROVAL:
+        if run.status != S.WAITING_APPROVAL:
             raise AlreadyDecided
 
         if approved:  # 거절은 에이전트가 꺼져 있어도 할 수 있다
-            agent, ctx = self._load(run["installation_id"])
+            agent, ctx = self._load(run.installation_id)
             graph, config = self._graph(agent, ctx, run_id)
             if choice not in (_waiting_card(graph, config)["choices"] or [None]):
                 raise InvalidInput("고를 수 없는 값입니다")
 
-        with self.db() as conn:
+        with self.db() as session:
             decision = store.save_decision(
-                conn, run_id, "approved" if approved else "rejected", by, choice, reason
+                session,
+                run_id,
+                "approved" if approved else "rejected",
+                by,
+                choice,
+                reason,
             )
             if decision is None:
                 raise AlreadyDecided
@@ -108,22 +113,22 @@ class Runner:
                 "rejected": S.REJECTED,
                 "expired": S.EXPIRED,
             }[decision]
-            store.set_status(conn, run_id, S.WAITING_APPROVAL, new, actor=by)
+            store.set_status(session, run_id, S.WAITING_APPROVAL, new, actor=by)
 
         if new != S.EXECUTING:
             return new  # 그래프를 이어서 돌리지 않으므로 외부는 바뀌지 않는다
         return self._resume(agent, graph, config, run_id, choice)
 
     def _load(self, installation_id: UUID) -> tuple[Agent, PlatformContext]:
-        with self.db() as conn:
-            row = store.get_installation(conn, installation_id)
-        agent = self.agents.get(row["agent"]) if row else None
-        if agent is None or not row["enabled"]:
+        with self.db() as session:
+            row = store.get_installation(session, installation_id)
+        agent = self.agents.get(row.agent) if row else None
+        if agent is None or not row.enabled:
             raise InvalidInput("설치되지 않았거나 꺼진 에이전트입니다")
         ctx = PlatformContext(
-            workspace_id=str(row["workspace_id"]),
+            workspace_id=str(row.workspace_id),
             installation_id=str(installation_id),
-            config=agent.config_model(**row["config"]),
+            config=agent.config_model(**row.config),
         )
         return agent, ctx
 
@@ -137,13 +142,13 @@ class Runner:
         return graph, {"configurable": {"thread_id": f"{agent.name}:{run_id}"}}
 
     def _start(self, agent: Agent, ctx: PlatformContext, item: dict) -> UUID:
-        with self.db() as conn:
+        with self.db() as session:
             run_id, created = store.create_run(
-                conn, UUID(ctx.installation_id), agent.business_key(item)
+                session, UUID(ctx.installation_id), agent.business_key(item)
             )
             if not created:
                 return run_id
-            store.set_status(conn, run_id, S.RECEIVED, S.VALIDATED)
+            store.set_status(session, run_id, S.RECEIVED, S.VALIDATED)
 
         token = current_run.set(f"{agent.name}:{run_id}")
         try:
@@ -156,13 +161,13 @@ class Runner:
         finally:
             current_run.reset(token)
 
-        with self.db() as conn:
+        with self.db() as session:
             if "__interrupt__" in state:
-                store.set_status(conn, run_id, S.VALIDATED, S.PLANNED)
-                store.set_status(conn, run_id, S.PLANNED, S.WAITING_APPROVAL)
-                store.open_approval(conn, run_id)
+                store.set_status(session, run_id, S.VALIDATED, S.PLANNED)
+                store.set_status(session, run_id, S.PLANNED, S.WAITING_APPROVAL)
+                store.open_approval(session, run_id)
             else:
-                store.set_status(conn, run_id, S.VALIDATED, S.SKIPPED)
+                store.set_status(session, run_id, S.VALIDATED, S.SKIPPED)
         return run_id
 
     def _resume(
@@ -175,8 +180,8 @@ class Runner:
                 raise RuntimeError("승인은 한 번만 요청할 수 있습니다")
         except Exception as error:
             # shortcut: 자동으로 되돌리지 않고 사람에게 넘긴다. 향후에 보상을 붙인다
-            with self.db() as conn:
-                made = store.get_run(conn, run_id)["external_ids"]
+            with self.db() as session:
+                made = store.get_run(session, run_id).external_ids
             nothing_made = isinstance(error, RejectedError) and not made
             new = S.FAILED if nothing_made else S.MANUAL_REQUIRED
             return self._finish(run_id, S.EXECUTING, new, error)
@@ -195,15 +200,15 @@ class Runner:
         name = type(error).__name__ if error else None
         if name:
             log.error("실행 실패: %s -> %s (%s)", now, new, name)
-        with self.db() as conn:
-            store.set_status(conn, run_id, now, new, error=name)
+        with self.db() as session:
+            store.set_status(session, run_id, now, new, error=name)
         return new
 
     def _execute(
         self, agent: Agent, ctx: PlatformContext, run_id: UUID, steps: list[Step]
     ) -> dict[str, str]:
-        with self.db() as conn:
-            if store.get_run(conn, run_id)["status"] != S.EXECUTING:
+        with self.db() as session:
+            if store.get_run(session, run_id).status != S.EXECUTING:
                 raise PermissionError("승인되지 않은 실행입니다")
 
         # 쓰기 전에 전부 확인한다. 허용되지 않은 Action이면 여기서 KeyError로 멈춘다
@@ -218,8 +223,8 @@ class Runner:
         for key, (action, step) in plan.items():
             marker = f"{run_id}:{step.item}" if step.item else str(run_id)
             made[key] = action.find_existing(marker) or action.do(step.input, marker)
-            with self.db() as conn:
-                store.save_external_id(conn, run_id, key, made[key])
+            with self.db() as session:
+                store.save_external_id(session, run_id, key, made[key])
 
         for key, (action, _) in plan.items():
             if not action.verify(made[key]):

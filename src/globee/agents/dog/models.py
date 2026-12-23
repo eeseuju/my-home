@@ -1,0 +1,24 @@
+"""탐지견 테이블의 모델. sql/001_dog.sql과 같아야 한다 (tests/core/test_models.py가 확인)."""
+
+from datetime import datetime
+from uuid import UUID
+
+from sqlalchemy import ForeignKey, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column
+
+from globee.core.db import Base
+from globee.core.models import NEW_ID, NOW
+
+
+class DogListing(Base):
+    """접수한 매물 글. 원문은 이 테이블에만 둔다."""
+
+    __tablename__ = "dog_listings"
+    __table_args__ = (UniqueConstraint("installation_id", "business_key"),)
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=NEW_ID)
+    installation_id: Mapped[UUID] = mapped_column(ForeignKey("agent_installations.id"))
+    business_key: Mapped[str]  # 글의 지문. 같은 글이면 같다
+    raw_text: Mapped[str]
+    visit_at: Mapped[datetime | None]  # 비우면 24시간 뒤에 오는 첫 토요일 11시
+    created_at: Mapped[datetime] = mapped_column(server_default=NOW)

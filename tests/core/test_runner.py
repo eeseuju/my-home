@@ -2,10 +2,12 @@ from contextlib import nullcontext
 from dataclasses import replace
 
 import pytest
+from sqlalchemy import func, select, update
 
 from globee.agents.fake import FakeAgent
 from globee.core.contract import Step
 from globee.core.errors import InvalidInput, RejectedError, ResultUnknownError
+from globee.core.models import AgentInstallation, Approval, Audit
 from globee.core.runner import AlreadyDecided, Runner
 from globee.core.states import RunStatus as S
 from globee.core.store import get_run
@@ -17,8 +19,8 @@ def agent():
 
 
 @pytest.fixture
-def runner(conn, agent):
-    return Runner([agent], db=lambda: nullcontext(conn))
+def runner(session, agent):
+    return Runner([agent], db=lambda: nullcontext(session))
 
 
 @pytest.fixture
@@ -44,25 +46,25 @@ def break_action(monkeypatch, agent, **changes):
     monkeypatch.setattr(agent, "actions", actions)
 
 
-def test_waits_without_changing_anything(conn, agent, start):
+def test_waits_without_changing_anything(session, agent, start):
     run_id = start()
 
-    assert get_run(conn, run_id)["status"] == S.WAITING_APPROVAL
+    assert get_run(session, run_id).status == S.WAITING_APPROVAL
     assert agent.external == {}
 
 
-def test_approve_resumes_and_finishes(conn, runner, agent, start):
+def test_approve_resumes_and_finishes(session, runner, agent, start):
     run_id = start()
 
     assert runner.decide(run_id, approved=True, by="user-1") == S.SUCCEEDED
     [(external_id, note)] = agent.external.items()
     assert note == {"title": "[연습] 안녕", "marker": str(run_id)}
-    assert get_run(conn, run_id)["external_ids"] == {"fake.create_note:": external_id}
+    assert get_run(session, run_id).external_ids == {"fake.create_note:": external_id}
 
-    rows = conn.execute(
-        "select to_status from audit where run_id = %s order by id", [run_id]
+    statuses = session.scalars(
+        select(Audit.to_status).where(Audit.run_id == run_id).order_by(Audit.id)
     )
-    assert [row["to_status"] for row in rows] == [
+    assert list(statuses) == [
         S.VALIDATED,
         S.PLANNED,
         S.WAITING_APPROVAL,
@@ -76,9 +78,11 @@ def test_reject_changes_nothing(runner, agent, start):
     assert agent.external == {}
 
 
-def test_late_approval_expires(conn, runner, agent, start):
+def test_late_approval_expires(session, runner, agent, start):
     run_id = start()
-    conn.execute("update approvals set expires_at = now() where run_id = %s", [run_id])
+    session.execute(
+        update(Approval).where(Approval.run_id == run_id).values(expires_at=func.now())
+    )
 
     assert runner.decide(run_id, approved=True, by="user-1") == S.EXPIRED
     assert agent.external == {}
@@ -93,19 +97,19 @@ def test_second_decision_is_blocked(runner, agent, start):
     assert len(agent.external) == 1
 
 
-def test_unknown_choice_keeps_waiting(conn, runner, start):
+def test_unknown_choice_keeps_waiting(session, runner, start):
     run_id = start()
 
     with pytest.raises(InvalidInput):
         runner.decide(run_id, approved=True, by="user-1", choice="없는 선택지")
-    assert get_run(conn, run_id)["status"] == S.WAITING_APPROVAL
+    assert get_run(session, run_id).status == S.WAITING_APPROVAL
 
 
-def test_nothing_to_do_is_skipped(conn, start):
-    assert get_run(conn, start("할 일 없음"))["status"] == S.SKIPPED
+def test_nothing_to_do_is_skipped(session, start):
+    assert get_run(session, start("할 일 없음")).status == S.SKIPPED
 
 
-def test_execute_without_approval_is_blocked(conn, monkeypatch, agent, start):
+def test_execute_without_approval_is_blocked(session, monkeypatch, agent, start):
     build = agent.build_graph
 
     def skip_approval(ctx):
@@ -113,9 +117,9 @@ def test_execute_without_approval_is_blocked(conn, monkeypatch, agent, start):
         return build(ctx)
 
     monkeypatch.setattr(agent, "build_graph", skip_approval)
-    run = get_run(conn, start())
+    run = get_run(session, start())
 
-    assert (run["status"], run["errors"]) == (S.FAILED, ["PermissionError"])
+    assert (run.status, run.errors) == (S.FAILED, ["PermissionError"])
     assert agent.external == {}
 
 
@@ -123,7 +127,9 @@ def test_execute_without_approval_is_blocked(conn, monkeypatch, agent, start):
     ("error", "status"),
     [(RejectedError, S.FAILED), (ResultUnknownError, S.MANUAL_REQUIRED)],
 )
-def test_tool_error_is_recorded(conn, monkeypatch, runner, agent, start, error, status):
+def test_tool_error_is_recorded(
+    session, monkeypatch, runner, agent, start, error, status
+):
     def fail(data, marker):
         raise error("사용자가 쓴 글")
 
@@ -131,20 +137,22 @@ def test_tool_error_is_recorded(conn, monkeypatch, runner, agent, start, error, 
     run_id = start()
 
     assert runner.decide(run_id, approved=True, by="user-1") == status
-    assert get_run(conn, run_id)["errors"] == [error.__name__]
+    assert get_run(session, run_id).errors == [error.__name__]
 
 
-def test_missing_after_create_needs_a_person(conn, monkeypatch, runner, agent, start):
+def test_missing_after_create_needs_a_person(
+    session, monkeypatch, runner, agent, start
+):
     break_action(monkeypatch, agent, verify=lambda external_id: False)
     run_id = start()
 
     assert runner.decide(run_id, approved=True, by="user-1") == S.MANUAL_REQUIRED
-    assert get_run(conn, run_id)["external_ids"]  # 사람이 찾을 수 있게 남긴다
+    assert get_run(session, run_id).external_ids  # 사람이 찾을 수 있게 남긴다
 
 
-def test_disabled_agent_can_only_be_rejected(conn, runner, agent, start):
+def test_disabled_agent_can_only_be_rejected(session, runner, agent, start):
     run_id = start()
-    conn.execute("update agent_installations set enabled = false")
+    session.execute(update(AgentInstallation).values(enabled=False))
 
     with pytest.raises(InvalidInput):
         runner.decide(run_id, approved=True, by="user-1")

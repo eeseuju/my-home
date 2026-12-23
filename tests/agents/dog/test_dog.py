@@ -3,8 +3,10 @@ from datetime import datetime, timedelta
 
 import pytest
 from pydantic import ValidationError
+from sqlalchemy import func, select
 
 from globee.agents.dog import DogAgent, DogConfig
+from globee.agents.dog.models import DogListing
 from globee.agents.dog.rules import SEOUL
 from globee.core.contract import Action
 from globee.core.errors import InvalidInput
@@ -39,9 +41,9 @@ def calendar():
 
 
 @pytest.fixture
-def runner(conn, calendar):
+def runner(session, calendar):
     def db():
-        return nullcontext(conn)
+        return nullcontext(session)
 
     return Runner([DogAgent(calendar=lambda: calendar, db=db)], db=db)
 
@@ -51,7 +53,7 @@ def installation(install):
     return install(agent="dog")
 
 
-def test_listing_to_calendar(conn, runner, calendar, installation):
+def test_listing_to_calendar(session, runner, calendar, installation):
     visit = (datetime.now(SEOUL) + timedelta(days=3)).replace(microsecond=0)
     runner.submit(installation, {"text": TEXT, "visit_at": visit.isoformat()})
     [run_id] = runner.run_pending(installation)
@@ -86,14 +88,16 @@ def test_same_listing_runs_once(runner, installation, install):
     assert runner.run_pending(install("KANT", agent="dog")) == []
 
 
-def test_visit_passed_while_waiting(conn, monkeypatch, runner, calendar, installation):
+def test_visit_passed_while_waiting(
+    session, monkeypatch, runner, calendar, installation
+):
     runner.submit(installation, {"text": TEXT})
     past = datetime(2020, 1, 1, tzinfo=SEOUL)
     monkeypatch.setattr("globee.agents.dog.visit_time", lambda now, wanted: past)
     [run_id] = runner.run_pending(installation)
 
     assert runner.decide(run_id, approved=True, by="user-1") == S.FAILED
-    assert get_run(conn, run_id)["errors"] == ["RejectedError"]
+    assert get_run(session, run_id).errors == ["RejectedError"]
     assert calendar.events == {}
 
 
@@ -109,10 +113,10 @@ def test_visit_passed_while_waiting(conn, monkeypatch, runner, calendar, install
         {"text": TEXT, "visit_at": "9999-12-31T23:00:00-05:00"},
     ],
 )
-def test_bad_input_is_not_saved(conn, runner, installation, payload):
+def test_bad_input_is_not_saved(session, runner, installation, payload):
     with pytest.raises(InvalidInput):
         runner.submit(installation, payload)
-    assert conn.execute("select count(*) n from dog_listings").fetchone()["n"] == 0
+    assert session.scalar(select(func.count()).select_from(DogListing)) == 0
 
 
 @pytest.mark.parametrize("config", [{"danger_ratio_pct": 90}, {"danger_ratio_pct": 65}])

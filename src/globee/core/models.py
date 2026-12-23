@@ -1,0 +1,91 @@
+"""공통 테이블의 모델. sql/001_core.sql과 같아야 한다 (tests/core/test_models.py가 확인)."""
+
+from datetime import datetime
+from uuid import UUID
+
+from sqlalchemy import CheckConstraint, ForeignKey, Identity, UniqueConstraint, text
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import Mapped, mapped_column
+
+from globee.core.db import Base
+
+NOW = text("now()")
+NEW_ID = text("gen_random_uuid()")
+
+
+class Workspace(Base):
+    __tablename__ = "workspaces"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=NEW_ID)
+    owner_user_id: Mapped[str]  # Keycloak 사용자 ID
+    name: Mapped[str]
+
+
+class AgentInstallation(Base):
+    __tablename__ = "agent_installations"
+    __table_args__ = (UniqueConstraint("workspace_id", "agent"),)
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=NEW_ID)
+    workspace_id: Mapped[UUID] = mapped_column(ForeignKey("workspaces.id"))
+    agent: Mapped[str]  # "dog"
+    # 키나 토큰은 넣지 않는다
+    config: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'"))
+    enabled: Mapped[bool] = mapped_column(server_default=text("true"))
+
+
+class Run(Base):
+    __tablename__ = "runs"
+    __table_args__ = (
+        UniqueConstraint("installation_id", "business_key", "attempt"),
+        CheckConstraint("attempt >= 1"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=NEW_ID)
+    installation_id: Mapped[UUID] = mapped_column(ForeignKey("agent_installations.id"))
+    business_key: Mapped[str]  # 무엇이 같은 일인지
+    attempt: Mapped[int] = mapped_column(server_default=text("1"))
+    status: Mapped[str]  # states.py의 RunStatus
+    external_ids: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'"))
+    errors: Mapped[list] = mapped_column(JSONB, server_default=text("'[]'"))
+    created_at: Mapped[datetime] = mapped_column(server_default=NOW)
+    updated_at: Mapped[datetime] = mapped_column(server_default=NOW)
+
+
+class Approval(Base):
+    __tablename__ = "approvals"
+
+    run_id: Mapped[UUID] = mapped_column(ForeignKey("runs.id"), primary_key=True)
+    decision: Mapped[str | None]  # approved, rejected, expired. 비어 있으면 대기 중
+    choice: Mapped[str | None]
+    decided_by: Mapped[str | None]
+    reason: Mapped[str | None]
+    expires_at: Mapped[datetime]
+    decided_at: Mapped[datetime | None]
+
+
+class Outbox(Base):
+    __tablename__ = "outbox"
+    # 같은 알림을 두 번 보내지 않는다
+    __table_args__ = (UniqueConstraint("run_id", "kind"),)
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=NEW_ID)
+    run_id: Mapped[UUID] = mapped_column(ForeignKey("runs.id"))
+    kind: Mapped[str]  # "approval_request", "result"
+    payload: Mapped[dict] = mapped_column(JSONB)
+    status: Mapped[str] = mapped_column(server_default=text("'pending'"))
+    tries: Mapped[int] = mapped_column(server_default=text("0"))
+
+
+class Audit(Base):
+    __tablename__ = "audit"
+
+    id: Mapped[int] = mapped_column(Identity(always=True), primary_key=True)
+    run_id: Mapped[UUID] = mapped_column(ForeignKey("runs.id"), index=True)
+    at: Mapped[datetime] = mapped_column(server_default=NOW)
+    node: Mapped[str | None]
+    event: Mapped[str]
+    from_status: Mapped[str | None]
+    to_status: Mapped[str | None]
+    actor: Mapped[str]
+    # 비밀값과 원문은 가리고 넣는다
+    detail: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'"))

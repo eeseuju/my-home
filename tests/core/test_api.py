@@ -3,9 +3,11 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import func, select, update
 
 from globee.agents.fake import FakeAgent
 from globee.core.api import create_app
+from globee.core.models import AgentInstallation, Approval
 from globee.core.runner import Runner
 
 TOKEN = "t" * 32
@@ -17,11 +19,11 @@ def agent():
 
 
 @pytest.fixture
-def make_client(conn, agent):
+def make_client(session, agent):
     """서버를 새로 켜는 함수. user를 바꾸면 다른 사람이 된다."""
 
     def _make(user="user-1", token=TOKEN):
-        runner = Runner([agent], db=lambda: nullcontext(conn))
+        runner = Runner([agent], db=lambda: nullcontext(session))
         return TestClient(
             create_app(runner, token=TOKEN, user=user),
             headers={"Authorization": f"Bearer {token}"},
@@ -58,7 +60,7 @@ def check(response, status, code, run_id=None):
     assert set(body) == {"code", "message", "run_id"}
 
 
-def test_submit_and_approve(conn, client, agent, ws, run_id):
+def test_submit_and_approve(session, client, agent, ws, run_id):
     card = client.get(f"/approvals/{run_id}").json()
     assert (card["run_id"], card["title"]) == (run_id, "연습 승인")
     assert agent.external == {}  # 승인 전에는 아무것도 없다
@@ -67,8 +69,7 @@ def test_submit_and_approve(conn, client, agent, ws, run_id):
     done = client.post(url, json={"approved": True})
     assert done.json() == {"run_id": run_id, "status": "SUCCEEDED"}
     assert len(agent.external) == 1
-    saved = conn.execute("select decided_by from approvals").fetchone()
-    assert saved["decided_by"] == "user-1"
+    assert session.scalar(select(Approval.decided_by)) == "user-1"
 
     check(client.post(url, json={"approved": True}), 409, "ALREADY_DECIDED", run_id)
     check(client.get(f"/approvals/{run_id}"), 409, "ALREADY_DECIDED", run_id)
@@ -154,15 +155,15 @@ def test_two_globes_do_not_mix(client, install, ws, run_id):
     assert len(client.get(f"/workspaces/{ws}/runs").json()) == 2
 
 
-def test_late_approval_expires(conn, client, agent, run_id):
-    conn.execute("update approvals set expires_at = now()")
+def test_late_approval_expires(session, client, agent, run_id):
+    session.execute(update(Approval).values(expires_at=func.now()))
     done = client.post(f"/approvals/{run_id}/decision", json={"approved": True})
     assert done.json()["status"] == "EXPIRED"
     assert agent.external == {}
 
 
-def test_agent_missing_in_code(conn, client, ws):
-    conn.execute("update agent_installations set agent = 'workout'")
+def test_agent_missing_in_code(session, client, ws):
+    session.execute(update(AgentInstallation).values(agent="workout"))
     trigger = client.post(f"/workspaces/{ws}/agents/workout/trigger", json={})
     check(trigger, 422, "INVALID_INPUT")
 

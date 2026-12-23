@@ -47,45 +47,45 @@ def create_app(runner: Runner, token: str, user: str) -> FastAPI:
 
     User = Annotated[str, Depends(current_user)]
 
-    def check_globe(conn, ws: UUID, owner: str) -> None:
-        globe = store.get_globe(conn, ws)
+    def check_globe(session, ws: UUID, owner: str) -> None:
+        globe = store.get_globe(session, ws)
         if globe is None:
             raise ApiError(404, "NOT_FOUND", "없는 글로브예요")
-        if globe["owner_user_id"] != owner:
+        if globe.owner_user_id != owner:
             raise ApiError(403, "FORBIDDEN", "내 글로브가 아니에요")
 
     def check_run(run_id: UUID, owner: str) -> None:
-        with runner.db() as conn:
-            run = store.get_run(conn, run_id)
+        with runner.db() as session:
+            run = store.get_run(session, run_id)
             if run is None:
                 raise ApiError(404, "NOT_FOUND", "없는 실행이에요")
-            installation = store.get_installation(conn, run["installation_id"])
-            check_globe(conn, installation["workspace_id"], owner)
+            installation = store.get_installation(session, run.installation_id)
+            check_globe(session, installation.workspace_id, owner)
 
     @app.get("/workspaces")
     def globes(me: User) -> list[dict]:
-        with runner.db() as conn:
-            return store.list_globes(conn, me)
+        with runner.db() as session:
+            return store.list_globes(session, me)
 
     @app.post("/workspaces/{ws}/agents/{name}/trigger", status_code=202)
     def trigger(
         ws: UUID, name: str, payload: dict, me: User, background: BackgroundTasks
     ) -> dict:
-        with runner.db() as conn:
-            check_globe(conn, ws, me)
-            installation = store.find_installation(conn, ws, name)
+        with runner.db() as session:
+            check_globe(session, ws, me)
+            installation = store.find_installation(session, ws, name)
         if installation is None:
             raise ApiError(404, "NOT_FOUND", "설치되지 않은 에이전트예요")
-        accepted_id = runner.submit(installation["id"], payload)
+        accepted_id = runner.submit(installation.id, payload)
         # shortcut: 스케줄러가 없어 접수하면 바로 실행한다. 스케줄러를 붙일 때 지운다
-        background.add_task(runner.run_pending, installation["id"])
+        background.add_task(runner.run_pending, installation.id)
         return {"accepted_id": accepted_id}
 
     @app.get("/workspaces/{ws}/runs")
     def runs(ws: UUID, me: User, status: RunStatus | None = None) -> list[dict]:
-        with runner.db() as conn:
-            check_globe(conn, ws, me)
-            return store.list_runs(conn, ws, status)
+        with runner.db() as session:
+            check_globe(session, ws, me)
+            return store.list_runs(session, ws, status)
 
     @app.get("/approvals/{run_id}")
     def card(run_id: UUID, me: User) -> dict:
