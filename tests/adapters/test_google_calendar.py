@@ -1,6 +1,7 @@
 """진짜 구글 대신 메모리에 일정을 저장하는 가짜 구글로 시험한다."""
 
 import json
+from datetime import datetime
 
 import pytest
 from requests import ConnectTimeout, ReadTimeout, Response
@@ -8,6 +9,7 @@ from requests import ConnectTimeout, ReadTimeout, Response
 from globee.adapters.google_calendar import GoogleCalendar, event_id
 from globee.core.errors import LookupUnavailable, RejectedError, ResultUnknownError
 
+CALENDAR = "test@group.calendar.google.com"
 DATA = {
     "title": "집보기",
     "start": "2026-12-26T11:00:00",
@@ -25,6 +27,8 @@ def answer(status, body=None):
 class FakeGoogle:
     def __init__(self):
         self.events = {}
+        self.free_busy = {}  # 바쁜 시간을 물으면 돌려줄 답
+        self.asked = None  # 바쁜 시간을 물을 때 받은 내용
         self.sent = []  # 보낸 요청 종류
         self.faults = []  # 다음 요청부터 차례로 낼 문제. None이면 정상
 
@@ -41,6 +45,9 @@ class FakeGoogle:
         return response
 
     def handle(self, method, external_id, body):
+        if external_id == "freeBusy":
+            self.asked = body
+            return answer(200, {"calendars": {CALENDAR: self.free_busy}})
         if method == "POST":
             if body["id"] in self.events:
                 return answer(409)
@@ -64,7 +71,7 @@ def google():
 
 @pytest.fixture
 def calendar(google):
-    return GoogleCalendar(google, "test@group.calendar.google.com")
+    return GoogleCalendar(google, CALENDAR)
 
 
 def test_create_find_and_undo(google, calendar):
@@ -139,3 +146,43 @@ def test_deleted_event_is_not_reported_as_made(calendar):
 
     with pytest.raises(RejectedError):
         calendar.create(DATA, "run-1")
+
+
+START = datetime.fromisoformat("2026-12-26T09:00:00+09:00")
+END = datetime.fromisoformat("2026-12-26T18:00:00+09:00")
+
+
+def test_busy_times(google, calendar):
+    google.free_busy = {
+        "busy": [
+            {"start": "2026-12-26T11:00:00+09:00", "end": "2026-12-26T12:30:00+09:00"}
+        ]
+    }
+
+    [(start, end)] = calendar.busy(START, END)
+    assert start == datetime.fromisoformat("2026-12-26T11:00:00+09:00")
+    assert end == datetime.fromisoformat("2026-12-26T12:30:00+09:00")
+    assert google.asked["timeMin"] == "2026-12-26T09:00:00+09:00"
+    assert google.asked["timeMax"] == "2026-12-26T18:00:00+09:00"
+
+
+def test_nothing_busy(google, calendar):
+    google.free_busy = {"busy": []}
+
+    assert calendar.busy(START, END) == []
+
+
+def test_hidden_calendar_is_not_free(google, calendar):
+    google.free_busy = {"errors": [{"reason": "notFound"}], "busy": []}
+
+    with pytest.raises(LookupUnavailable):
+        calendar.busy(START, END)
+
+
+@pytest.mark.parametrize("faults", [[ReadTimeout, 500, 429], [403]])
+def test_failed_lookup_is_not_free(google, calendar, faults):
+    google.free_busy = {"busy": []}
+    google.faults = faults
+
+    with pytest.raises(LookupUnavailable):
+        calendar.busy(START, END)
