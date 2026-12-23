@@ -1,0 +1,23 @@
+[project]
+name = "globee"
+version = "0.1.0"
+description = "글로비: AI 요정에게 스케쥴링 태스크를 맡기는 HITL 워크플로우 플랫폼"
+requires-python = ">=3.13,<3.14"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.8",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.9,<0.14"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--import-mode=importlib"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
