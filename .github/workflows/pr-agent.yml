@@ -28,8 +28,8 @@ jobs:
       - uses: docker://pragent/pr-agent@sha256:94c7134dc1d6addde4e3d62738d6076996e3cf0ef561fc5e15eb72d46667e2dd
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GOOGLE_AI_STUDIO.GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          config.model: gemini/gemini-3.8-flash
+          OPENAI_KEY: ${{ secrets.OPENAI_API_KEY }}
+          config.model: gpt-6-luna
           config.fallback_models: "[]"
           config.response_language: ko-KR
           github_action_config.auto_review: "true"
