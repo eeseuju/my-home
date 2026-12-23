@@ -106,6 +106,7 @@ def test_visit_passed_while_waiting(conn, monkeypatch, runner, calendar, install
         {"text": TEXT, "visit_at": "내일"},
         {"text": TEXT, "visit_at": 20261226},
         {"text": TEXT, "visit_at": "2020-01-01T11:00:00+09:00"},
+        {"text": TEXT, "visit_at": "9999-12-31T23:00:00-05:00"},
     ],
 )
 def test_bad_input_is_not_saved(conn, runner, installation, payload):

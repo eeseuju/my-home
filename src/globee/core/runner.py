@@ -25,6 +25,10 @@ class AlreadyDecided(Exception):
     """이미 승인, 거절, 만료된 실행이다."""
 
 
+class ResumeUnavailable(Exception):
+    """멈춘 지점이 없어 이어 갈 수 없다. 거절은 할 수 있다."""
+
+
 def _request_approval(card: ApprovalCard) -> str | None:
     return interrupt(asdict(card))["choice"]
 
@@ -32,7 +36,7 @@ def _request_approval(card: ApprovalCard) -> str | None:
 def _waiting_card(graph, config: dict) -> dict:
     waiting = graph.get_state(config).interrupts
     if not waiting:
-        raise RuntimeError("멈춘 지점을 찾을 수 없습니다")
+        raise ResumeUnavailable
     return waiting[0].value
 
 
@@ -113,9 +117,9 @@ class Runner:
     def _load(self, installation_id: UUID) -> tuple[Agent, PlatformContext]:
         with self.db() as conn:
             row = store.get_installation(conn, installation_id)
-        if row is None or not row["enabled"]:
+        agent = self.agents.get(row["agent"]) if row else None
+        if agent is None or not row["enabled"]:
             raise InvalidInput("설치되지 않았거나 꺼진 에이전트입니다")
-        agent = self.agents[row["agent"]]
         ctx = PlatformContext(
             workspace_id=str(row["workspace_id"]),
             installation_id=str(installation_id),

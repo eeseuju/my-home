@@ -101,3 +101,38 @@ def save_decision(
         [decision, by, choice, reason, run_id],
     ).fetchone()
     return row["decision"] if row else None
+
+
+def list_globes(conn: psycopg.Connection, owner: str) -> list[dict]:
+    return conn.execute(
+        "select id, name from workspaces where owner_user_id = %s order by name",
+        [owner],
+    ).fetchall()
+
+
+def get_globe(conn: psycopg.Connection, workspace_id: UUID) -> dict | None:
+    return conn.execute(
+        "select * from workspaces where id = %s", [workspace_id]
+    ).fetchone()
+
+
+def find_installation(
+    conn: psycopg.Connection, workspace_id: UUID, agent: str
+) -> dict | None:
+    return conn.execute(
+        "select * from agent_installations where workspace_id = %s and agent = %s",
+        [workspace_id, agent],
+    ).fetchone()
+
+
+def list_runs(
+    conn: psycopg.Connection, workspace_id: UUID, status: RunStatus | None
+) -> list[dict]:
+    """최근 실행 50개."""
+    return conn.execute(
+        "select r.id as run_id, i.agent, r.status, r.created_at from runs r"
+        " join agent_installations i on i.id = r.installation_id"
+        " where i.workspace_id = %s and (%s::text is null or r.status = %s)"
+        " order by r.created_at desc limit 50",
+        [workspace_id, status, status],
+    ).fetchall()

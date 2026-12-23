@@ -3,7 +3,7 @@ import pytest
 
 from globee.core.db import migrate
 from globee.core.states import RunStatus
-from globee.core.store import create_run, get_run
+from globee.core.store import create_run, get_run, open_approval, save_decision
 
 
 def test_migrate_twice_changes_nothing(conn):
@@ -42,3 +42,11 @@ def test_same_notice_is_blocked(conn, install):
 
     with pytest.raises(psycopg.errors.UniqueViolation):
         conn.execute(add, [run_id])
+
+
+def test_decision_is_saved_only_once(conn, install):
+    run_id, _ = create_run(conn, install(), "매물-1")
+    open_approval(conn, run_id)
+
+    assert save_decision(conn, run_id, "approved", "user-1", None, None) == "approved"
+    assert save_decision(conn, run_id, "rejected", "user-1", None, None) is None
