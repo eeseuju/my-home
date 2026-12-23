@@ -29,6 +29,13 @@ def _request_approval(card: ApprovalCard) -> str | None:
     return interrupt(asdict(card))["choice"]
 
 
+def _waiting_card(graph, config: dict) -> dict:
+    waiting = graph.get_state(config).interrupts
+    if not waiting:
+        raise RuntimeError("멈춘 지점을 찾을 수 없습니다")
+    return waiting[0].value
+
+
 class Runner:
     def __init__(
         self,
@@ -53,6 +60,17 @@ class Runner:
         agent, ctx = self._load(installation_id)
         return [self._start(agent, ctx, item) for item in agent.collect(ctx)]
 
+    def card(self, run_id: UUID) -> dict:
+        """승인을 기다리는 실행의 승인 카드."""
+        with self.db() as conn:
+            run = store.get_run(conn, run_id)
+        if run is None:
+            raise InvalidInput("없는 실행입니다")
+        if run["status"] != S.WAITING_APPROVAL:
+            raise AlreadyDecided
+        agent, ctx = self._load(run["installation_id"])
+        return _waiting_card(*self._graph(agent, ctx, run_id))
+
     def decide(
         self,
         run_id: UUID,
@@ -72,10 +90,7 @@ class Runner:
         if approved:  # 거절은 에이전트가 꺼져 있어도 할 수 있다
             agent, ctx = self._load(run["installation_id"])
             graph, config = self._graph(agent, ctx, run_id)
-            waiting = graph.get_state(config).interrupts
-            if not waiting:
-                raise RuntimeError("멈춘 지점을 찾을 수 없습니다")
-            if choice not in (waiting[0].value["choices"] or [None]):
+            if choice not in (_waiting_card(graph, config)["choices"] or [None]):
                 raise InvalidInput("고를 수 없는 값입니다")
 
         with self.db() as conn:
