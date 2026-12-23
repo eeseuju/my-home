@@ -4,11 +4,11 @@ from sqlalchemy.exc import IntegrityError
 from globee.core.db import migrate
 from globee.core.models import Outbox
 from globee.core.states import RunStatus
-from globee.core.store import create_run, get_run
+from globee.core.store import create_run, get_run, open_approval, save_decision
 
 
 def test_migrate_twice_changes_nothing(session):
-    assert migrate(session) == []
+    assert migrate(session.connection()) == []
 
 
 def test_save_and_read_run(session, install):
@@ -44,3 +44,13 @@ def test_same_notice_is_blocked(session, install):
     session.add(Outbox(run_id=run_id, kind="result", payload={}))
     with pytest.raises(IntegrityError):
         session.flush()
+
+
+def test_decision_is_saved_only_once(session, install):
+    run_id, _ = create_run(session, install(), "매물-1")
+    open_approval(session, run_id)
+
+    assert (
+        save_decision(session, run_id, "approved", "user-1", None, None) == "approved"
+    )
+    assert save_decision(session, run_id, "rejected", "user-1", None, None) is None

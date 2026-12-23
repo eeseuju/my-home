@@ -7,7 +7,7 @@ from sqlalchemy import case, func, select, type_coerce, update
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.orm import Session
 
-from globee.core.models import AgentInstallation, Approval, Audit, Run
+from globee.core.models import AgentInstallation, Approval, Audit, Run, Workspace
 from globee.core.states import InvalidTransition, RunStatus, check_transition
 
 APPROVAL_TTL = timedelta(hours=24)
@@ -124,3 +124,42 @@ def save_decision(
         .returning(Approval.decision)
         .execution_options(synchronize_session=False)
     )
+
+
+def list_globes(session: Session, owner: str) -> list[dict]:
+    rows = session.execute(
+        select(Workspace.id, Workspace.name)
+        .where(Workspace.owner_user_id == owner)
+        .order_by(Workspace.name)
+    )
+    return [dict(row) for row in rows.mappings()]
+
+
+def get_globe(session: Session, workspace_id: UUID) -> Workspace | None:
+    return session.get(Workspace, workspace_id, populate_existing=True)
+
+
+def find_installation(
+    session: Session, workspace_id: UUID, agent: str
+) -> AgentInstallation | None:
+    return session.scalar(
+        select(AgentInstallation).filter_by(workspace_id=workspace_id, agent=agent)
+    )
+
+
+def list_runs(
+    session: Session, workspace_id: UUID, status: RunStatus | None
+) -> list[dict]:
+    """최근 실행 50개."""
+    query = (
+        select(
+            Run.id.label("run_id"), AgentInstallation.agent, Run.status, Run.created_at
+        )
+        .join(AgentInstallation, AgentInstallation.id == Run.installation_id)
+        .where(AgentInstallation.workspace_id == workspace_id)
+        .order_by(Run.created_at.desc())
+        .limit(50)
+    )
+    if status is not None:
+        query = query.where(Run.status == status)
+    return [dict(row) for row in session.execute(query).mappings()]

@@ -190,4 +190,6 @@ def _read_visit(value: object) -> datetime | None:
         visit = visit.replace(tzinfo=SEOUL)
     if visit <= datetime.now(SEOUL):
         raise InvalidInput("방문 시각이 이미 지났습니다")
+    if visit > datetime.now(SEOUL) + timedelta(days=365):
+        raise InvalidInput("방문 시각은 1년 안으로 넣어 주세요")
     return visit
