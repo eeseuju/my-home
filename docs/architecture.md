@@ -14,13 +14,13 @@
 
 | 항목 | 지금 코드 | 이 문서의 목표 |
 | --- | --- | --- |
-| core 모듈 | `contract`, `states`, `errors`, `runner`, `store`, `db`, `log`, `api`, `scheduler` | `registry`, `approvals`, `auth`, `compensation`, `outbox`, `audit` 추가 |
+| core 모듈 | `contract`, `states`, `errors`, `runner`, `store`, `db`, `log`, `api`, `scheduler`, `outbox` | `registry`, `approvals`, `auth`, `compensation`, `audit` 추가 |
 | `PlatformContext` | `workspace_id`, `installation_id`, `config`, `request_approval`, `execute` | `audit`, `notify` 추가 |
 | 멈춘 실행 정리 | API 서버의 스케줄러가 5분마다 `Runner.close_stale()`을 부름 | 같음 |
 | 승인 만료 | 24시간이 지난 승인 대기를 스케줄러가 5분마다 `EXPIRED`로 바꿈 | 같음 |
 | 캘린더 어댑터 | `adapters/google_calendar.py` 한 파일 | `adapters/calendar/`(`port.py`, `google.py`) |
 | 등록된 에이전트 | `dog` 하나 (`AGENTS = [DogAgent()]`) | `dog`, `workout`, `fridge`, `reviver`, `forge` |
-| 방해 금지 | 없음 (알림 기능 전) | 에이전트별 `quiet_hours` |
+| 방해 금지 | `AgentConfig`를 물려받은 설정의 `quiet_hours`, 나머지는 기본 23:00~08:00. 알림은 Discord로 1분마다 | 에이전트별 `quiet_hours` (운동은 23:00~06:30) |
 | 날씨 | 없음 | `adapters/open_meteo.py`, `core/weather.py`, `GET /workspaces/{ws}/weather` |
 
 ---

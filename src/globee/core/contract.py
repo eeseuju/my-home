@@ -1,10 +1,31 @@
 """모든 에이전트가 지키는 약속."""
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, field_validator
+
+_HHMM = r"([01]\d|2[0-3]):[0-5]\d"
+
+
+class AgentConfig(BaseModel):
+    """모든 에이전트 설정의 공통 칸. config_model이 물려받는다."""
+
+    # 에이전트가 코드에 적은 기본값도 검사한다. 안 그러면 틀린 기본값이 그대로 쓰인다
+    model_config = ConfigDict(validate_default=True)
+
+    # 알림을 보내지 않는 시간(서울 시각). 비우면 방해 금지가 없다
+    quiet_hours: str = "23:00-08:00"
+
+    # Field(pattern=)은 자식이 기본값을 바꿔 다시 선언하면 사라진다
+    @field_validator("quiet_hours")
+    @classmethod
+    def _check_quiet_hours(cls, value: str) -> str:
+        if value and not re.fullmatch(f"{_HHMM}-{_HHMM}", value):
+            raise ValueError("quiet_hours는 HH:MM-HH:MM 모양이거나 비어 있어야 합니다")
+        return value
 
 
 @dataclass
@@ -81,7 +102,11 @@ class Agent(Protocol):
         ...
 
     def build_graph(self, ctx: PlatformContext) -> Any:
-        """LangGraph StateGraph를 만든다."""
+        """LangGraph StateGraph를 만든다.
+
+        승인 없이 끝낼 때 상태에 skip_reason을 넣으면 그 이유를 Discord로 알린다.
+        코드에 적어 둔 문구만 넣는다. 사용자가 쓴 글, 주소, LLM의 답은 넣지 않는다.
+        """
         ...
 
     def approval_card(self, state: Any) -> ApprovalCard: ...
