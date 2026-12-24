@@ -31,6 +31,27 @@ _PHONE = re.compile(
 # 숫자 뒤에 이것이 오면 금액이 아니다. '2억 1000호', '전세 49㎡'
 # 단위는 띄어 써도 보지만, 다른 숫자는 붙어 있을 때만 본다 ('29,000 3층'은 금액)
 _NOT_MONEY = r"(?!\s*(?:층|㎡|m|평|년|호|동(?![향남북])|번|세대|가구|개|원(?!룸)|미터)|-|[.,]?\d)"
+# 숫자 뒤에 이것이 오면 금액이 아니라 다른 것을 센 것이다
+_UNITS = (
+    r"(?:층|㎡|m|제곱|헤베|평|년|월(?!세)|일|시|분(?!양)|호|동(?![향남북])|번|세대|가구|개"
+    r"|룸|베이|인|원(?!룸)|미터|%|[-~/]|[.,]\d)"
+)
+_NOT_UNIT = r"(?!\d|\s*" + _UNITS + ")"
+# 억 뒤에 남은 말이 금액의 일부일 수 있다. 일부만 읽으면 보증금이 줄어 안전해 보인다
+_LEFT_OVER = re.compile(
+    r"\s*(?:(?:\+|&|하고도?|에다가?|플러스|더하기|그리고)\s*[\d일이삼사오육칠팔구천백반]"
+    r"|반(?:(?![가-힣])|이에|이예|입니|정도|쯤)"
+    r"|대(?![가-힣])|대?\s*(?:초|중|후)반|여(?:(?![가-힣])|\s*원)"
+    r"|[천백]\s*만|천\s*[일이삼사오육칠팔구]\s*백"
+    r"|[일이삼사오육칠팔구]\s*[천백](?![시동역호])"
+    r"|(?:이\s*)?(?:조금|약간|살짝)?\s*(?:넘|남짓|초과|이상)|조금\s*더"
+    # 단위가 없는 숫자. '2억 50'은 50만원인지 월세 50인지 모른다
+    r"|,?\s*(?!20\d\d\.)\d+(?:,\d{3})*(?:\.\d+)?(?!\d|[.,]\d)(?!\s*" + _UNITS + "))"
+)
+# 금액 앞이 '억'으로 끝나면 '이억 4천', '2억하고 4천'의 뒷부분이다
+_AFTER_EOK = re.compile(
+    r"억\s*(?:원\s*)?(?:\+|&|하고도?|에다가?|플러스|더하기|그리고)?\s*$"
+)
 # 자릿수를 제한한다. 긴 숫자는 앞의 (?<![\d,.]) 때문에 뒷부분만 읽히지도 않는다
 _AMOUNT = re.compile(
     r"(?<![\d,.])(?:"
@@ -38,7 +59,11 @@ _AMOUNT = re.compile(
     r"(?:\s*(?P<cheon>\d)\s*천)?(?:\s*(?P<baek>\d)\s*백)?"
     # '만'이 붙거나, 천 뒤의 세 자리, 천이 없을 때의 네 자리만 이어 읽는다
     r"(?:\s*(?P<rest>(?:\d{1,4}|\d,\d{3})(?=\s*만)"
-    r"|(?(cheon)\d{3}|\d,?\d{3})" + _NOT_MONEY + r"))?"
+    r"|(?(cheon)\d{3}|\d,?\d{3})"
+    + _NOT_MONEY
+    + r"|(?(cheon)(?!)|\d{3})"
+    + _NOT_UNIT
+    + r"))?"
     r"|(?P<cheon2>\d)\s*천(?:\s*(?P<baek2>\d)\s*백)?(?!\s*원)"
     r"|(?P<man>\d[\d,]{0,8})\s*만"
     r"|(?P<won>\d[\d,]{6,14})\s*원"
@@ -103,11 +128,22 @@ def hide_phones(text: str) -> str:
 
 
 def amounts(text: str) -> set[int]:
-    """글에 적힌 금액을 만원 단위로."""
+    """글에 적힌 금액을 만원 단위로. 일부만 읽히는 금액은 넣지 않는다."""
+    return _read_amounts(text)[0]
+
+
+def _read_amounts(text: str) -> tuple[set[int], bool]:
+    """(금액들, 다 읽지 못해 버린 금액이 있는지)."""
     text = unicodedata.normalize("NFKC", text)
     found = {int(m["bare"].replace(",", "")) for m in _BARE.finditer(text)}
+    partly = False
     for m in _AMOUNT.finditer(text):
-        if _NOT_DEPOSIT.search(text[max(0, m.start() - 20) : m.start()]):
+        before = text[max(0, m.start() - 20) : m.start()]
+        tail = re.sub(r"^\s*만?(?:\s*원(?!룸))?", "", text[m.end() :])
+        if _AFTER_EOK.search(before) or (m["eok"] and _LEFT_OVER.match(tail)):
+            partly = True
+            continue
+        if _NOT_DEPOSIT.search(before):
             continue
         part = {
             key: (value or "0").replace(",", "") for key, value in m.groupdict().items()
@@ -116,7 +152,7 @@ def amounts(text: str) -> set[int]:
         won += (int(part["cheon"]) + int(part["cheon2"])) * 1000
         won += (int(part["baek"]) + int(part["baek2"])) * 100
         found.add(won + int(part["won"]) // 10000)
-    return found
+    return found, partly
 
 
 def _name_of(word: str) -> str:
@@ -167,7 +203,8 @@ def check_info(text: str, info: ListingInfo) -> str | None:
     if deposit is not None:
         if not 100 <= deposit <= 500_000:
             return "deposit_manwon은 만원 단위로 100 이상 500000 이하여야 합니다"
-        if deposit not in amounts(text):
+        found, partly = _read_amounts(text)
+        if deposit not in found and not partly:
             return (
                 "deposit_manwon이 글에 적힌 전세 보증금과 다릅니다. "
                 "매매가·융자금은 보증금이 아닙니다. 없으면 비우세요"
@@ -216,6 +253,8 @@ def keep_grounded(text: str, info: ListingInfo) -> ListingInfo:
     """글에 근거가 없는 면적, 층, 집 종류는 비운다. 글 전체를 실패시키지는 않는다."""
     text = unicodedata.normalize("NFKC", text)
     drop: dict = {}
+    if info.deposit_manwon is not None and info.deposit_manwon not in amounts(text):
+        drop["deposit_manwon"] = None
     area = info.area_m2
     # 평을 ㎡로 바꾸며 생기는 반올림 차이까지 같은 값으로 본다
     if area is not None and not any(abs(area - a) <= 1 for a in _areas(text)):
