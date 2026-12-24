@@ -290,7 +290,7 @@ class Webhook(BaseHTTPRequestHandler):
     def do_POST(self):
         self.rfile.read(int(self.headers["Content-Length"]))
         self.send_response(self.status)
-        self.send_header("Location", self.path)
+        self.send_header("Location", "/moved")
         self.send_header("Content-Length", "0")
         self.end_headers()
 
