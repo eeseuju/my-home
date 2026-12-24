@@ -391,3 +391,80 @@ def test_two_servers_send_once(real_db):
     assert len(sent) == 1
     with sessions.begin() as session:
         assert notices(session)["result"].status == "sent"
+
+
+def finished(session, installation, status, skip_reason=None):
+    """status로 끝난 실행을 만든다."""
+    run_id, _ = store.create_run(session, installation, "k")
+    path = {
+        S.FAILED: [S.FAILED],
+        S.SKIPPED: [S.VALIDATED, S.SKIPPED],
+        S.SUCCEEDED: [
+            S.VALIDATED,
+            S.PLANNED,
+            S.WAITING_APPROVAL,
+            S.EXECUTING,
+            S.SUCCEEDED,
+        ],
+        S.MANUAL_REQUIRED: [
+            S.VALIDATED,
+            S.PLANNED,
+            S.WAITING_APPROVAL,
+            S.EXECUTING,
+            S.MANUAL_REQUIRED,
+        ],
+    }[status]
+    now = S.RECEIVED
+    for new in path:
+        store.set_status(
+            session,
+            run_id,
+            now,
+            new,
+            skip_reason=skip_reason if new == S.SKIPPED else None,
+        )
+        now = new
+
+
+@pytest.mark.parametrize(
+    "status, notices, sent",
+    [
+        (S.FAILED, {S.FAILED: "못 읽었어요."}, "[연습용] 못 읽었어요."),
+        (S.FAILED, {S.SUCCEEDED: ""}, "[연습용] 처리하지 못했어요."),  # 안 적은 상태
+        (S.SUCCEEDED, {S.SUCCEEDED: ""}, None),
+        (
+            S.MANUAL_REQUIRED,
+            {S.MANUAL_REQUIRED: ""},
+            "[연습용] ⚠️ 자동으로 끝내지 못했어요. 직접 확인해 주세요.",
+        ),
+        (
+            S.MANUAL_REQUIRED,
+            {S.MANUAL_REQUIRED: "일정을 확인해 주세요."},
+            "[연습용] 일정을 확인해 주세요.",
+        ),
+    ],
+)
+def test_agent_notices(session, agent, runner, sender, install, status, notices, sent):
+    agent.notices = notices
+    finished(session, install(), status)
+
+    runner.send_notifications(NOON)
+
+    assert [content for _, content in sender.sent] == ([sent] if sent else [])
+    left = session.scalars(select(Outbox.status)).all()
+    assert left == (["sent"] if sent else [])  # 끈 알림은 pending으로 남지 않는다
+
+
+def test_custom_skip_line_keeps_reason(session, agent, runner, sender, install):
+    agent.notices = {S.SKIPPED: "이번엔 쉬어요."}
+    finished(session, install(), S.SKIPPED, "빈 시간이 없어요")
+    runner.send_notifications(NOON)
+    assert sender.sent[0][1] == "[연습용] 이번엔 쉬어요. 이유: 빈 시간이 없어요"
+
+
+def test_turned_off_request_is_removed(session, agent, runner, sender, install):
+    agent.notices = {S.WAITING_APPROVAL: ""}
+    start(runner, install())
+    runner.send_notifications(NOON.replace(hour=23, minute=30))  # 방해 금지 중에도
+    assert sender.sent == []
+    assert session.scalars(select(Outbox)).all() == []

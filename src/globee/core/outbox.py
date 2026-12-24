@@ -74,10 +74,19 @@ def _send_one(
             session.delete(notice)  # 이미 결정돼서 물을 것이 없다
             return
         agent = agents.get(name)
-        if agent is None or _is_quiet(_quiet_hours(agent, config), now):
+        if agent is None:
+            return
+        event = S(notice.payload["status"])
+        line = getattr(agent, "notices", {}).get(event, LINES[event])
+        if not line:
+            if event != S.MANUAL_REQUIRED:  # 사람이 꼭 확인해야 해서 끌 수 없다
+                session.delete(notice)  # 에이전트가 끈 알림. 쌓아 두지 않는다
+                return
+            line = LINES[event]
+        if _is_quiet(_quiet_hours(agent, config), now):
             return
 
-        text = f"[{agent.title}] {LINES[S(notice.payload['status'])]}"
+        text = f"[{agent.title}] {line}"
         if reason := notice.payload.get("skip_reason"):
             text += f" 이유: {reason}"
         if notice.kind == "approval_request" and _is_url(base_url):
