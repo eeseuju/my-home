@@ -242,10 +242,8 @@ def _areas(text: str) -> set[float]:
 
 def _floors(text: str) -> set[int]:
     found = {-1, 0} if "반지하" in text else set()
-    for under, floor, total in _FLOOR.findall(text):
+    for under, floor, _total in _FLOOR.findall(text):
         found.add(-int(floor) if under else int(floor))
-        if total:
-            found.add(int(total))
     return found
 
 
