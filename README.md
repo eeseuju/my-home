@@ -271,6 +271,7 @@ flowchart LR
    ```sh
    uv run --env-file .env python -m globee.core.db
    ```
+   승인 대기에서 멈춘 지점을 저장하는 테이블(LangGraph Checkpointer)도 이때 만듭니다. 전에 만든 DB라면 서버를 켜기 전에 한 번 더 실행합니다.
 
 <p align="right">(<a href="#readme-top">맨 위로</a>)</p>
 
@@ -293,7 +294,7 @@ uv run --env-file .env python -m globee.demo "매물 글"
 3. `y`를 누르면 캘린더에 집보기 일정을 만들고 다시 조회해 확인합니다. `n`이면 아무것도 바꾸지 않습니다.
 4. 결과 상태, 만든 외부 ID, 감사로그의 상태 변화를 출력합니다.
 
-같은 글을 다시 넣으면 이미 처리한 업무라서 새 실행을 만들지 않습니다.
+같은 글을 다시 넣으면 이미 처리한 업무라서 새 실행을 만들지 않습니다. 실패(`FAILED`)로 끝난 글만 다시 실행합니다.
 
 ### API 서버
 
@@ -375,7 +376,7 @@ DB 테스트는 실행할 때마다 임시 schema를 만들고 끝나면 전부 
     - [ ] 스케줄러, 승인 자동 만료
     - [x] 웹용 API, 글로브별 권한 (시험용 토큰)
     - [ ] 로그인(Keycloak)
-    - [ ] Postgres Checkpointer로 재시작 후 복구
+    - [x] Postgres Checkpointer로 재시작 후 복구
 - [ ] 1단계 에이전트: 전세사기탐지, 운동, 냉장고지킴이 + 각자 T1~T8
 - [ ] 웹: 3D 글로브, 승인함, 종합 대시보드
 - [ ] 2단계 에이전트: 모임코스매니저, 프로젝트소생기, 멘탈리티제련소

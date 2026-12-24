@@ -8,7 +8,7 @@ from uuid import UUID
 
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -17,8 +17,9 @@ from globee.agents.dog.models import DogListing
 from globee.agents.dog.rules import SEOUL, judge_ratio, listing_key, visit_time
 from globee.core.contract import Action, ApprovalCard, PlatformContext, Step
 from globee.core.db import transaction
-from globee.core.errors import InvalidInput, RejectedError
+from globee.core.errors import InvalidInput, LookupUnavailable, RejectedError
 from globee.core.models import Run
+from globee.core.states import RunStatus
 
 # shortcut: 어떤 글을 넣어도 이 가상 매물로 판정한다. U10(글 읽기), U11(실거래가)에서 바꾼다
 SAMPLE: dict[str, Any] = {
@@ -26,6 +27,12 @@ SAMPLE: dict[str, Any] = {
     "deposit": 29000,  # 만원
     "prices": [30500, 31000, 31000, 32000],  # 같은 지번의 매매 거래, 만원
 }
+
+_THIS_ATTEMPT = (  # 매물의 이번 시도로 만든 실행
+    Run.installation_id == DogListing.installation_id,
+    Run.business_key == DogListing.business_key,
+    Run.attempt == DogListing.attempt,
+)
 
 
 class DogConfig(BaseModel):
@@ -47,6 +54,9 @@ class DogState(TypedDict, total=False):
     ratio: float | None
     start: str
     end: str
+    # 방문 시간에 다른 일정이 있는지. 확인하지 못했으면 None.
+    # 이 칸이 생기기 전에 멈춘 실행에는 값이 없어서 get으로 읽는다
+    overlap: bool | None
 
 
 class DogAgent:
@@ -80,17 +90,27 @@ class DogAgent:
                 .values(**key, raw_text=text, visit_at=visit_at)
                 .on_conflict_do_nothing(index_elements=list(key))
             )
+            # 이번 시도가 실패했을 때만 다시 실행한다. 거절이나 성공은 그대로 둔다
+            session.execute(
+                update(DogListing)
+                .where(
+                    DogListing.installation_id == key["installation_id"],
+                    DogListing.business_key == key["business_key"],
+                    select(Run.id)
+                    .where(*_THIS_ATTEMPT, Run.status == RunStatus.FAILED)
+                    .exists(),
+                )
+                .values(attempt=DogListing.attempt + 1, visit_at=visit_at)
+                .execution_options(synchronize_session=False)
+            )
             listing_id = session.scalar(select(DogListing.id).filter_by(**key))
         return str(listing_id)
 
     def collect(self, ctx: PlatformContext) -> list[dict]:
-        already_run = select(Run.id).where(
-            Run.installation_id == DogListing.installation_id,
-            Run.business_key == DogListing.business_key,
-        )
+        already_run = select(Run.id).where(*_THIS_ATTEMPT)
         with self.db() as session:
             rows = session.execute(
-                select(DogListing.business_key, DogListing.visit_at)
+                select(DogListing.business_key, DogListing.visit_at, DogListing.attempt)
                 .where(
                     DogListing.installation_id == UUID(ctx.installation_id),
                     ~already_run.exists(),
@@ -101,6 +121,7 @@ class DogAgent:
             {
                 "business_key": row.business_key,
                 "visit_at": row.visit_at and row.visit_at.isoformat(),
+                "attempt": row.attempt,
             }
             for row in rows
         ]
@@ -124,11 +145,17 @@ class DogAgent:
             start = visit_time(
                 datetime.now(SEOUL), datetime.fromisoformat(wanted) if wanted else None
             )
+            end = start + timedelta(minutes=config.visit_minutes)
+            try:
+                overlap = bool(self.calendar().busy(start, end))
+            except LookupUnavailable:  # 판정은 보여 준다. 만들기 직전에 다시 확인한다
+                overlap = None
             return {
                 "grade": grade,
                 "ratio": ratio,
                 "start": start.isoformat(),
-                "end": (start + timedelta(minutes=config.visit_minutes)).isoformat(),
+                "end": end.isoformat(),
+                "overlap": overlap,
             }
 
         def approval(state: DogState) -> dict:
@@ -144,6 +171,8 @@ class DogAgent:
                 "start": state["start"],
                 "end": state["end"],
                 "description": "\n".join(self.approval_card(state).summary),
+                # 카드에서 경고를 보고 승인했을 때만 겹쳐서 만든다
+                "allow_overlap": bool(state.get("overlap")),
             }
             ctx.execute([Step("calendar.create_event", event)])
             return {}
@@ -160,6 +189,11 @@ class DogAgent:
 
     def approval_card(self, state: DogState) -> ApprovalCard:
         start = datetime.fromisoformat(state["start"])
+        planned = [f"캘린더 집보기 일정: {start:%Y-%m-%d %H:%M}"]
+        if state.get("overlap"):
+            planned.append("⚠️ 이 시간에 다른 일정이 있어요. 승인하면 겹쳐서 넣어요")
+        elif state.get("overlap") is None:
+            planned.append("이 시간에 다른 일정이 있는지 확인하지 못했어요")
         ratio = "계산할 수 없음" if state["ratio"] is None else f"{state['ratio']}%"
         return ApprovalCard(
             title=f"{state['grade']} · {SAMPLE['place']}"
@@ -169,7 +203,7 @@ class DogAgent:
                 f"전세가율 {ratio} (비교 거래 {len(SAMPLE['prices'])}건)",
                 "참고용이며 법률 판단이 아니에요",
             ],
-            planned=[f"캘린더 집보기 일정: {start:%Y-%m-%d %H:%M}"],
+            planned=planned,
             approve_label="그래도 보러 간다",
             reject_label="여기서 멈춘다",
         )
