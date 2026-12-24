@@ -68,6 +68,7 @@ def test_reads_every_page_and_keeps_only_needed_fields():
         "jibun": "1-2",
         "area": 49.5,
         "price": 12300,
+        "floor": None,
         "built": 0,
         "direct": True,
         "cancelled": True,
@@ -149,3 +150,26 @@ def test_request_log_hides_key_and_address(caplog):
     )
     assert "secret" not in caplog.text and "keyword" not in caplog.text
     assert "addrLinkApi.do?***" in caplog.text
+
+
+def test_rents_keep_lot_for_comparison():
+    item = (
+        "<item><dealYear>2026</dealYear><dealMonth>6</dealMonth><dealDay>7</dealDay>"
+        "<umdNm>OO동</umdNm><jibun>1-2</jibun><excluUseAr>49.5</excluUseAr>"
+        "<floor>-1</floor><deposit>12,300</deposit><monthlyRent>0</monthlyRent>"
+        "<contractType>갱신</contractType></item>"
+    )
+    data, fake = public(page(item, 1))
+
+    assert data.rents("오피스텔", "11110", "202606") == [
+        {
+            "day": "2026-06-07",
+            "dong": "OO동",
+            "jibun": "1-2",
+            "area": 49.5,
+            "floor": -1,
+            "deposit": 12300,
+            "rent": 0,
+            "kind": "갱신",
+        }
+    ]

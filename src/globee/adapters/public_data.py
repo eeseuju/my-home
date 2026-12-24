@@ -22,6 +22,11 @@ TRADE_APIS = {
     "아파트": "RTMSDataSvcAptTradeDev",
     "오피스텔": "RTMSDataSvcOffiTrade",
 }
+RENT_APIS = {
+    "연립다세대": "RTMSDataSvcRHRent",
+    "아파트": "RTMSDataSvcAptRent",
+    "오피스텔": "RTMSDataSvcOffiRent",
+}
 TIMEOUT = 10
 GAP = 2.0  # 초. 6개를 동시에 부르면 429가 났고, 2초 간격은 48번 모두 통과했다
 PAGE_SIZE = 1000
@@ -94,9 +99,32 @@ class PublicData:
                     "jibun": i.get("jibun", ""),
                     "area": float(i["excluUseAr"]),
                     "price": int(i["dealAmount"].replace(",", "")),
+                    "floor": _floor(i),
                     "built": int(i.get("buildYear") or 0),
                     "direct": i.get("dealingGbn") == "직거래",
                     "cancelled": i.get("cdealType") == "O",
+                }
+                for i in items
+            ]
+        except (ValueError, KeyError):
+            raise RejectedError("실거래가 응답 형식이 다릅니다") from None
+
+    def rents(self, house_type: str, lawd_cd: str, ym: str) -> list[dict]:
+        """한 달치 전월세. 번지는 같은 건물끼리 견주는 데만 쓰고 화면에는 내지 않는다."""
+        api = RENT_APIS[house_type]
+        items = self._items(f"{api}/get{api}", {"LAWD_CD": lawd_cd, "DEAL_YMD": ym})
+        try:
+            return [
+                {
+                    "day": f"{int(i['dealYear'])}-{int(i['dealMonth']):02}"
+                    f"-{int(i['dealDay']):02}",
+                    "dong": i["umdNm"],
+                    "jibun": i.get("jibun", ""),
+                    "area": float(i["excluUseAr"]),
+                    "floor": _floor(i),
+                    "deposit": int(i["deposit"].replace(",", "")),
+                    "rent": int(i["monthlyRent"].replace(",", "")),
+                    "kind": i.get("contractType", ""),  # 신규, 갱신, 빈 글
                 }
                 for i in items
             ]
@@ -182,6 +210,11 @@ class PublicData:
         if status != 200 or reason:
             raise RejectedError(f"공공데이터 거절: {status} {reason or ''}".strip())
         return response
+
+
+def _floor(item: dict[str, str]) -> int | None:
+    text = item.get("floor", "")
+    return int(text) if text.lstrip("-").isdigit() else None
 
 
 def _xml(response: Response) -> ET.Element | None:

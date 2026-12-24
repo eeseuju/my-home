@@ -25,6 +25,7 @@ from globee.agents.dog.asking import (
     parse_answer,
     question,
 )
+from globee.agents.dog.market import market_view
 from globee.agents.dog.models import DogAsk, DogCheck, DogListing
 from globee.agents.dog.rules import (
     HISTORY,
@@ -542,6 +543,10 @@ class DogAgent:
                 .limit(50)
             ).all()
             return [_record(check) for check in checks]
+
+    def view(self, ctx: PlatformContext, query: dict[str, str]) -> dict:
+        """동네 시세 보기. 읽기만 하고 판정에 쓰지 않는다."""
+        return market_view(query, self.public, self.db, datetime.now(SEOUL))
 
     def actions(self, ctx: PlatformContext) -> dict[str, Action]:
         action = self.calendar().create_event_action()

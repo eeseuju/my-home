@@ -299,6 +299,14 @@ uv run --env-file .env python -m globee.demo "listing text"
 
 Submitting the same text again creates no new run, because that business key was already handled.
 
+### Neighborhood prices
+
+Give a neighborhood (dong) and a housing type to see sales and new jeonse contracts reported in the last 12 months, with a jeonse ratio compared building by building. Needs `DATABASE_URL`, `DATA_GO_KR_SERVICE_KEY` and `JUSO_CONFM_KEY` in `.env`; run `python -m globee.core.db` first. The first lookup of a district takes about a minute.
+
+```sh
+uv run --env-file .env python -m globee.agents.dog 천호동 빌라
+```
+
 ### API server
 
 This is the API the web UI will call. For now, login uses a single test token, and whoever holds it is treated as the demo user.

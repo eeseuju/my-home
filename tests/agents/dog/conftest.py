@@ -67,6 +67,7 @@ class FakePublicHTTP:
     def __init__(self):
         self.addresses = [LOT]
         self.trades = [trade(31000)]
+        self.rents = []  # 전월세
         self.approved = ["20160315"]  # 건축물대장 사용승인일
         self.broken = None  # 이 응답을 계속 돌려준다
         self.ledger_broken = None  # 건축물대장만 이 응답
@@ -89,7 +90,7 @@ class FakePublicHTTP:
             return response(xml(items, code="00"))
         items = [
             t
-            for t in self.trades
+            for t in (self.rents if name.endswith("Rent") else self.trades)
             if f"{t['dealYear']}{t['dealMonth']:02}" == params["DEAL_YMD"]
         ]
         return response(xml(items))
