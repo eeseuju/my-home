@@ -22,6 +22,7 @@ from globee.core.errors import (
     RetryableError,
 )
 from globee.core.retry import retry_read
+from globee.core.toolcalls import tracked
 
 SCOPES = [
     "https://www.googleapis.com/auth/calendar.events",
@@ -82,6 +83,7 @@ class GoogleCalendar:
         except (KeyError, TypeError, ValueError):
             raise LookupUnavailable("일정을 읽을 수 없습니다") from None
 
+    @tracked("calendar.busy")
     def busy(self, start: datetime, end: datetime) -> list[tuple[datetime, datetime]]:
         """바쁜 시간(시작, 끝)을 이른 순서로 돌려준다.
 
@@ -108,6 +110,7 @@ class GoogleCalendar:
             for slot in found["busy"]
         )
 
+    @tracked("calendar.events")
     def events(self, start: datetime, end: datetime) -> list[Event]:
         """기간에 걸친 일정을 이른 순서로 돌려준다. 반복 일정은 하나씩 펼친다.
 

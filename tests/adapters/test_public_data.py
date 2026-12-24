@@ -6,6 +6,7 @@ from requests import ConnectionError as Disconnected
 from globee.adapters.public_data import PublicData
 from globee.core import retry
 from globee.core.errors import RejectedError, RetryableError
+from globee.core.toolcalls import collect_calls, summaries
 
 KEY = "secret-service-key"
 ITEM = (
@@ -149,3 +150,18 @@ def test_request_log_hides_key_and_address(caplog):
     )
     assert "secret" not in caplog.text and "keyword" not in caplog.text
     assert "addrLinkApi.do?***" in caplog.text
+
+
+def test_each_lookup_is_counted_by_tool():
+    data, _ = public(page(ITEM, 1))
+    with collect_calls() as box:
+        data.trades("연립다세대", "11110", "202606")
+        data.buildings("11110", "10100", False, 1, 2)
+        with pytest.raises(RejectedError):
+            data.search_address("OO동 1-2")  # JSON이 아닌 답
+
+    assert [(row["tool"], row["calls"], row["failed"]) for row in summaries(box)] == [
+        ("public_data.trades", 1, 0),
+        ("public_data.buildings", 1, 0),
+        ("public_data.search_address", 1, 1),
+    ]

@@ -15,6 +15,7 @@ from requests import RequestException, Response, Session
 
 from globee.core.errors import InvalidInput, RejectedError, RetryableError
 from globee.core.log import current_run
+from globee.core.toolcalls import tracked
 
 API_URL = "https://api.openai.com/v1/responses"
 MAX_ATTEMPTS = 3
@@ -218,6 +219,7 @@ class OpenAILLM:
         span.set_status(StatusCode.OK if outcome == "ok" else StatusCode.ERROR)
         span.end(now)
 
+    @tracked("llm.extract")
     def extract(
         self,
         instructions: str,

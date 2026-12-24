@@ -31,6 +31,7 @@ from globee.core.errors import InvalidInput, RejectedError, ResultUnknownError
 from globee.core.log import current_run
 from globee.core.models import Run
 from globee.core.states import InvalidTransition, RunStatus
+from globee.core.toolcalls import collect_calls, summaries
 
 log = logging.getLogger(__name__)
 S = RunStatus
@@ -448,7 +449,8 @@ class Runner:
         token = current_run.set(f"{agent.name}:{run_id}")
         try:
             graph, config = self._graph(agent, ctx, run_id)
-            state = graph.invoke({"item": item}, config)
+            with self._record_lookups(run_id):
+                state = graph.invoke({"item": item}, config)
         except Exception as error:
             # 승인 전이라 외부에 쓴 것이 없다
             self._finish(run_id, S.VALIDATED, S.FAILED, error)
@@ -478,6 +480,20 @@ class Runner:
             log.error("이미 끝난 실행입니다")
         return run_id
 
+    @contextmanager
+    def _record_lookups(self, run_id: UUID):
+        """이 안의 조회를 모아 audit에 남긴다. 실패해도 남기고, 원래 오류는 그대로다."""
+        with collect_calls() as box:
+            try:
+                yield
+            finally:
+                for detail in summaries(box):
+                    try:  # 기록에 실패해도 실행 결과는 그대로다
+                        with self.db() as session:
+                            store.record_tool(session, run_id, detail, "lookup")
+                    except Exception as failed:
+                        log.error("조회 기록 실패 (%s)", type(failed).__name__)
+
     def _resume(
         self,
         agent: Agent,
@@ -490,7 +506,8 @@ class Runner:
         token = current_run.set(f"{agent.name}:{run_id}")
         try:
             try:
-                state = graph.invoke(Command(resume={"choice": choice}), config)
+                with self._record_lookups(run_id):
+                    state = graph.invoke(Command(resume={"choice": choice}), config)
                 if "__interrupt__" in state:
                     raise RuntimeError("승인은 한 번만 요청할 수 있습니다")
             except Exception as error:

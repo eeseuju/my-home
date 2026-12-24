@@ -14,6 +14,7 @@ from requests import RequestException, Response, Session
 
 from globee.core.errors import RejectedError, RetryableError
 from globee.core.retry import retry_read
+from globee.core.toolcalls import tracked
 
 JUSO_URL = "https://business.juso.go.kr/addrlink/addrLinkApi.do"
 DATA_URL = "https://apis.data.go.kr/1613000"
@@ -52,6 +53,7 @@ class PublicData:
         self.gap = gap
         self._last = 0.0
 
+    @tracked("public_data.search_address")
     def search_address(self, keyword: str) -> tuple[list[dict], int]:
         """(JUSO 결과, 전체 건수)."""
 
@@ -81,6 +83,7 @@ class PublicData:
 
         return retry_read(read)
 
+    @tracked("public_data.trades")
     def trades(self, house_type: str, lawd_cd: str, ym: str) -> list[dict]:
         """한 달치 매매. 판정에 쓰는 칸만 남긴다. 0건은 오류가 아니다."""
         api = TRADE_APIS[house_type]
@@ -103,6 +106,7 @@ class PublicData:
         except (ValueError, KeyError):
             raise RejectedError("실거래가 응답 형식이 다릅니다") from None
 
+    @tracked("public_data.buildings")
     def buildings(
         self, lawd_cd: str, bjdong_cd: str, mountain: bool, bun: int, ji: int
     ) -> list[dict]:
