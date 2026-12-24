@@ -125,8 +125,8 @@ Everyday chores are scattered across many apps. Checking a single jeonse listing
 | Fridge Keeper | ⏳ Planned |
 | core: automatic undo (in reverse order after a mid-run rejection), stale-run cleanup function | ✅ Done |
 | core: scheduler (scheduled runs, automatic approval expiry, stale-run cleanup) | ✅ Done (runs while the API server is up) |
+| core: login token check (Keycloak) | ✅ Done (active when `KEYCLOAK_ISSUER` is set) |
 | core: notifications (outbox → Discord, quiet hours, up to 3 tries) | ✅ Done (runs while the API server is up) |
-| core: login (Keycloak) | ⏳ Planned |
 | Web (3D globe, approval inbox, dashboard) | ⏳ Planned (only previous-concept prototype screens exist) |
 | T1–T8 scenario tests | ⏳ Planned |
 
@@ -390,7 +390,8 @@ Results, marked as real calls or injected errors, will be recorded in `tests/sce
     - [ ] Audit log export
     - [x] Scheduler, automatic approval expiry
     - [x] Web API, per-globe permissions (test token)
-    - [ ] Login (Keycloak)
+    - [x] Login token check (Keycloak)
+    - [ ] Web login screen
     - [x] Postgres checkpointer for recovery after restart
 - [ ] Phase 1 agents: Jeonse Fraud Detector, Workout, Fridge Keeper + T1–T8 each
 - [ ] Web: 3D globe, approval inbox, dashboard

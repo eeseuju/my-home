@@ -17,6 +17,7 @@ from globee.agents.dog import DogAgent
 from globee.agents.fake import FakeAgent
 from globee.core import api, store
 from globee.core import runner as runner_module
+from globee.core.auth import fixed_token
 from globee.core.db import engine, migrate
 from globee.core.models import (
     AgentInstallation,
@@ -111,7 +112,7 @@ def test_scheduler_lives_only_while_server_runs(monkeypatch):
         return made[-1]
 
     monkeypatch.setattr(api, "create_scheduler", create)
-    app = api.create_app(Runner([]), token=TOKEN, user="user-1")
+    app = api.create_app(Runner([]), fixed_token(TOKEN, "user-1"))
     TestClient(app).get("/workspaces", headers={})
     assert made == []  # 만들기만 해서는 켜지지 않는다
 

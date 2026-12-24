@@ -1,0 +1,126 @@
+"""진짜 Keycloak 대신, 열쇠를 직접 만들어 서명한 토큰으로 시험한다."""
+
+import json
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
+
+import jwt
+import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi.testclient import TestClient
+from jwt.algorithms import RSAAlgorithm
+
+from globee.core.api import create_app
+from globee.core.auth import LoginUnavailable, keycloak
+from globee.core.runner import Runner
+
+KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+OTHER_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
+@pytest.fixture(scope="module")
+def issuer():
+    public = {**RSAAlgorithm.to_jwk(KEY.public_key(), as_dict=True), "kid": "k1"}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            assert self.path == "/realms/globee/protocol/openid-connect/certs"
+            self.send_response(200)
+            self.end_headers()
+            keys = [{**public, "use": "sig", "alg": "RS256"}]
+            self.wfile.write(json.dumps({"keys": keys}).encode())
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}/realms/globee"
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture
+def make_token(issuer):
+    def _make(key=KEY, kid="k1", algorithm="RS256", **changes):
+        claims = {
+            "iss": issuer,
+            "aud": ["globee-api", "account"],
+            "sub": "user-1",
+            "typ": "Bearer",
+            "exp": int(time.time()) + 60,
+        } | changes
+        claims = {name: value for name, value in claims.items() if value is not None}
+        return jwt.encode(claims, key, algorithm=algorithm, headers={"kid": kid})
+
+    return _make
+
+
+def test_good_token_gives_user(issuer, make_token):
+    assert keycloak(issuer, "globee-api")(make_token()) == "user-1"
+    assert keycloak(f"{issuer}/", "globee-api")(make_token()) == "user-1"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"exp": int(time.time()) - 60},
+        {"exp": None},
+        {"aud": "account"},  # 다른 서비스에 쓰라고 만든 토큰
+        {"aud": None},
+        {"iss": "http://evil/realms/globee"},
+        {"sub": None},
+        {"sub": ""},
+        {"typ": "ID"},
+        {"typ": None},
+        {"key": OTHER_KEY},
+        {"kid": "unknown"},
+        {"key": "x" * 32, "algorithm": "HS256"},
+        {"key": None, "algorithm": "none"},
+    ],
+)
+def test_bad_token_is_refused(issuer, make_token, bad):
+    app = create_app(Runner([]), keycloak(issuer, "globee-api"))
+    headers = {"Authorization": f"Bearer {make_token(**bad)}"}
+    response = TestClient(app).get("/workspaces", headers=headers)
+    assert (response.status_code, response.json()["code"]) == (401, "UNAUTHORIZED")
+
+
+@pytest.mark.parametrize("junk", ["", "abc", "a.b.c", "한글"])
+def test_junk_is_refused(issuer, junk):
+    assert keycloak(issuer, "globee-api")(junk) is None
+
+
+@pytest.mark.parametrize("answer", [(500, b"{}"), (200, b"<html>")])
+def test_broken_login_server_is_not_unauthorized(make_token, answer):
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(answer[0])
+            self.end_headers()
+            self.wfile.write(answer[1])
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with pytest.raises(LoginUnavailable):
+            keycloak(f"http://127.0.0.1:{server.server_port}", "globee-api")(
+                make_token()
+            )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_login_server_down_is_not_unauthorized(make_token):
+    check = keycloak("http://127.0.0.1:9/realms/globee", "globee-api")
+    with pytest.raises(LoginUnavailable):
+        check(make_token())
+    headers = {"Authorization": f"Bearer {make_token()}"}
+    response = TestClient(create_app(Runner([]), check)).get(
+        "/workspaces", headers=headers
+    )
+    assert (response.status_code, response.json()["code"]) == (503, "LOGIN_UNAVAILABLE")
