@@ -59,15 +59,18 @@ def questions_for(runner: Runner, installation, listing: str) -> list[dict]:
 
 def answer_question(runner: Runner, installation, question: dict) -> None:
     """질문을 보여 주고 답을 넣는다. 틀린 답이면 이유를 보여 주고 다시 묻는다."""
-    choices = question["choices"]
-    print("\n❓", question["text"])
-    for number, choice in enumerate(choices, 1):
-        print(f"   {number}) {choice}")
+    # shortcut: fields와 picks는 보여 주지 않는다. 탐지견이 쓰게 되면 더한다
+    options = list(question["options"])
+    print("\n❓", question["title"])
+    for line in question["lines"]:
+        print("  ", line)
+    for number, label in enumerate(question["options"].values(), 1):
+        print(f"   {number}) {label}")
     while True:
         answer = input("답 > ").strip()
-        if answer.isdigit() and 0 < int(answer) <= len(choices):
-            answer = choices[int(answer) - 1]
-        payload = {"question_id": question["id"], "answer": answer}
+        if answer.isdigit() and 0 < int(answer) <= len(options):
+            answer = options[int(answer) - 1]
+        payload = {"question": question["id"], "answer": answer}
         try:
             runner.submit(installation, payload)
             return
