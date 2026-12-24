@@ -16,6 +16,7 @@ from sqlalchemy.orm import sessionmaker
 from globee.agents.dog import DogAgent
 from globee.agents.fake import FakeAgent
 from globee.core import api, store
+from globee.core import runner as runner_module
 from globee.core.db import engine, migrate
 from globee.core.models import (
     AgentInstallation,
@@ -407,3 +408,47 @@ def test_expiry_and_approval_at_once(real_db, old):
             assert (expired == [run_id]) != (decided == S.EXPIRED)
         else:
             assert (expired, decided, status) == ([], S.SUCCEEDED, S.SUCCEEDED)
+
+
+@pytest.mark.parametrize("job", ["expire_approvals", "close_stale"])
+def test_cleanup_skips_locked_row(monkeypatch, real_db, caplog, job):
+    sessions, installation = real_db
+    monkeypatch.setattr(runner_module, "LOCK_TIMEOUT", "200ms")
+    setup = Runner([scheduled_agent()], db=sessions.begin)
+    for number in range(2):
+        submit(setup, installation, f"글 {number}")
+    locked, free = setup.run_pending(installation)
+    with sessions.begin() as session:
+        if job == "expire_approvals":
+            make_old(session, locked)
+            make_old(session, free)
+        else:
+            session.execute(
+                update(Run).values(
+                    status=S.EXECUTING, updated_at=func.now() - timedelta(minutes=11)
+                )
+            )
+
+    own = sessions.kw["bind"]
+    with own.connect() as holder, own.connect() as worker:
+        # lock_timeout이 안 걸리면 시험이 멈추지 않고 실패하게 잠금을 풀어 준다
+        holder.execute(text("set idle_in_transaction_session_timeout = '10s'"))
+        holder.execute(
+            text("select 1 from runs where id = :id for update"), {"id": locked}
+        )
+        before = worker.scalar(text("show lock_timeout"))
+        worker.commit()
+        # 모든 트랜잭션이 같은 연결을 쓰게 한다
+        runner = Runner([], db=sessionmaker(worker, expire_on_commit=False).begin)
+
+        assert getattr(runner, job)() == [free]
+        assert worker.scalar(text("show lock_timeout")) == before
+        holder.rollback()
+
+    assert f"{locked} (OperationalError)" in caplog.text
+    with sessions.begin() as session:
+        assert (
+            store.get_run(session, locked).status != store.get_run(session, free).status
+        )
+        if job == "expire_approvals":  # 결정 저장도 함께 취소된다
+            assert session.get(Approval, locked).decision is None

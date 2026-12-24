@@ -25,6 +25,8 @@ log = logging.getLogger(__name__)
 S = RunStatus
 # 마지막 변경이 이보다 오래된 실행은 도중에 꺼진 것으로 본다
 STALE = timedelta(minutes=10)
+# 정리 작업이 잠긴 줄을 기다리는 시간. 넘으면 그 줄은 다음 회차에 한다
+LOCK_TIMEOUT = "5s"
 
 
 class AlreadyDecided(Exception):
@@ -197,6 +199,7 @@ class Runner:
         for run_id in found:
             try:
                 with self.db() as session:
+                    store.set_lock_timeout(session, LOCK_TIMEOUT)
                     # 그 사이 누가 결정했으면 None이다. 결정 저장에 성공한 쪽만 상태를 바꾼다
                     if (
                         store.save_decision(
@@ -208,7 +211,7 @@ class Runner:
                     store.set_status(session, run_id, S.WAITING_APPROVAL, S.EXPIRED)
                 expired.append(run_id)
             except Exception as error:
-                log.error("승인 만료 처리 실패 (%s)", type(error).__name__)
+                log.error("승인 만료 처리 실패: %s (%s)", run_id, type(error).__name__)
         return expired
 
     def close_stale(self) -> list[UUID]:
@@ -226,6 +229,7 @@ class Runner:
         for run_id, now in found:
             try:
                 with self.db() as session:
+                    store.set_lock_timeout(session, LOCK_TIMEOUT)
                     # 그 사이 다른 서버가 손댔으면 바꾸지 않는다
                     store.set_status(
                         session,
@@ -238,7 +242,7 @@ class Runner:
             except InvalidTransition:
                 continue
             except Exception as error:
-                log.error("멈춘 실행 정리 실패 (%s)", type(error).__name__)
+                log.error("멈춘 실행 정리 실패: %s (%s)", run_id, type(error).__name__)
                 continue
             closed.append(run_id)
         return closed

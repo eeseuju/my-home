@@ -33,6 +33,11 @@ def _jsonb(value: dict | list):
     return type_coerce(value, JSONB)
 
 
+def set_lock_timeout(session: Session, timeout: str) -> None:
+    """이 트랜잭션에서만 잠긴 줄을 기다리는 시간을 정한다(set local과 같다)."""
+    session.execute(select(func.set_config("lock_timeout", timeout, True)))
+
+
 def create_run(
     session: Session, installation_id: UUID, business_key: str, attempt: int = 1
 ) -> tuple[UUID, bool]:
