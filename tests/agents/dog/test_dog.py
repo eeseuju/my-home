@@ -630,6 +630,54 @@ def test_paused_before_price_was_added(runner, calendar, installation):
     assert "계산하지 못했어요" in event["description"]
 
 
+NOTICE = "건물 용도는 확인하지 않았어요"
+
+
+def _record_of(runner, installation):
+    [record] = runner.agents["dog"].records(runner._load(installation)[1])
+    return record
+
+
+@pytest.mark.parametrize(
+    ("price", "jibun", "grade"),
+    [(31000, "123-4", "🔴"), (60000, "123-4", "🟡"), (31000, "999", "⚪")],
+)
+def test_every_card_and_record_says_use_is_unchecked(
+    runner, public, calendar, installation, price, jibun, grade
+):
+    public.trades = [public.trade(price, jibun=jibun)]
+    run_id, card = _card(runner, installation)
+    record = _record_of(runner, installation)
+
+    assert card["title"].startswith(grade) and record.status.startswith(grade)
+    assert str(card).count(NOTICE) == 1 and str(record).count(NOTICE) == 1
+    lowered = price == 60000
+    assert ("🟢 대신 🟡" in card["summary"][2]) is lowered
+    assert ("🟢 대신 🟡" in str(record.items)) is lowered
+
+    assert runner.decide(run_id, approved=True, by="user-1") == S.SUCCEEDED
+    [event] = calendar.events.values()
+    assert NOTICE in event["description"]
+    assert "123-4" not in event["title"] + event["description"] + str(record)
+
+
+def test_paused_as_clear_before_lowering(
+    session, monkeypatch, runner, public, calendar, installation
+):
+    public.trades = [public.trade(60000)]
+    with monkeypatch.context() as m:  # 낮추기 전 코드로 멈춘 실행
+        m.setattr("globee.agents.dog._without_clear", lambda g, v: (g, v))
+        run_id, card = _card(runner, installation)
+    assert card["title"].startswith("🟢")
+
+    record = _record_of(runner, installation)
+    assert record.status.startswith("🟡") and "🟢 대신 🟡" in str(record.items)
+    assert runner.decide(run_id, approved=True, by="user-1") == S.SUCCEEDED
+    [event] = calendar.events.values()
+    assert event["title"] == "[전세] 🟡 주의 OO동 집보기"
+    assert NOTICE in event["description"]
+
+
 def _checks(session):
     return session.scalars(select(DogCheck).order_by(DogCheck.checked_at)).all()
 
@@ -639,7 +687,7 @@ def _checks(session):
     [
         (31000, "123-4", "🔴", 93.5),
         (38000, "123-4", "🟡", 76.3),
-        (60000, "123-4", "🟢", 48.3),
+        (60000, "123-4", "🟡", 48.3),
         (31000, "999", "⚪", None),
     ],
 )
