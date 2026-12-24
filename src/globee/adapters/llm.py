@@ -75,7 +75,12 @@ def _make_strict_schema(node: Any) -> Any:
         return node
     if "$ref" in node:
         return {"$ref": node["$ref"]}
-    out = {key: _make_strict_schema(value) for key, value in node.items()}
+    # OpenAI SDK처럼 기본값 null은 뺀다. 값이 없으면 어차피 모델이 null을 보낸다
+    out = {
+        key: _make_strict_schema(value)
+        for key, value in node.items()
+        if not (key == "default" and value is None)
+    }
     if out.get("type") == "object" and isinstance(out.get("properties"), dict):
         out["additionalProperties"] = False
         out["required"] = list(out["properties"].keys())

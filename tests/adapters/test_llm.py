@@ -453,6 +453,17 @@ def test_make_strict_schema_handles_list_and_ref_siblings():
     assert strict["$defs"]["Sub"]["required"] == ["value"]
 
 
+def test_make_strict_schema_removes_null_default():
+    class Item(BaseModel):
+        area: float | None = None
+        default: str  # 이름이 default인 칸은 남아야 한다
+
+    strict = _make_strict_schema(Item.model_json_schema())
+
+    assert "default" not in strict["properties"]["area"]
+    assert set(strict["required"]) == {"area", "default"}
+
+
 def test_status_failed_fails_immediately_without_retry(caplog):
     session = FakeSession(
         [
