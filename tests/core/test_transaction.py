@@ -120,3 +120,22 @@ def test_waiting_run_survives_restart(start_server):
     assert server.decide(reject_id, approved=False, by="user-1") == S.REJECTED
     [note] = agent.external.values()
     assert note["marker"] == str(approve_id)
+
+
+def test_error_text_is_not_saved(monkeypatch, start_server):
+    server = start_server()
+    installation = _install()
+    server.submit(installation, {"text": "안녕"})
+    [run_id] = server.run_pending(installation)
+
+    def broken(ctx):
+        raise ValueError("SECRET-TEXT")
+
+    monkeypatch.setattr(server.agents["fake"], "actions", broken)
+    server.decide(run_id, approved=True, by="user-1")
+
+    with db.engine().connect() as conn:
+        query = "select blob from checkpoint_writes where channel = '__error__'"
+        [blob] = conn.scalars(text(query))
+    assert b"ValueError" in blob
+    assert b"SECRET-TEXT" not in blob

@@ -14,6 +14,7 @@ from pathlib import Path
 
 import psycopg
 from langgraph.checkpoint.postgres import PostgresSaver
+from langgraph.checkpoint.serde.types import ERROR
 from psycopg.rows import DictRow, dict_row
 from psycopg_pool import ConnectionPool
 from sqlalchemy import Connection, DateTime, Engine, create_engine, make_url, text
@@ -55,6 +56,14 @@ def transaction() -> Iterator[Session]:
         yield session
 
 
+class _Saver(PostgresSaver):
+    """노드의 오류 문구에는 매물 원문이나 캘린더 ID가 섞일 수 있어 종류만 저장한다."""
+
+    def put_writes(self, config, writes, task_id, task_path=""):
+        safe = [(key, type(v).__name__ if key == ERROR else v) for key, v in writes]
+        super().put_writes(config, safe, task_id, task_path)
+
+
 def open_checkpointer() -> PostgresSaver:
     """멈춘 지점을 DB에 두는 saver. 테이블은 `python -m globee.core.db`가 만든다."""
     pool: ConnectionPool[psycopg.Connection[DictRow]] = ConnectionPool(
@@ -65,7 +74,7 @@ def open_checkpointer() -> PostgresSaver:
         open=True,
     )
     atexit.register(pool.close)  # 안 닫으면 끝날 때 스레드 경고가 나며 멈칫한다
-    return PostgresSaver(pool)
+    return _Saver(pool)
 
 
 def migrate(conn: Connection) -> list[str]:
