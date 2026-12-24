@@ -357,6 +357,7 @@ erDiagram
 | 경로 | 설명 | 권한 |
 | --- | --- | --- |
 | `GET /workspaces/{ws}/agents` | 글로브에 설치된 에이전트 | 글로브 주인 |
+| `PATCH /workspaces/{ws}/agents/{name}` | 보낸 설정만 바꾸기(`config`), 켜기·끄기(`enabled`) | 글로브 주인 |
 | `POST /workspaces/{ws}/agents/{name}/trigger` | 사용자 입력 접수. 접수 ID를 돌려준다 | 글로브 주인 |
 | `GET /workspaces/{ws}/runs` | 실행 목록, 에이전트·상태로 거르기 | 글로브 주인 |
 | `GET /runs/{run_id}` | 실행 상세와 감사로그 요약 | 글로브 주인 |
@@ -364,7 +365,7 @@ erDiagram
 | `POST /approvals/{run_id}/decision` | 승인·거절, 선택값(`choice`) | 글로브 주인 |
 | `GET /workspaces/{ws}/weather` | 글로브 위치의 지금 날씨 (스노우볼·창문 연출용). Open-Meteo를 30분 캐시해서 돌려준다 | 글로브 주인 |
 
-토큰이 없으면 401, 권한이 없으면 403, 이미 처리된 승인은 409를 돌려준다.
+토큰이 없으면 401, 권한이 없으면 403, 이미 처리된 승인은 409, 입력이나 설정이 잘못됐으면 422를 돌려준다.
 
 ---
 

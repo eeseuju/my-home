@@ -11,12 +11,18 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy.exc import DataError
 
 from globee.core import store
 from globee.core.errors import InvalidInput
-from globee.core.runner import AlreadyDecided, ResumeUnavailable, Runner
+from globee.core.models import AgentInstallation, Run
+from globee.core.runner import (
+    AlreadyDecided,
+    ResumeUnavailable,
+    Runner,
+    check_config,
+)
 from globee.core.scheduler import create_scheduler
 from globee.core.states import RunStatus
 
@@ -36,6 +42,13 @@ class Decision(BaseModel):
     approved: StrictBool  # "yes"나 1은 승인으로 보지 않는다
     choice: str | None = Field(default=None, max_length=200)
     reason: str | None = Field(default=None, max_length=500)
+
+
+class AgentChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: StrictBool | None = None
+    config: dict = Field(default_factory=dict)  # 바꿀 칸만
 
 
 def create_app(runner: Runner, token: str, user: str) -> FastAPI:
@@ -72,7 +85,8 @@ def create_app(runner: Runner, token: str, user: str) -> FastAPI:
         if globe.owner_user_id != owner:
             raise ApiError(403, "FORBIDDEN", "내 글로브가 아니에요")
 
-    def check_run(run_id: UUID, owner: str) -> None:
+    def check_run(run_id: UUID, owner: str) -> tuple[Run, str]:
+        """(실행, 에이전트 이름). 내 글로브의 실행이 아니면 막는다."""
         with runner.db() as session:
             run = store.get_run(session, run_id)
             if run is None:
@@ -81,27 +95,76 @@ def create_app(runner: Runner, token: str, user: str) -> FastAPI:
             if installation is None:
                 raise ApiError(404, "NOT_FOUND", "설치되지 않은 에이전트예요")
             check_globe(session, installation.workspace_id, owner)
+            return run, installation.agent
 
     @app.get("/workspaces")
     def globes(me: User) -> list[dict]:
         with runner.db() as session:
             return store.list_globes(session, me)
 
-    @app.post("/workspaces/{ws}/agents/{name}/trigger", status_code=202)
-    def trigger(ws: UUID, name: str, payload: dict, me: User) -> dict:
+    def find_installation(ws: UUID, name: str, owner: str) -> AgentInstallation:
         with runner.db() as session:
-            check_globe(session, ws, me)
+            check_globe(session, ws, owner)
             installation = store.find_installation(session, ws, name)
         if installation is None:
             raise ApiError(404, "NOT_FOUND", "설치되지 않은 에이전트예요")
-        accepted_id = runner.submit(installation.id, payload)
+        return installation
+
+    def show_agent(row: AgentInstallation) -> dict:
+        agent = runner.agents.get(row.agent)
+        config = row.config
+        if agent:
+            try:  # 직접 정하지 않은 칸은 기본값으로 채워 보여 준다
+                config = check_config(agent, config).model_dump(mode="json")
+            except InvalidInput:  # 꼭 필요한 설정을 아직 안 넣었다
+                pass
+        return {
+            "name": row.agent,
+            "title": agent.title if agent else row.agent,
+            "enabled": row.enabled,
+            "config": config,
+        }
+
+    @app.get("/workspaces/{ws}/agents")
+    def agents(ws: UUID, me: User) -> list[dict]:
+        with runner.db() as session:
+            check_globe(session, ws, me)
+            return [show_agent(row) for row in store.list_installations(session, ws)]
+
+    @app.patch("/workspaces/{ws}/agents/{name}")
+    def change_agent(ws: UUID, name: str, body: AgentChange, me: User) -> dict:
+        installation = find_installation(ws, name, me)
+        runner.configure(installation.id, body.config, body.enabled)
+        return show_agent(find_installation(ws, name, me))
+
+    @app.post("/workspaces/{ws}/agents/{name}/trigger", status_code=202)
+    def trigger(ws: UUID, name: str, payload: dict, me: User) -> dict:
+        accepted_id = runner.submit(find_installation(ws, name, me).id, payload)
         return {"accepted_id": accepted_id}
 
     @app.get("/workspaces/{ws}/runs")
-    def runs(ws: UUID, me: User, status: RunStatus | None = None) -> list[dict]:
+    def runs(
+        ws: UUID, me: User, status: RunStatus | None = None, agent: str | None = None
+    ) -> list[dict]:
         with runner.db() as session:
             check_globe(session, ws, me)
-            return store.list_runs(session, ws, status)
+            return store.list_runs(session, ws, status, agent)
+
+    @app.get("/runs/{run_id}")
+    def run_detail(run_id: UUID, me: User) -> dict:
+        run, name = check_run(run_id, me)
+        with runner.db() as session:
+            history = store.list_audit(session, run_id)
+        return {
+            "run_id": run_id,
+            "agent": name,
+            "status": run.status,
+            "external_ids": run.external_ids,
+            "errors": run.errors,
+            "created_at": run.created_at,
+            "updated_at": run.updated_at,
+            "audit": history,
+        }
 
     @app.get("/approvals/{run_id}")
     def card(run_id: UUID, me: User) -> dict:
