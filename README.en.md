@@ -271,6 +271,7 @@ These are the shared policies `core` will guarantee. Some are not implemented ye
    ```sh
    uv run --env-file .env python -m globee.core.db
    ```
+   This also creates the tables where the paused point of a run waiting for approval is saved (LangGraph checkpointer). If your DB was set up earlier, run it once more before starting the server.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -375,7 +376,7 @@ Results, marked as real calls or injected errors, will be recorded in `tests/sce
     - [ ] Scheduler, automatic approval expiry
     - [x] Web API, per-globe permissions (test token)
     - [ ] Login (Keycloak)
-    - [ ] Postgres checkpointer for recovery after restart
+    - [x] Postgres checkpointer for recovery after restart
 - [ ] Phase 1 agents: Jeonse Fraud Detector, Workout, Fridge Keeper + T1–T8 each
 - [ ] Web: 3D globe, approval inbox, dashboard
 - [ ] Phase 2 agents: Meetup Course Manager, Project Reviver, Mentality Forge

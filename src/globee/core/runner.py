@@ -6,6 +6,7 @@ from contextlib import AbstractContextManager
 from dataclasses import asdict, replace
 from uuid import UUID
 
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command, interrupt
 from sqlalchemy.orm import Session
@@ -39,11 +40,12 @@ class Runner:
         self,
         agents: list[Agent],
         db: Callable[[], AbstractContextManager[Session]] = transaction,
+        checkpointer: BaseCheckpointSaver | None = None,
     ) -> None:
         self.agents = {agent.name: agent for agent in agents}
         self.db = db
-        # shortcut: 서버를 끄면 멈춰 둔 실행을 이어 갈 수 없다. 향후에 Postgres로 바꾼다
-        self.checkpointer = InMemorySaver()
+        # 안 주면 메모리에 둔다. 그러면 서버를 껐다 켠 뒤에는 이어 갈 수 없다
+        self.checkpointer = checkpointer or InMemorySaver()
 
     def submit(self, installation_id: UUID, payload: dict) -> str:
         """사용자 입력을 접수하고 접수 ID를 돌려준다."""

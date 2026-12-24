@@ -271,6 +271,7 @@ flowchart LR
    ```sh
    uv run --env-file .env python -m globee.core.db
    ```
+   승인 대기에서 멈춘 지점을 저장하는 테이블(LangGraph Checkpointer)도 이때 만듭니다. 전에 만든 DB라면 서버를 켜기 전에 한 번 더 실행합니다.
 
 <p align="right">(<a href="#readme-top">맨 위로</a>)</p>
 
@@ -375,7 +376,7 @@ DB 테스트는 실행할 때마다 임시 schema를 만들고 끝나면 전부 
     - [ ] 스케줄러, 승인 자동 만료
     - [x] 웹용 API, 글로브별 권한 (시험용 토큰)
     - [ ] 로그인(Keycloak)
-    - [ ] Postgres Checkpointer로 재시작 후 복구
+    - [x] Postgres Checkpointer로 재시작 후 복구
 - [ ] 1단계 에이전트: 전세사기탐지, 운동, 냉장고지킴이 + 각자 T1~T8
 - [ ] 웹: 3D 글로브, 승인함, 종합 대시보드
 - [ ] 2단계 에이전트: 모임코스매니저, 프로젝트소생기, 멘탈리티제련소
