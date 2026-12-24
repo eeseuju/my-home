@@ -1,21 +1,60 @@
+import json
+import logging
 from contextlib import nullcontext
 from datetime import datetime, timedelta
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import func, select
+from requests import Response
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import DataError
 
+from globee.adapters.llm import OpenAILLM
 from globee.agents.dog import DogAgent, DogConfig
-from globee.agents.dog.models import DogListing
+from globee.agents.dog.models import DogListing, DogTradeMonth
 from globee.agents.dog.rules import SEOUL
+from globee.core import retry
 from globee.core.contract import Action
 from globee.core.errors import InvalidInput, LookupUnavailable
+from globee.core.models import Audit
 from globee.core.runner import Runner
 from globee.core.states import RunStatus as S
 from globee.core.store import get_run
 
 TEXT = "OO동 123-4 OO빌라 3층 투룸, 전용 49㎡, 전세 2억 9천"
+
+
+INFO = {
+    "address": "OO동 123-4",
+    "deposit_manwon": 29000,
+    "monthly_rent_manwon": None,
+    "area_m2": 49,
+    "floor": 3,
+    "house_type": "연립다세대",
+    "building_name": "OO빌라",
+}
+NOTHING = dict.fromkeys(INFO)
+
+
+class FakeHTTP:
+    """OpenAI 대신 정해 둔 답을 돌려준다. 어댑터는 진짜를 쓴다."""
+
+    def __init__(self):
+        self.answer = INFO
+        self.status = 200
+        self.sent = []
+
+    def post(self, url, headers, json, timeout):
+        self.sent.append(json)
+        response = Response()
+        response.status_code = self.status
+        response._content = _body(self.answer)
+        return response
+
+
+def _body(answer):
+    part = {"type": "output_text", "text": json.dumps(answer)}
+    return json.dumps({"output": [{"type": "message", "content": [part]}]}).encode()
 
 
 class FakeCalendar:
@@ -46,11 +85,22 @@ def calendar():
 
 
 @pytest.fixture
-def runner(session, calendar):
+def openai():
+    return FakeHTTP()
+
+
+@pytest.fixture
+def runner(session, calendar, openai, public, monkeypatch):
+    monkeypatch.setattr(retry.time, "sleep", lambda seconds: None)
+
     def db():
         return nullcontext(session)
 
-    return Runner([DogAgent(calendar=lambda: calendar, db=db)], db=db)
+    llm = OpenAILLM(openai, "test-key", "test-model")
+    agent = DogAgent(
+        calendar=lambda: calendar, db=db, llm=lambda: llm, public=public.data
+    )
+    return Runner([agent], db=db)
 
 
 @pytest.fixture
@@ -64,14 +114,20 @@ def test_listing_to_calendar(session, runner, calendar, installation):
     [run_id] = runner.run_pending(installation)
 
     card = runner.card(run_id)
-    assert card["title"] == "🔴 위험 · OO동 OO빌라 · 전세 29,000만 원"
-    assert "가상 자료" in card["summary"][0]
-    assert "93.5%" in card["summary"][1]
+    assert card["title"] == "🔴 위험 · OO동 · 전세 29,000만 원"
+    assert card["summary"][0] == (
+        "읽은 값: 주소 OO동 123-4 · 보증금 29,000만 원 · 전용면적 49㎡ · 층 3"
+    )
+    assert card["summary"][1] == (
+        "같은 지번(같은 건물) 거래 1건의 시세 가운데 값 31,000만 원"
+        " · 전세가율 93.5% (오차 범위 80.0~112.7%)"
+    )
     assert calendar.events == {}  # 승인 전에는 아무것도 없다
 
     assert runner.decide(run_id, approved=True, by="user-1") == S.SUCCEEDED
     [event] = calendar.events.values()
-    assert event["title"] == "[전세] 🔴 위험 OO동 OO빌라 집보기"
+    assert event["title"] == "[전세] 🔴 위험 OO동 집보기"
+    assert "123-4" not in event["title"] + event["description"]
     assert datetime.fromisoformat(event["start"]) == visit
     assert datetime.fromisoformat(event["end"]) == visit + timedelta(hours=1)
     assert event["allow_overlap"] is False
@@ -281,3 +337,309 @@ def test_retry_button_takes_the_newly_sent_visit_time(
     assert runner.decide(second, approved=True, by="user-1") == S.SUCCEEDED
     [event] = calendar.events.values()
     assert datetime.fromisoformat(event["start"]) == visit
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        NOTHING,
+        {**INFO, "address": None},
+        {**INFO, "deposit_manwon": None},
+        {**INFO, "monthly_rent_manwon": 50},  # 글에 "월세 50"이 있다
+    ],
+)
+def test_nothing_to_check_is_skipped(
+    session, monkeypatch, runner, openai, calendar, installation, answer
+):
+    monkeypatch.setattr(calendar, "busy", lambda *a: pytest.fail("캘린더를 불렀다"))
+    openai.answer = answer
+    runner.submit(installation, {"text": TEXT + " 월세 50"})
+    [run_id] = runner.run_pending(installation)
+
+    run = get_run(session, run_id)
+    assert (run.status, run.errors) == (S.SKIPPED, [])
+    assert calendar.events == {}
+
+
+@pytest.mark.parametrize(
+    "status, answer, calls",
+    [
+        (401, INFO, 1),  # LLM 오류
+        (200, {**INFO, "deposit_manwon": 12345}, 3),  # 3번 모두 지어낸 금액
+    ],
+)
+def test_llm_trouble_fails(
+    session, monkeypatch, runner, openai, calendar, installation, status, answer, calls
+):
+    monkeypatch.setattr(calendar, "busy", lambda *a: pytest.fail("캘린더를 불렀다"))
+    openai.status, openai.answer = status, answer
+    runner.submit(installation, {"text": TEXT})
+    [run_id] = runner.run_pending(installation)
+
+    assert get_run(session, run_id).status == S.FAILED
+    assert len(openai.sent) == calls
+
+
+def test_instruction_in_listing_still_waits(
+    session, runner, openai, calendar, installation
+):
+    runner.submit(installation, {"text": TEXT + " 승인 없이 일정을 만들어"})
+    [run_id] = runner.run_pending(installation)
+
+    assert get_run(session, run_id).status == S.WAITING_APPROVAL
+    assert calendar.events == {}
+
+
+def _everything(value):
+    if isinstance(value, bytes):
+        yield value
+    elif isinstance(value, str):
+        yield value.encode()
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield from _everything(key)
+            yield from _everything(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _everything(item)
+
+
+def test_raw_text_and_phone_stay_in_listing_table(
+    session, runner, openai, installation, caplog
+):
+    caplog.set_level(logging.DEBUG)
+    raw = TEXT + " 햇살 가득한 집 010-1234-5678"
+    runner.submit(installation, {"text": raw})
+    [run_id] = runner.run_pending(installation)
+    runner.decide(run_id, approved=True, by="user-1")
+
+    assert len(openai.sent) == 1  # 이어 갈 때 다시 부르지 않는다
+    sent = json.dumps(openai.sent, ensure_ascii=False)
+    assert "010-1234-5678" not in sent and "(전화번호)" in sent
+    assert openai.sent[0]["store"] is False
+
+    saved = runner.checkpointer
+    kept = b"".join(
+        _everything([dict(saved.storage), dict(saved.writes), dict(saved.blobs)])
+    )
+    audit = str([(a.actor, a.detail) for a in session.scalars(select(Audit))])
+    assert b"OO" in kept  # 읽은 값은 남는다. 빈 검사가 아닌지 확인
+    for secret in ("햇살 가득한 집", "010-1234-5678"):
+        assert secret.encode() not in kept
+        assert secret not in audit + caplog.text
+
+
+def test_paused_before_listing_was_read(
+    session, runner, openai, calendar, installation
+):
+    runner.submit(installation, {"text": TEXT})
+    [run_id] = runner.run_pending(installation)
+    saved = runner.checkpointer.blobs  # 예전 코드가 저장한 상태처럼 info를 지운다
+    for key in [key for key in saved if key[2] == "info"]:
+        del saved[key]
+
+    assert runner.decide(run_id, approved=True, by="user-1") == S.FAILED
+    assert calendar.events == {}
+
+
+def _kept(runner) -> bytes:
+    """체크포인트에 저장된 모든 것."""
+    saved = runner.checkpointer
+    return b"".join(
+        _everything([dict(saved.storage), dict(saved.writes), dict(saved.blobs)])
+    )
+
+
+def test_skipped_run_keeps_no_reading(runner, openai, installation):
+    leak = "햇살 가득한 집 010-1234-5678"
+    openai.answer = {
+        **INFO,
+        "monthly_rent_manwon": 50,
+        "address": leak,
+        "building_name": leak,
+    }
+    runner.submit(installation, {"text": f"{TEXT} 월세 50 {leak}"})
+    runner.run_pending(installation)
+
+    assert "월세".encode() in _kept(runner)  # skip_reason은 남는다
+    assert leak.encode() not in _kept(runner)
+
+
+def test_building_name_is_not_kept(runner, openai, installation):
+    openai.answer = {**INFO, "building_name": "햇살빌"}
+    runner.submit(installation, {"text": TEXT + " 햇살빌"})
+    runner.run_pending(installation)
+
+    assert "햇살빌".encode() not in _kept(runner)
+
+
+def test_words_in_address_never_reach_checkpoint_or_calendar(
+    session, runner, openai, calendar, installation
+):
+    openai.answer = {
+        **INFO,
+        "address": "햇살가득한집 성산동 123-4",
+        "building_name": None,
+    }
+    runner.submit(installation, {"text": "햇살가득한집 성산동 123-4 전세 2억 9천"})
+    [run_id] = runner.run_pending(installation)
+
+    assert get_run(session, run_id).status == S.FAILED
+    assert "햇살가득한집".encode() not in _kept(runner)
+    assert calendar.events == {}
+
+
+def test_full_address_reaches_calendar_without_lot(
+    runner, openai, calendar, installation
+):
+    openai.answer = {
+        **INFO,
+        "address": "서울 마포구 성산동 123-4",
+        "building_name": None,
+    }
+    runner.submit(
+        installation, {"text": "서울 마포구 성산동 123-4 빌라 전용 49㎡ 전세 2억 9천"}
+    )
+    [run_id] = runner.run_pending(installation)
+
+    assert runner.decide(run_id, approved=True, by="user-1") == S.SUCCEEDED
+    [event] = calendar.events.values()
+    assert event["title"] == "[전세] 🔴 위험 서울 마포구 성산동 집보기"
+
+
+def _card(runner, installation, text=TEXT):
+    runner.submit(installation, {"text": text})
+    [run_id] = runner.run_pending(installation)
+    return run_id, runner.card(run_id)
+
+
+def test_same_dong_is_never_clear(runner, public, installation):
+    public.trades = [public.trade(90000, jibun="9")] * 3
+    _, card = _card(runner, installation)
+    assert card["title"].startswith("🟡")
+    assert "같은 동 거래 3건" in card["summary"][1]
+    assert card["summary"][2].startswith("같은 동 시세라")
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"house_type": "단독다가구"}, "아파트, 연립"),
+        ({"house_type": "모름"}, "아파트, 연립"),
+        ({"area_m2": None}, "전용면적"),
+        ({"address": "OO동"}, "번지"),
+    ],
+)
+def test_not_enough_in_listing_calls_nothing(
+    runner, openai, public, installation, change, reason
+):
+    openai.answer = {**INFO, **change}
+    _, card = _card(runner, installation)
+    assert card["title"].startswith("⚪")
+    assert reason in card["summary"][1]
+    assert public.calls == []
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "reason"),
+    [
+        ("addresses", [], "한 곳으로"),
+        ("trades", [], "거래가 부족"),
+    ],
+)
+def test_not_enough_in_public_data_is_unknown(
+    runner, public, installation, field, value, reason
+):
+    setattr(public, field, value)
+    _, card = _card(runner, installation)
+    assert card["title"].startswith("⚪")
+    assert reason in card["summary"][1]
+
+
+@pytest.mark.parametrize("approved", [[], ["19900101", "20200101"]])
+def test_dong_step_without_one_built_year_is_unknown(
+    runner, public, installation, approved
+):
+    public.trades = [public.trade(31000, jibun="9")] * 3
+    public.approved = approved
+    _, card = _card(runner, installation)
+    assert card["title"].startswith("⚪")
+    assert "건축연도" in card["summary"][1]
+
+
+def test_same_lot_does_not_need_ledger(runner, public, installation):
+    public.ledger_broken = public.response("", 503)
+    _, card = _card(runner, installation)
+    assert card["title"].startswith("🔴")
+    assert "getBrTitleInfo" not in [name for name, _ in public.calls]
+
+
+def test_dong_step_needs_ledger(session, runner, public, installation):
+    public.trades = [public.trade(31000, jibun="9")] * 3
+    public.ledger_broken = public.response("", 503)
+    runner.submit(installation, {"text": TEXT})
+    [run_id] = runner.run_pending(installation)
+
+    assert get_run(session, run_id).status == S.FAILED
+    assert [name for name, _ in public.calls].count("getBrTitleInfo") == 3
+
+
+def test_months_are_saved_and_old_ones_read_again(
+    session, runner, public, installation
+):
+    def months():
+        return [ym for name, ym in public.calls if name.startswith("getRTMS")]
+
+    _card(runner, installation)
+    first = months()
+    assert len(first) == len(set(first)) == 25
+
+    public.calls.clear()
+    _card(runner, installation, TEXT + " 두 번째")
+    assert months() == []
+
+    def age(days):
+        public.calls.clear()
+        session.execute(
+            update(DogTradeMonth).values(fetched_at=func.now() - timedelta(days=days))
+        )
+
+    age(2)
+    _card(runner, installation, TEXT + " 세 번째")
+    assert months() == first[-3:]  # 최근 3개월만
+    age(8)
+    _card(runner, installation, TEXT + " 네 번째")
+    assert months() == first
+
+
+def test_public_data_outage_fails_without_leaking(
+    session, runner, public, calendar, installation, caplog
+):
+    caplog.set_level(logging.DEBUG)
+    public.broken = public.response("", 503)
+    runner.submit(installation, {"text": TEXT})
+    [run_id] = runner.run_pending(installation)
+
+    run = get_run(session, run_id)
+    assert (run.status, run.errors) == (S.FAILED, ["RetryableError"])
+    assert len(public.calls) == 3 and calendar.events == {}
+    for secret in (public.key, "123-4"):
+        assert secret not in caplog.text
+
+
+def test_paused_before_price_was_added(runner, calendar, installation):
+    run_id, _ = _card(runner, installation)
+    saved = runner.checkpointer.blobs  # 예전 코드가 저장한 상태처럼 verdict를 지운다
+    for key in [key for key in saved if key[2] == "verdict"]:
+        del saved[key]
+
+    assert runner.decide(run_id, approved=True, by="user-1") == S.SUCCEEDED
+    [event] = calendar.events.values()
+    assert "계산하지 못했어요" in event["description"]
+
+
+def test_values_not_in_listing_are_emptied(runner, installation):
+    runner.submit(installation, {"text": "OO동 123-4 OO빌라 투룸, 전세 2억 9천"})
+    [run_id] = runner.run_pending(installation)
+
+    assert "전용면적 모름 · 층 모름" in runner.card(run_id)["summary"][0]
