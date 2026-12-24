@@ -10,7 +10,7 @@ from globee.agents.dog import DogAgent, DogConfig
 from globee.agents.dog.models import DogListing
 from globee.agents.dog.rules import SEOUL
 from globee.core.contract import Action
-from globee.core.errors import InvalidInput
+from globee.core.errors import InvalidInput, LookupUnavailable
 from globee.core.runner import Runner
 from globee.core.states import RunStatus as S
 from globee.core.store import get_run
@@ -21,6 +21,10 @@ TEXT = "OO동 123-4 OO빌라 3층 투룸, 전용 49㎡, 전세 2억 9천"
 class FakeCalendar:
     def __init__(self):
         self.events = {}
+        self.taken = []  # 바쁜 시간
+
+    def busy(self, start, end):
+        return self.taken
 
     def create_event_action(self):
         def create(data, marker):
@@ -70,6 +74,46 @@ def test_listing_to_calendar(session, runner, calendar, installation):
     assert event["title"] == "[전세] 🔴 위험 OO동 OO빌라 집보기"
     assert datetime.fromisoformat(event["start"]) == visit
     assert datetime.fromisoformat(event["end"]) == visit + timedelta(hours=1)
+    assert event["allow_overlap"] is False
+
+
+def test_overlap_is_shown_before_approval(runner, calendar, installation):
+    calendar.taken = [(datetime.now(SEOUL), datetime.now(SEOUL))]
+    runner.submit(installation, {"text": TEXT})
+    [run_id] = runner.run_pending(installation)
+    assert "다른 일정이 있어요" in runner.card(run_id)["planned"][1]
+
+    assert runner.decide(run_id, approved=True, by="user-1") == S.SUCCEEDED
+    [event] = calendar.events.values()
+    assert event["allow_overlap"] is True
+
+
+def test_calendar_trouble_still_shows_the_card(
+    monkeypatch, runner, calendar, installation
+):
+    def trouble(start, end):
+        raise LookupUnavailable
+
+    monkeypatch.setattr(calendar, "busy", trouble)
+    runner.submit(installation, {"text": TEXT})
+    [run_id] = runner.run_pending(installation)
+    assert "확인하지 못했어요" in runner.card(run_id)["planned"][1]
+
+    runner.decide(run_id, approved=True, by="user-1")
+    [event] = calendar.events.values()
+    assert event["allow_overlap"] is False
+
+
+def test_paused_before_overlap_was_added(runner, calendar, installation):
+    runner.submit(installation, {"text": TEXT})
+    [run_id] = runner.run_pending(installation)
+    saved = runner.checkpointer.blobs  # 예전 코드가 저장한 상태처럼 overlap을 지운다
+    for key in [key for key in saved if key[2] == "overlap"]:
+        del saved[key]
+
+    assert runner.decide(run_id, approved=True, by="user-1") == S.SUCCEEDED
+    [event] = calendar.events.values()
+    assert event["allow_overlap"] is False
 
 
 def test_reject_makes_nothing(runner, calendar, installation):

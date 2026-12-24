@@ -6,7 +6,7 @@ from datetime import datetime
 import pytest
 from requests import ConnectTimeout, ReadTimeout, Response
 
-from globee.adapters.google_calendar import GoogleCalendar, event_id
+from globee.adapters.google_calendar import EventOverlap, GoogleCalendar, event_id
 from globee.core.errors import LookupUnavailable, RejectedError, ResultUnknownError
 
 CALENDAR = "test@group.calendar.google.com"
@@ -15,6 +15,7 @@ DATA = {
     "start": "2026-12-26T11:00:00",
     "end": "2026-12-26T12:00:00",
 }
+SEND_ONLY = {**DATA, "allow_overlap": True}  # 겹침 확인 없이 보내기만 한다
 
 
 def answer(status, body=None):
@@ -27,7 +28,7 @@ def answer(status, body=None):
 class FakeGoogle:
     def __init__(self):
         self.events = {}
-        self.free_busy = {}  # 바쁜 시간을 물으면 돌려줄 답
+        self.free_busy = {"busy": []}  # 바쁜 시간을 물으면 돌려줄 답
         self.asked = None  # 바쁜 시간을 물을 때 받은 내용
         self.sent = []  # 보낸 요청 종류
         self.faults = []  # 다음 요청부터 차례로 낼 문제. None이면 정상
@@ -100,14 +101,14 @@ def test_event_id_follows_google_rules():
 def test_lost_answer_does_not_make_two(google, calendar):
     google.faults = [ReadTimeout]
 
-    assert calendar.create(DATA, "run-1") == event_id("run-1")
+    assert calendar.create(SEND_ONLY, "run-1") == event_id("run-1")
     assert google.sent == ["POST", "GET"]  # 다시 만들지 않고 조회만 했다
 
 
 def test_not_delivered_is_sent_once_more(google, calendar):
     google.faults = [ConnectTimeout]
 
-    calendar.create(DATA, "run-1")
+    calendar.create(SEND_ONLY, "run-1")
     assert google.sent == ["POST", "GET", "POST"]
     assert len(google.events) == 1
 
@@ -116,8 +117,15 @@ def test_gives_up_after_second_try(google, calendar):
     google.faults = [503, None, 503, None]
 
     with pytest.raises(ResultUnknownError):
-        calendar.create(DATA, "run-1")
+        calendar.create(SEND_ONLY, "run-1")
     assert google.sent.count("POST") == 2
+
+
+def test_refused_after_lost_request_is_unknown(google, calendar):
+    google.faults = [ConnectTimeout, None, 403]
+
+    with pytest.raises(ResultUnknownError):
+        calendar.create(SEND_ONLY, "run-1")
 
 
 def test_cannot_look_up_is_not_missing(google, calendar):
@@ -133,7 +141,7 @@ def test_no_permission(google, calendar, status):
     google.faults = [status, status, status]
 
     with pytest.raises(RejectedError):
-        calendar.create(DATA, "run-1")
+        calendar.create(SEND_ONLY, "run-1")
     with pytest.raises(LookupUnavailable):
         calendar.get("a")
     with pytest.raises(RejectedError):
@@ -186,3 +194,32 @@ def test_failed_lookup_is_not_free(google, calendar, faults):
 
     with pytest.raises(LookupUnavailable):
         calendar.busy(START, END)
+
+
+TAKEN = {
+    "busy": [{"start": "2026-12-26T11:30:00+09:00", "end": "2026-12-26T12:30:00+09:00"}]
+}
+
+
+def test_taken_time_is_refused(google, calendar):
+    google.free_busy = TAKEN
+
+    with pytest.raises(EventOverlap):
+        calendar.create(DATA, "run-1")
+    assert google.events == {}
+    assert google.asked["timeMin"] == "2026-12-26T11:00:00+09:00"
+    assert google.asked["timeMax"] == "2026-12-26T12:00:00+09:00"
+
+
+def test_overlap_is_made_when_person_allows(google, calendar):
+    google.free_busy = TAKEN
+
+    assert calendar.create(SEND_ONLY, "run-1") in google.events
+
+
+def test_nothing_is_made_when_overlap_is_unknown(google, calendar):
+    google.faults = [ReadTimeout, 500, 429]
+
+    with pytest.raises(RejectedError):
+        calendar.create(DATA, "run-1")
+    assert google.events == {}
