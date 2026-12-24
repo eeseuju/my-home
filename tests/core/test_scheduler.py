@@ -251,6 +251,32 @@ def test_expire_approvals_isolates_db_error(
     assert "비밀 원문" not in caplog.text
 
 
+def test_close_stale_isolates_db_error(monkeypatch, session, runner, install, caplog):
+    first = waiting_run(runner, install("a"))
+    second = waiting_run(runner, install("b"))
+    session.execute(
+        update(Run)
+        .where(Run.id.in_([first, second]))
+        .values(status=S.EXECUTING, updated_at=func.now() - timedelta(minutes=11))
+    )
+    found = [(first, S.EXECUTING), (second, S.EXECUTING)]
+    monkeypatch.setattr(store, "find_idle_runs", lambda *a: found)
+    original = store.set_status
+
+    def flaky_set(sess, run_id, *args, **kwargs):
+        if run_id == first:
+            raise RuntimeError("비밀 원문")
+        return original(sess, run_id, *args, **kwargs)
+
+    monkeypatch.setattr(store, "set_status", flaky_set)
+
+    assert runner.close_stale() == [second]
+    assert store.get_run(session, first).status == S.EXECUTING
+    assert store.get_run(session, second).status == S.MANUAL_REQUIRED
+    assert "RuntimeError" in caplog.text
+    assert "비밀 원문" not in caplog.text
+
+
 def test_decide_on_expired_approval_records_core_actor(session, runner, install):
     run_id = waiting_run(runner, install("a"))
     make_old(session, run_id)

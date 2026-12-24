@@ -193,6 +193,9 @@ class Runner:
                     )
             except InvalidTransition:
                 continue
+            except Exception as error:
+                log.error("멈춘 실행 정리 실패 (%s)", type(error).__name__)
+                continue
             closed.append(run_id)
         return closed
 
