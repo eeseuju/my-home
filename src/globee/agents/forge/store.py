@@ -41,7 +41,7 @@ from globee.core.errors import (
     RejectedError,
 )
 from globee.core.models import Run
-from globee.core.states import RunStatus
+from globee.core.states import NEXT, RunStatus
 
 # 24시간 약속. 삭제가 한 시간마다 돌아서 기준을 한 시간 당긴다
 RAW_HOURS = 23
@@ -50,6 +50,8 @@ STUCK = timedelta(minutes=10)  # 이보다 오래 "넘기는 중"이면 결과�
 STAY = "여기서 계속"
 SEOUL = ZoneInfo("Asia/Seoul")
 _NOT_ASKED = "지금 묻는 질문이 아니에요"
+_BAD_REQUEST = "올바른 요청이 아니에요"
+_NOT_FOUND = "정리 결과를 찾을 수 없어요"
 
 DB = Callable[[], AbstractContextManager[Session]]
 
@@ -100,28 +102,30 @@ def accept(ctx: PlatformContext, payload: dict, db: DB = transaction) -> str:
     with db() as session:
         # "다시 실행"과 지운 접수의 실행까지 센다. 같은 번호가 있으면 core가 실행을 안 만든다
         latest = _latest_run(session, installation_id, input_key)
-        new_id = session.scalar(
-            insert(ForgeSubmission)
-            .values(
-                installation_id=installation_id,
-                input_key=input_key,
-                key_id=keys.key_id,
-                raw_text_enc=keys.encrypt(text),
-                attempt=latest.attempt + 1 if latest else 1,
-                received=received,
+        row = None
+        while row is None:  # 잠그려는 사이에 지워졌으면 새로 넣는다
+            new_id = session.scalar(
+                insert(ForgeSubmission)
+                .values(
+                    installation_id=installation_id,
+                    input_key=input_key,
+                    key_id=keys.key_id,
+                    raw_text_enc=keys.encrypt(text),
+                    attempt=latest.attempt + 1 if latest else 1,
+                    received=received,
+                )
+                .on_conflict_do_nothing()
+                .returning(ForgeSubmission.id)
             )
-            .on_conflict_do_nothing()
-            .returning(ForgeSubmission.id)
-        )
-        if new_id:
-            return str(new_id)
+            if new_id:
+                return str(new_id)
 
-        # 같은 글을 다시 냈다
-        row = session.scalars(
-            select(ForgeSubmission)
-            .filter_by(installation_id=installation_id, input_key=input_key)
-            .with_for_update()
-        ).one()
+            # 같은 글을 다시 냈다
+            row = session.scalars(
+                select(ForgeSubmission)
+                .filter_by(installation_id=installation_id, input_key=input_key)
+                .with_for_update()
+            ).one_or_none()
         if row.key_id != keys.key_id:
             raise RejectedError("이 글은 다른 키로 저장되어 있습니다")
         row.received = row.received or received
@@ -318,14 +322,10 @@ def answer(ctx: PlatformContext, payload: dict, db: DB = transaction) -> str:
     except ValueError:
         raise InvalidInput(_NOT_ASKED) from None
     with db() as session:
-        report = session.scalars(
-            select(ForgeReport)
-            .where(ForgeReport.id == report_id, *_waiting(installation_id, keys))
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        ).one_or_none()
-        if report is None or _question_id(report) != question_id:
+        locked = _lock(session, report_id, *_waiting(installation_id, keys))
+        if locked is None or _question_id(locked[1]) != question_id:
             raise InvalidInput(_NOT_ASKED)
+        row, report = locked
         choices = _choices(report, ctx.handoff_targets())
         if chosen != STAY and chosen not in choices:
             raise InvalidInput("고를 수 없는 답이에요")
@@ -334,7 +334,6 @@ def answer(ctx: PlatformContext, payload: dict, db: DB = transaction) -> str:
         report.move_at = claimed
         if chosen == STAY:
             report.move_state = "stayed"
-            row = session.get_one(ForgeSubmission, submission_id, with_for_update=True)
             latest = _latest_run(session, installation_id, row.input_key)
             row.attempt = max(row.attempt, latest.attempt + 1 if latest else 1)
             return str(submission_id)
@@ -374,8 +373,65 @@ def answer(ctx: PlatformContext, payload: dict, db: DB = transaction) -> str:
         move_at=datetime.now(UTC),
         body_enc=None,
         delete_after=None,
+        kept=False,  # 묻는 동안 보관했어도 본문이 없으면 일기가 아니다
     )
     return str(submission_id)
+
+
+def manage(
+    ctx: PlatformContext, payload: dict, db: DB = transaction, days: int = 7
+) -> str:
+    """일기로 보관(keep), 보관 풀기(unkeep), 직접 지우기(delete)."""
+    action = payload.get("action")
+    try:
+        report_id = UUID(str(payload.get("report")))
+    except ValueError:
+        raise InvalidInput(_BAD_REQUEST) from None
+    if action not in ("keep", "unkeep", "delete"):
+        raise InvalidInput(_BAD_REQUEST)
+    keys = Keys()
+    installation_id = UUID(ctx.installation_id)
+    with db() as session:
+        locked = _lock(
+            session,
+            report_id,
+            ForgeReport.installation_id == installation_id,
+            ForgeReport.key_id == keys.key_id,
+        )
+        if locked is None:
+            raise InvalidInput(_NOT_FOUND)
+        row, report = locked
+        handed = report.move_state in ("moving", "moved")
+        if action == "keep":
+            if report.safety_stop:
+                raise InvalidInput("안전 중단한 글은 보관할 수 없어요")
+            if handed:
+                raise InvalidInput("넘겼거나 넘기는 중인 글은 보관할 수 없어요")
+            report.kept = True
+            report.delete_after = None
+        elif action == "unkeep":
+            if report.kept:  # 보관하지 않은 글의 기한은 늘리지 않는다
+                report.kept = False
+                report.delete_after = func.now() + timedelta(days=days)
+        else:
+            # 넘긴 표시는 같은 글을 다시 받지 않게 막는다
+            if handed:
+                raise InvalidInput("넘겼거나 넘기는 중인 글은 지울 수 없어요")
+            unfinished = session.scalars(
+                select(Run.status).where(
+                    Run.installation_id == installation_id,
+                    Run.business_key == row.input_key,
+                    Run.status.in_(list(NEXT)),
+                )
+            ).all()
+            if RunStatus.WAITING_APPROVAL in unfinished:
+                raise InvalidInput("고지서를 먼저 거절해 주세요")
+            if unfinished:
+                raise InvalidInput("아직 처리 중이에요. 끝난 뒤에 지워 주세요")
+            session.delete(report)
+            session.flush()  # 정리 행이 접수 행을 가리켜서 먼저 지운다
+            session.delete(row)
+    return str(report_id)
 
 
 def purge(installation_id: str, db: DB = transaction) -> None:
@@ -421,6 +477,32 @@ def purge(installation_id: str, db: DB = transaction) -> None:
             .where(ForgeSubmission.id.in_(old))
             .execution_options(synchronize_session=False)
         )
+
+
+def _lock(
+    session: Session, report_id: UUID, *where: Any
+) -> tuple[ForgeSubmission, ForgeReport] | None:
+    """접수 행, 정리 행 순서로 잠근다. purge와 같은 순서라 서로 기다리다 멈추지 않는다.
+
+    전제: report_days(1일 이상)가 RAW_HOURS보다 길다. 그래야 purge가 지울 정리의
+    접수 행이 첫 UPDATE에서 먼저 잠긴다.
+    """
+    found = (ForgeReport.id == report_id, *where)
+    row = session.scalars(
+        select(ForgeSubmission)
+        .where(ForgeSubmission.id.in_(select(ForgeReport.submission_id).where(*found)))
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).one_or_none()
+    if row is None:
+        return None
+    report = session.scalars(
+        select(ForgeReport)
+        .where(*found)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).one_or_none()
+    return None if report is None else (row, report)
 
 
 def _latest_run(session: Session, installation_id: UUID, input_key: str):

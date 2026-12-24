@@ -115,6 +115,8 @@ class ForgeAgent:
     def accept(self, ctx: PlatformContext, payload: dict) -> str:
         if "question" in payload:
             return store.answer(ctx, payload, db=self.db)
+        if "report" in payload or "action" in payload:
+            return store.manage(ctx, payload, self.db, days=ctx.config.report_days)
         return store.accept(ctx, payload, db=self.db)
 
     def questions(self, ctx: PlatformContext) -> list[Question]:
