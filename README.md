@@ -393,7 +393,7 @@ DB 테스트는 실행할 때마다 임시 schema를 만들고 끝나면 전부 
 ├── src/globee/
 │   ├── core/          # 계약, 상태, 실행기, 저장소, DB·모델(SQLAlchemy), API, 로그 (이후 보상·알림·스케줄러)
 │   ├── agents/        # 에이전트 코드. 각자 자기 폴더만 (dog/, 이후 workout/, fridge/ ...)
-│   ├── adapters/      # 외부 도구 연결 (google_calendar.py, 이후 todo/, messenger/ ...)
+│   ├── adapters/      # 외부 도구 연결 (google_calendar.py, llm.py, 이후 todo/, messenger/ ...)
 │   ├── main.py        # API 서버 (uvicorn globee.main:app)
 │   └── demo.py        # 터미널 데모
 ├── agents/            # 에이전트별 문서 (workout/README.md, 설계 블루프린트)

@@ -393,7 +393,7 @@ Results, marked as real calls or injected errors, will be recorded in `tests/sce
 ├── src/globee/
 │   ├── core/          # contract, states, runner, store, DB and models (SQLAlchemy), API, logging (later compensation, outbox, scheduler)
 │   ├── agents/        # agent code; each owner edits only their folder (dog/, later workout/, fridge/ ...)
-│   ├── adapters/      # external tool connections (google_calendar.py, later todo/, messenger/ ...)
+│   ├── adapters/      # external tool connections (google_calendar.py, llm.py, later todo/, messenger/ ...)
 │   ├── main.py        # API server (uvicorn globee.main:app)
 │   └── demo.py        # terminal demo
 ├── agents/            # per-agent docs (workout/README.md, design blueprint)
