@@ -30,6 +30,27 @@ _PHONE = re.compile(
 # 숫자 뒤에 이것이 오면 금액이 아니다. '2억 1000호', '전세 49㎡'
 # 단위는 띄어 써도 보지만, 다른 숫자는 붙어 있을 때만 본다 ('29,000 3층'은 금액)
 _NOT_MONEY = r"(?!\s*(?:층|㎡|m|평|년|호|동(?![향남북])|번|세대|가구|개|원(?!룸)|미터)|-|[.,]?\d)"
+# 숫자 뒤에 이것이 오면 금액이 아니라 다른 것을 센 것이다
+_UNITS = (
+    r"(?:층|㎡|m|제곱|헤베|평|년|월(?!세)|일|시|분(?!양)|호|동(?![향남북])|번|세대|가구|개"
+    r"|룸|베이|인|원(?!룸)|미터|%|[-~/]|[.,]\d)"
+)
+_NOT_UNIT = r"(?!\d|\s*" + _UNITS + ")"
+# 억 뒤에 남은 말이 금액의 일부일 수 있다. 일부만 읽으면 보증금이 줄어 안전해 보인다
+_LEFT_OVER = re.compile(
+    r"\s*(?:(?:\+|&|하고도?|에다가?|플러스|더하기|그리고)\s*[\d일이삼사오육칠팔구천백반]"
+    r"|반(?:(?![가-힣])|이에|이예|입니|정도|쯤)"
+    r"|대(?![가-힣])|대?\s*(?:초|중|후)반|여(?:(?![가-힣])|\s*원)"
+    r"|[천백]\s*만|천\s*[일이삼사오육칠팔구]\s*백"
+    r"|[일이삼사오육칠팔구]\s*[천백](?![시동역호])"
+    r"|(?:이\s*)?(?:조금|약간|살짝)?\s*(?:넘|남짓|초과|이상)|조금\s*더"
+    # 단위가 없는 숫자. '2억 50'은 50만원인지 월세 50인지 모른다
+    r"|,?\s*(?!20\d\d\.)\d+(?:,\d{3})*(?:\.\d+)?(?!\d|[.,]\d)(?!\s*" + _UNITS + "))"
+)
+# 금액 앞이 '억'으로 끝나면 '이억 4천', '2억하고 4천'의 뒷부분이다
+_AFTER_EOK = re.compile(
+    r"억\s*(?:원\s*)?(?:\+|&|하고도?|에다가?|플러스|더하기|그리고)?\s*$"
+)
 # 자릿수를 제한한다. 긴 숫자는 앞의 (?<![\d,.]) 때문에 뒷부분만 읽히지도 않는다
 _AMOUNT = re.compile(
     r"(?<![\d,.])(?:"
@@ -37,7 +58,11 @@ _AMOUNT = re.compile(
     r"(?:\s*(?P<cheon>\d)\s*천)?(?:\s*(?P<baek>\d)\s*백)?"
     # '만'이 붙거나, 천 뒤의 세 자리, 천이 없을 때의 네 자리만 이어 읽는다
     r"(?:\s*(?P<rest>(?:\d{1,4}|\d,\d{3})(?=\s*만)"
-    r"|(?(cheon)\d{3}|\d,?\d{3})" + _NOT_MONEY + r"))?"
+    r"|(?(cheon)\d{3}|\d,?\d{3})"
+    + _NOT_MONEY
+    + r"|(?(cheon)(?!)|\d{3})"
+    + _NOT_UNIT
+    + r"))?"
     r"|(?P<cheon2>\d)\s*천(?:\s*(?P<baek2>\d)\s*백)?(?!\s*원)"
     r"|(?P<man>\d[\d,]{0,8})\s*만"
     r"|(?P<won>\d[\d,]{6,14})\s*원"
@@ -73,17 +98,27 @@ _MOVE_IN = re.compile(
 # 면적은 '전용'이라고 적힌 것만 인정한다. 공급면적으로 시세를 구하면 전세가율이 낮게 나온다.
 # NFKC를 거친 글이라 ㎡는 m2다
 _NUMBER = r"(?<![\d.])(\d{1,3}(?:\.\d+)?)"
-_UNIT = r"\s*(m2|제곱\s*미터|평방\s*미터|평)"
+PYEONG = 3.3058  # 1평 = 3.3058㎡
+# '24평형'은 보통 공급면적이라 평 단위로 보지 않는다
+AREA_UNIT = r"m2|제곱(?:\s*미터)?|헤베|평방\s*미터|평(?![형방])"
+_UNIT = r"\s*(" + AREA_UNIT + ")"
+# 단위 없는 숫자 뒤에 이것이 오면 면적이 아니거나 단위가 따로 있다
+UNITLESS_GUARD = (
+    r"(?!\d|[.,]\d|\s*(?:m2|제곱|헤베|평|%|대|개|층|호|년|분|타입|형|억|만|원|[~\-/]))"
+)
 _AREAS = (
     re.compile(r"전용\s*(?:면적)?\s*[:=]?\s*(?:약\s*)?" + _NUMBER + _UNIT, re.I),
     re.compile(_NUMBER + _UNIT + r"\s*\(\s*전용", re.I),  # 49m2(전용)
     re.compile(r"전용\s*(?:면적)?\s*\((m2|평)\)\s*[:=]?\s*" + _NUMBER, re.I),
 )
+_BARE_AREA = re.compile(
+    r"전용\s*(?:면적)?\s*[:=]?\s*(?:약\s*)?" + _NUMBER + UNITLESS_GUARD
+)
 _FLOOR = re.compile(
     r"(지하\s*|(?<![a-z])B)?(?<![\d.])(\d{1,3})(?:\s*/\s*(\d{1,3}))?\s*(?:층|F(?![a-z]))",
     re.I,
 )
-_HOUSE_WORDS = {
+HOUSE_WORDS = {
     "아파트": r"아파트|(?<![a-z])APT",
     "연립다세대": r"빌라|연립|다세대|도시형",
     "오피스텔": r"오피스\s*텔|아파텔",
@@ -102,11 +137,22 @@ def hide_phones(text: str) -> str:
 
 
 def amounts(text: str) -> set[int]:
-    """글에 적힌 금액을 만원 단위로."""
+    """글에 적힌 금액을 만원 단위로. 일부만 읽히는 금액은 넣지 않는다."""
+    return _read_amounts(text)[0]
+
+
+def _read_amounts(text: str) -> tuple[set[int], bool]:
+    """(금액들, 다 읽지 못해 버린 금액이 있는지)."""
     text = unicodedata.normalize("NFKC", text)
     found = {int(m["bare"].replace(",", "")) for m in _BARE.finditer(text)}
+    partly = False
     for m in _AMOUNT.finditer(text):
-        if _NOT_DEPOSIT.search(text[max(0, m.start() - 20) : m.start()]):
+        before = text[max(0, m.start() - 20) : m.start()]
+        tail = re.sub(r"^\s*만?(?:\s*원(?!룸))?", "", text[m.end() :])
+        if _AFTER_EOK.search(before) or (m["eok"] and _LEFT_OVER.match(tail)):
+            partly = True
+            continue
+        if _NOT_DEPOSIT.search(before):
             continue
         part = {
             key: (value or "0").replace(",", "") for key, value in m.groupdict().items()
@@ -115,7 +161,7 @@ def amounts(text: str) -> set[int]:
         won += (int(part["cheon"]) + int(part["cheon2"])) * 1000
         won += (int(part["baek"]) + int(part["baek2"])) * 100
         found.add(won + int(part["won"]) // 10000)
-    return found
+    return found, partly
 
 
 def _name_of(word: str) -> str:
@@ -146,6 +192,20 @@ def dong_address(address: str) -> str:
     return "주소 미확인"
 
 
+def address_error(address: str) -> str | None:
+    """지역·도로 이름과 번지로만 된 주소인지. 아니면 이유(고정 문구)."""
+    names = [name for word in address.split() if (name := _place_name(word))]
+    if len(address) > 100 or not names:
+        return "address에 동·읍·면·도로 이름이 없습니다. 글에 없으면 비우세요"
+    if not all(_is_address_word(word) for word in address.split()):
+        return "address에는 지역·도로 이름과 번지만 적으세요"
+    return None
+
+
+def is_rent_text(text: str) -> bool:
+    return bool(_RENT_MARK.search(text) or _RENT_DASH.search(text))
+
+
 def check_info(text: str, info: ListingInfo) -> str | None:
     """읽은 값이 틀렸으면 LLM에 돌려줄 이유. 이유에는 원문과 읽은 값을 넣지 않는다."""
     rent = info.monthly_rent_manwon
@@ -166,17 +226,16 @@ def check_info(text: str, info: ListingInfo) -> str | None:
     if deposit is not None:
         if not 100 <= deposit <= 500_000:
             return "deposit_manwon은 만원 단위로 100 이상 500000 이하여야 합니다"
-        if deposit not in amounts(text):
+        found, partly = _read_amounts(text)
+        if deposit not in found and not partly:
             return (
                 "deposit_manwon이 글에 적힌 전세 보증금과 다릅니다. "
                 "매매가·융자금은 보증금이 아닙니다. 없으면 비우세요"
             )
     if address := (info.address or "").strip():
+        if reason := address_error(address):
+            return reason
         names = [name for word in address.split() if (name := _place_name(word))]
-        if len(address) > 100 or not names:
-            return "address에 동·읍·면·도로 이름이 없습니다. 글에 없으면 비우세요"
-        if not all(_is_address_word(word) for word in address.split()):
-            return "address에는 지역·도로 이름과 번지만 적으세요"
         numbers = re.findall(r"\d+(?:-\d+)?", address)
         if any(name not in compact for name in names) or any(
             not re.search(rf"(?<![\d-]){number}(?![\d-])", text) for number in numbers
@@ -198,8 +257,13 @@ def _areas(text: str) -> set[float]:
     for n, pattern in enumerate(_AREAS):
         for match in pattern.finditer(text):
             number, unit = match.groups()[::-1] if n == 2 else match.groups()
-            found.add(float(number) * (3.3058 if unit == "평" else 1))
-    return found
+            found.add(float(number) * (PYEONG if unit == "평" else 1))
+    # 단위가 없으면 40 이상이거나 소수일 때만 ㎡로 본다.
+    # 평을 ㎡로 잘못 봐도 시세가 낮게 나와 더 조심스러운 쪽이다
+    for match in _BARE_AREA.finditer(text):
+        if float(match[1]) >= 40 or "." in match[1]:
+            found.add(float(match[1]))
+    return {a for a in found if 5 <= a <= 500}
 
 
 def _floors(text: str) -> set[int]:
@@ -215,13 +279,17 @@ def keep_grounded(text: str, info: ListingInfo) -> ListingInfo:
     """글에 근거가 없는 면적, 층, 집 종류는 비운다. 글 전체를 실패시키지는 않는다."""
     text = unicodedata.normalize("NFKC", text)
     drop: dict = {}
-    area = info.area_m2
+    if info.deposit_manwon is not None and info.deposit_manwon not in amounts(text):
+        drop["deposit_manwon"] = None
+    area, written = info.area_m2, _areas(text)
     # 평을 ㎡로 바꾸며 생기는 반올림 차이까지 같은 값으로 본다
-    if area is not None and not any(abs(area - a) <= 1 for a in _areas(text)):
-        drop["area_m2"] = None
+    if area is None or not any(abs(area - a) <= 1 for a in written):
+        # LLM이 비우거나 틀려도 글에 적힌 전용면적이 하나면 그 값을 쓴다
+        one = written and max(written) - min(written) <= 1
+        drop["area_m2"] = round(min(written), 2) if one else None
     if info.floor is not None and info.floor not in _floors(text):
         drop["floor"] = None
-    words = _HOUSE_WORDS.get(info.house_type or "")
+    words = HOUSE_WORDS.get(info.house_type or "")
     if words and not re.search(words, text, re.I):
         drop["house_type"] = "모름"
     return info.model_copy(update=drop)

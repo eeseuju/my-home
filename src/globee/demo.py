@@ -6,6 +6,7 @@ from sqlalchemy import select
 
 from globee.agents import AGENTS
 from globee.core.db import open_checkpointer, transaction
+from globee.core.errors import InvalidInput
 from globee.core.log import setup_logging
 from globee.core.models import AgentInstallation, Audit, Workspace
 from globee.core.runner import Runner
@@ -38,10 +39,44 @@ def main(text: str) -> None:
     with transaction() as session:
         installation = demo_installation(session)
 
-    print("1. 접수:", runner.submit(installation, {"text": text}))
+    listing = runner.submit(installation, {"text": text})
+    print("1. 접수:", listing)
     runs = runner.run_pending(installation)
-    if not runs:
+    asked = questions_for(runner, installation, listing)
+    if not runs and not asked:
         print("이미 처리한 글이에요. 글을 조금 바꿔서 다시 해 보세요.")
+    show(runner, runs)
+    while asked := questions_for(runner, installation, listing):
+        answer_question(runner, installation, asked[0])
+        show(runner, runner.run_pending(installation))
+
+
+def questions_for(runner: Runner, installation, listing: str) -> list[dict]:
+    """이번에 넣은 글의 질문만."""
+    found = runner.questions(installation)
+    return [q for q in found if q["id"].startswith(f"{listing}:")]
+
+
+def answer_question(runner: Runner, installation, question: dict) -> None:
+    """질문을 보여 주고 답을 넣는다. 틀린 답이면 이유를 보여 주고 다시 묻는다."""
+    choices = question["choices"]
+    print("\n❓", question["text"])
+    for number, choice in enumerate(choices, 1):
+        print(f"   {number}) {choice}")
+    while True:
+        answer = input("답 > ").strip()
+        if answer.isdigit() and 0 < int(answer) <= len(choices):
+            answer = choices[int(answer) - 1]
+        payload = {"question_id": question["id"], "answer": answer}
+        try:
+            runner.submit(installation, payload)
+            return
+        except InvalidInput as error:
+            print("  ", error)
+
+
+def show(runner: Runner, runs: list) -> None:
+    """실행 결과를 보여 주고, 승인 대기면 승인을 받는다."""
     for run_id in runs:
         with transaction() as session:
             run = get_run(session, run_id)

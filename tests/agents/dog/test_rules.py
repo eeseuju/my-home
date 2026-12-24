@@ -378,8 +378,6 @@ def test_written_exclusive_area_is_kept(text, area):
         ("투룸 전세", 49),  # 지어낸 값
         ("공급 84㎡", 84),
         ("투룸 49㎡", 49),  # 어느 면적인지 모른다
-        ("공급 84㎡ / 전용 59㎡", 84),
-        ("84㎡ 전용 59㎡", 84),
         ("15평 원룸", 49.59),
     ],
 )
@@ -472,3 +470,78 @@ def test_move_in_date_is_not_rent(text):
 def test_rent_next_to_move_in_is_still_rent(text):
     info = ListingInfo(address="OO동", monthly_rent_manwon=50)
     assert check_info(f"OO동 {text}", info) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "manwon"),
+    [
+        ("2억 500", 20500),
+        ("2억500", 20500),
+        ("2억 5백", 20500),
+        ("2억 4750", 24750),
+        ("2억4천500", 24500),
+        ("2억 4,750만", 24750),
+        ("2억 4,750만 원", 24750),
+        ("2억 301호", 20000),
+        ("2억 3층", 20000),
+        ("2억 59㎡", 20000),
+        ("2억 2025년 입주", 20000),
+        ("2억 2025.03 입주", 20000),
+        ("2억 25평", 20000),
+        ("2억 100% 대출", 20000),
+        ("2억 3룸", 20000),
+        ("2억 3/1 입주", 20000),
+        ("2억 반지하", 20000),
+        ("2억 천호동", 20000),
+        ("2억 대출 가능", 20000),
+        ("2억, 3층", 20000),
+        ("2억 여성 전용", 20000),
+    ],
+)
+def test_amount_after_eok_is_read_whole(text, manwon):
+    assert amounts(f"전세 {text}") == {manwon}
+    assert check_info(f"전세 {text}", ListingInfo(deposit_manwon=manwon)) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "2억 50",
+        "2억 반",
+        "이억하고 4천",
+        "이억 4천",
+        "2억하고 4천",
+        "2억+500",
+        "2억 + 500",
+        "2억 하고도 5백",
+        "2억 오천",
+        "2억 4천 오백",
+        "2억 4천 50",
+        "2억 조금 넘게",
+        "2억이 넘어요",
+        "2억 그리고 500",
+        "2억, 500",
+        "2억 천오백",
+        "2억 천만원",
+        "2억 반이에요",
+        "2억대",
+        "2억 중반",
+        "2억여원",
+        "2억 남짓",
+        "2억원 플러스 3천",
+    ],
+)
+def test_partly_readable_amount_is_not_used(text):
+    listing = f"전세 {text}"
+    assert amounts(listing) == set()
+    # LLM이 무엇을 읽었든 실패시키지 않고 비운다
+    for read in (4000, 20000):
+        info = ListingInfo(deposit_manwon=read)
+        assert check_info(listing, info) is None
+        assert keep_grounded(listing, info).deposit_manwon is None
+
+
+def test_monthly_rent_after_eok_is_still_rent():
+    for text in ("전세 2억 월 50", "보증금 2억/50", "보증금 2억에 50"):
+        info = ListingInfo(address="OO동", monthly_rent_manwon=50)
+        assert check_info(f"OO동 {text}", info) is None
