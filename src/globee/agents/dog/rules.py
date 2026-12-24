@@ -61,6 +61,35 @@ _NOT_RENT = (
 )
 _RENT_DASH = re.compile(_DEPOSIT + r"\s*[-~]\s*\d{1,3}(?:\s*만)?" + _NOT_RENT)
 _RENT_SPACE = re.compile(_DEPOSIT + r"\s+\d{2,3}(?:\s*만)?" + _NOT_RENT)
+# 금액 바로 앞의 말이 이것이면 보증금이 아니다. '전세 시세'는 보증금일 수 있어 남긴다
+_NOT_DEPOSIT = re.compile(
+    r"(?:매매가?|(?<!전세)(?<!전세 )시세|융자금?|근저당권?(?:\s*설정)?|채권최고액"
+    r"|대출금?|권리금|분양가|감정가)(?:\s*(?:은|는|이|가|액))?\s*[:=(]?\s*(?:약\s*)?$"
+)
+# '입주 3/1' 같은 날짜는 '1000/50' 모양의 월세 표시가 아니다
+_MOVE_IN = re.compile(
+    r"입주일?\s*:?\s*\d{1,2}/\d{1,2}(?![\d/])"
+    r"|(?<![\d/])\d{1,2}/\d{1,2}\s*(?:부터\s*)?입주"
+)
+# 면적은 '전용'이라고 적힌 것만 인정한다. 공급면적으로 시세를 구하면 전세가율이 낮게 나온다.
+# NFKC를 거친 글이라 ㎡는 m2다
+_NUMBER = r"(?<![\d.])(\d{1,3}(?:\.\d+)?)"
+_UNIT = r"\s*(m2|제곱\s*미터|평방\s*미터|평)"
+_AREAS = (
+    re.compile(r"전용\s*(?:면적)?\s*[:=]?\s*(?:약\s*)?" + _NUMBER + _UNIT, re.I),
+    re.compile(_NUMBER + _UNIT + r"\s*\(\s*전용", re.I),  # 49m2(전용)
+    re.compile(r"전용\s*(?:면적)?\s*\((m2|평)\)\s*[:=]?\s*" + _NUMBER, re.I),
+)
+_FLOOR = re.compile(
+    r"(지하\s*|(?<![a-z])B)?(?<![\d.])(\d{1,3})(?:\s*/\s*(\d{1,3}))?\s*(?:층|F(?![a-z]))",
+    re.I,
+)
+_HOUSE_WORDS = {
+    "아파트": r"아파트|(?<![a-z])APT",
+    "연립다세대": r"빌라|연립|다세대|도시형",
+    "오피스텔": r"오피스\s*텔|아파텔",
+    "단독다가구": r"단독|다가구",
+}
 _PLACE = ("동", "읍", "면", "리", "로", "길", "가")
 _REGION = ("시", "도", "구", "군")
 _SHORT_REGION = frozenset(
@@ -78,6 +107,8 @@ def amounts(text: str) -> set[int]:
     text = unicodedata.normalize("NFKC", text)
     found = {int(m["bare"].replace(",", "")) for m in _BARE.finditer(text)}
     for m in _AMOUNT.finditer(text):
+        if _NOT_DEPOSIT.search(text[max(0, m.start() - 20) : m.start()]):
+            continue
         part = {
             key: (value or "0").replace(",", "") for key, value in m.groupdict().items()
         }
@@ -124,7 +155,8 @@ def check_info(text: str, info: ListingInfo) -> str | None:
     text = unicodedata.normalize("NFKC", text)
     dashed = _RENT_DASH.search(text)
     if rent:  # 월세 글은 검사하지 않고 끝내므로 나머지는 보지 않는다
-        if not (dashed or _RENT_MARK.search(text) or _RENT_SPACE.search(text)):
+        undated = _MOVE_IN.sub(" ", text)
+        if not (dashed or _RENT_MARK.search(undated) or _RENT_SPACE.search(text)):
             return "글에 월세 표시가 없습니다. 월세가 없으면 monthly_rent_manwon을 비우세요"
         return None
     if dashed:  # LLM이 월세를 비워도 전세로 넘기지 않는다
@@ -136,7 +168,10 @@ def check_info(text: str, info: ListingInfo) -> str | None:
         if not 100 <= deposit <= 500_000:
             return "deposit_manwon은 만원 단위로 100 이상 500000 이하여야 합니다"
         if deposit not in amounts(text):
-            return "deposit_manwon이 글에 적힌 금액과 다릅니다. 없으면 비우세요"
+            return (
+                "deposit_manwon이 글에 적힌 전세 보증금과 다릅니다. "
+                "매매가·융자금은 보증금이 아닙니다. 없으면 비우세요"
+            )
     if address := (info.address or "").strip():
         names = [name for word in address.split() if (name := _place_name(word))]
         if len(address) > 100 or not names:
@@ -156,6 +191,41 @@ def check_info(text: str, info: ListingInfo) -> str | None:
         if len(name) > 100 or "".join(name.split()) not in compact:
             return "building_name이 글에 없습니다. 모르면 비우세요"
     return None
+
+
+def _areas(text: str) -> set[float]:
+    """글에 전용면적이라고 적힌 값을 ㎡로."""
+    found = set()
+    for n, pattern in enumerate(_AREAS):
+        for match in pattern.finditer(text):
+            number, unit = match.groups()[::-1] if n == 2 else match.groups()
+            found.add(float(number) * (3.3058 if unit == "평" else 1))
+    return found
+
+
+def _floors(text: str) -> set[int]:
+    found = {-1, 0} if "반지하" in text else set()
+    for under, floor, total in _FLOOR.findall(text):
+        found.add(-int(floor) if under else int(floor))
+        if total:
+            found.add(int(total))
+    return found
+
+
+def keep_grounded(text: str, info: ListingInfo) -> ListingInfo:
+    """글에 근거가 없는 면적, 층, 집 종류는 비운다. 글 전체를 실패시키지는 않는다."""
+    text = unicodedata.normalize("NFKC", text)
+    drop: dict = {}
+    area = info.area_m2
+    # 평을 ㎡로 바꾸며 생기는 반올림 차이까지 같은 값으로 본다
+    if area is not None and not any(abs(area - a) <= 1 for a in _areas(text)):
+        drop["area_m2"] = None
+    if info.floor is not None and info.floor not in _floors(text):
+        drop["floor"] = None
+    words = _HOUSE_WORDS.get(info.house_type or "")
+    if words and not re.search(words, text, re.I):
+        drop["house_type"] = "모름"
+    return info.model_copy(update=drop)
 
 
 def skip_reason(info: ListingInfo) -> str | None:

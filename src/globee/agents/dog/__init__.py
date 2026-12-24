@@ -21,6 +21,7 @@ from globee.agents.dog.rules import (
     dong_address,
     hide_phones,
     judge_ratio,
+    keep_grounded,
     listing_key,
     skip_reason,
     visit_time,
@@ -170,6 +171,7 @@ class DogAgent:
                 ListingInfo,
                 check=lambda read: check_info(text, read),
             )
+            info = keep_grounded(text, info)
             if reason := skip_reason(info):
                 # 월세 글은 나머지 칸을 검사하지 않아 원문이 섞일 수 있다
                 return {"skip_reason": reason}

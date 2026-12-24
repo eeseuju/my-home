@@ -460,3 +460,10 @@ def test_full_address_reaches_calendar_without_lot(
     assert runner.decide(run_id, approved=True, by="user-1") == S.SUCCEEDED
     [event] = calendar.events.values()
     assert event["title"] == "[전세] ⚪ 근거 부족 서울 마포구 성산동 집보기"
+
+
+def test_values_not_in_listing_are_emptied(runner, installation):
+    runner.submit(installation, {"text": "OO동 123-4 OO빌라 투룸, 전세 2억 9천"})
+    [run_id] = runner.run_pending(installation)
+
+    assert "전용면적 모름 · 층 모름" in runner.card(run_id)["summary"][0]
