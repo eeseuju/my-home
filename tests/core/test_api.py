@@ -8,8 +8,11 @@ from sqlalchemy import func, select, update
 
 from globee.agents.fake import FakeAgent
 from globee.core.api import create_app
-from globee.core.models import AgentInstallation, Approval
+from globee.core.contract import AgentConfig, Question
+from globee.core.errors import InvalidInput
+from globee.core.models import AgentInstallation, Approval, Run, Workspace
 from globee.core.runner import Runner
+from globee.core.states import RunStatus
 
 TOKEN = "t" * 32
 
@@ -315,7 +318,7 @@ def test_run_detail(client, run_id):
     run = client.get(f"/runs/{run_id}").json()
     assert (run["agent"], run["status"], run["errors"]) == ("fake", "SUCCEEDED", [])
     assert list(run["external_ids"]) == ["fake.create_note:"]
-    assert [row["to_status"] for row in run["audit"]] == [
+    assert [r["to_status"] for r in run["audit"] if r["event"] == "status"] == [
         "VALIDATED",
         "PLANNED",
         "WAITING_APPROVAL",
@@ -344,3 +347,186 @@ def test_new_paths_are_protected(make_client, ws, run_id):
     for response, run in zip(calls(make_client(user="user-2")), expected, strict=True):
         check(response, 403, "FORBIDDEN", run)
     assert make_client().get(f"/workspaces/{ws}/agents").json()[0]["enabled"]
+
+
+def test_run_detail_shows_tool_calls(client, run_id):
+    client.post(f"/approvals/{run_id}/decision", json={"approved": True})
+
+    audit = client.get(f"/runs/{run_id}").json()["audit"]
+    calls = [row["detail"]["stage"] for row in audit if row["event"] == "tool"]
+    assert calls == ["find_existing", "do", "verify"]
+
+
+def expire(session, client, run_id):
+    session.execute(update(Approval).values(expires_at=func.now()))
+    done = client.post(f"/approvals/{run_id}/decision", json={"approved": True})
+    assert done.json()["status"] == "EXPIRED"
+
+
+def test_retry_makes_one_new_run_that_needs_approval(
+    session, client, agent, ws, run_id
+):
+    url = f"/runs/{run_id}/retry"
+    expire(session, client, run_id)
+
+    first = client.post(url).json()
+    assert first["run_id"] != run_id and first["status"] == "WAITING_APPROVAL"
+    assert client.post(url).json() == first  # 두 번 눌러도 하나다
+    assert len(client.get(f"/workspaces/{ws}/runs").json()) == 2
+    assert agent.external == {}  # 승인 전에는 아무것도 없다
+
+    decision = f"/approvals/{first['run_id']}/decision"
+    assert (
+        client.post(decision, json={"approved": True}).json()["status"] == "SUCCEEDED"
+    )
+    assert client.post(url).json()["status"] == "SUCCEEDED"  # 새로 만들지 않는다
+    assert len(agent.external) == 1
+    check(
+        client.post(f"/runs/{first['run_id']}/retry"),
+        409,
+        "NOT_RETRYABLE",
+        first["run_id"],
+    )
+
+
+@pytest.mark.parametrize("status", list(RunStatus))
+def test_retry_only_from_states_with_nothing_left(session, client, ws, run_id, status):
+    session.execute(update(Run).values(status=status))
+
+    response = client.post(f"/runs/{run_id}/retry")
+    if status in ("FAILED", "COMPENSATED", "EXPIRED"):
+        assert response.json()["status"] == "WAITING_APPROVAL"
+    else:
+        check(response, 409, "NOT_RETRYABLE", run_id)
+        assert len(client.get(f"/workspaces/{ws}/runs").json()) == 1
+
+
+def test_retry_needs_the_owner(make_client, session, client, run_id):
+    expire(session, client, run_id)
+
+    other = make_client(user="user-2")
+    check(other.post(f"/runs/{run_id}/retry"), 403, "FORBIDDEN", run_id)
+
+
+def test_retry_without_saved_item(session, client, agent, run_id, make_client):
+    expire(session, client, run_id)
+    agent.inbox.clear()
+
+    restarted = make_client()  # 멈춘 지점이 메모리에 있어 다시 켜면 없다
+    check(restarted.post(f"/runs/{run_id}/retry"), 409, "RETRY_UNAVAILABLE", run_id)
+
+
+def test_first_globe_and_install(session, client, make_client):
+    made = client.post("/workspaces", json={"name": " 나의 방 "})
+    assert made.status_code == 201
+    ws = made.json()["id"]
+    assert client.get("/workspaces").json() == [{"id": ws, "name": "나의 방"}]
+    assert session.scalar(select(Workspace.owner_user_id)) == "user-1"
+
+    url = f"/workspaces/{ws}/agents/fake"
+    first = client.put(url)
+    assert first.status_code == 200 and first.json()["enabled"] is True
+    client.patch(url, json={"enabled": False})
+    # 다시 설치해도 하나이고, 앞서 정한 것을 바꾸지 않는다
+    again = client.put(url, json={"config": {"prefix": "[x]"}}).json()
+    assert (again["enabled"], again["config"]["prefix"]) == (False, "[연습]")
+    assert session.scalar(select(func.count()).select_from(AgentInstallation)) == 1
+
+    other = make_client(user="user-2")
+    check(other.put(url), 403, "FORBIDDEN")
+    check(client.put(f"/workspaces/{uuid4()}/agents/fake"), 404, "NOT_FOUND")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{}, {"name": "  "}, {"name": "가" * 51}, {"name": "a", "owner_user_id": "user-2"}],
+)
+def test_bad_globe_is_not_made(session, client, body):
+    check(client.post("/workspaces", json=body), 422, "INVALID_INPUT")
+    assert session.scalar(select(func.count()).select_from(Workspace)) == 0
+
+
+@pytest.mark.parametrize(
+    ("name", "body"),
+    [("nobody", {}), ("fake", {"config": {"nope": 1}}), ("fake", {"enabled": True})],
+)
+def test_bad_install_is_not_made(session, client, name, body):
+    ws = client.post("/workspaces", json={"name": "a"}).json()["id"]
+
+    response = client.put(f"/workspaces/{ws}/agents/{name}", json=body)
+    check(response, 422, "INVALID_INPUT")
+    assert session.scalar(select(func.count()).select_from(AgentInstallation)) == 0
+
+
+def test_missing_required_setting_is_never_left_on(session, client, agent):
+    class Needs(AgentConfig):
+        channel: str
+
+    agent.config_model = Needs
+    ws = client.post("/workspaces", json={"name": "a"}).json()["id"]
+    url = f"/workspaces/{ws}/agents/fake"
+
+    check(client.put(url), 422, "INVALID_INPUT")
+    assert client.get(f"/workspaces/{ws}/agents").json() == []
+
+    assert client.put(url, json={"config": {"channel": "x"}}).json()["enabled"]
+    # 설정 칸이 뒤에 생긴 경우: 꺼 둔 것은 설정 없이 다시 켤 수 없다
+    session.execute(update(AgentInstallation).values(enabled=False, config={}))
+    check(client.patch(url, json={"enabled": True}), 422, "INVALID_INPUT")
+    assert client.get(f"/workspaces/{ws}/agents").json()[0]["enabled"] is False
+
+
+def test_questions_are_answered_through_trigger(client, agent, ws):
+    steps = [
+        Question("7:people", "몇 명?", ["1명", "2명"]),
+        Question("7:memo", "메모?"),
+    ]
+
+    def accept(ctx, payload):
+        if not steps or payload.get("question_id") != steps[0].id:
+            raise InvalidInput("지금 묻는 질문이 아니에요")
+        steps.pop(0)
+        return "7"
+
+    agent.questions = lambda ctx: steps[:1]
+    agent.accept = accept
+    agent.run_on_accept = False
+    url = f"/workspaces/{ws}/agents/fake"
+
+    assert client.get(f"{url}/questions").json() == [
+        {"id": "7:people", "text": "몇 명?", "choices": ["1명", "2명"]}
+    ]
+    answer = {"question_id": "7:people", "answer": "2명"}
+    assert client.post(f"{url}/trigger", json=answer).status_code == 202
+    check(client.post(f"{url}/trigger", json=answer), 422, "INVALID_INPUT")
+    assert client.get(f"{url}/questions").json() == [
+        {"id": "7:memo", "text": "메모?", "choices": []}
+    ]
+
+
+def test_agent_without_questions_has_none(client, ws):
+    assert client.get(f"/workspaces/{ws}/agents/fake/questions").json() == []
+
+
+def test_who_can_read_questions(make_client, client, agent, ws):
+    agent.questions = lambda ctx: [Question("1:a", "비밀 질문")]
+    url = f"/workspaces/{ws}/agents/fake/questions"
+
+    check(make_client(user="user-2").get(url), 403, "FORBIDDEN")
+    check(make_client(token="x" * 32).get(url), 401, "UNAUTHORIZED")
+    check(client.get(f"/workspaces/{ws}/agents/dog/questions"), 404, "NOT_FOUND")
+    client.patch(f"/workspaces/{ws}/agents/fake", json={"enabled": False})
+    assert client.get(url).json() == []
+
+
+@pytest.mark.parametrize("error", [RuntimeError, InvalidInput])
+def test_question_errors_do_not_leak(client, agent, ws, caplog, error):
+    def broken(ctx):
+        raise error("비밀 질문")
+
+    agent.questions = broken
+
+    response = client.get(f"/workspaces/{ws}/agents/fake/questions")
+    check(response, 500, "INTERNAL")
+    assert "비밀" not in response.text + caplog.text
+    assert error.__name__ in caplog.text

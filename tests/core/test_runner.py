@@ -62,7 +62,9 @@ def test_approve_resumes_and_finishes(session, runner, agent, start):
     assert get_run(session, run_id).external_ids == {"fake.create_note:": external_id}
 
     statuses = session.scalars(
-        select(Audit.to_status).where(Audit.run_id == run_id).order_by(Audit.id)
+        select(Audit.to_status)
+        .where(Audit.run_id == run_id, Audit.event == "status")
+        .order_by(Audit.id)
     )
     assert list(statuses) == [
         S.VALIDATED,
@@ -179,3 +181,20 @@ def test_other_globe_does_not_take_my_input(runner, install, start):
     start("my-home의 글")
 
     assert runner.run_pending(install("KANT")) == []
+
+
+def test_retry_uses_the_saved_item_after_a_failed_start(
+    session, monkeypatch, runner, agent, start
+):
+    def broken(ctx):
+        raise RuntimeError
+
+    with monkeypatch.context() as m:
+        m.setattr(agent, "approval_card", broken)
+        run_id = start()
+    assert get_run(session, run_id).status == S.FAILED
+    monkeypatch.setattr(agent, "collect", lambda ctx: [])
+
+    new_id = runner.retry(run_id)
+    assert get_run(session, new_id).status == S.WAITING_APPROVAL
+    assert get_run(session, new_id).attempt == 2

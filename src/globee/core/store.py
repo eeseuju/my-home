@@ -64,6 +64,18 @@ def get_run(session: Session, run_id: UUID) -> Run | None:
     return session.get(Run, run_id, populate_existing=True)
 
 
+def find_latest_run(
+    session: Session, installation_id: UUID, business_key: str
+) -> Run | None:
+    """같은 일의 실행 중 attempt가 가장 큰 것."""
+    return session.scalar(
+        select(Run)
+        .filter_by(installation_id=installation_id, business_key=business_key)
+        .order_by(Run.attempt.desc())
+        .limit(1)
+    )
+
+
 def get_installation(
     session: Session, installation_id: UUID, lock: bool = False
 ) -> AgentInstallation | None:
@@ -211,6 +223,12 @@ def record_undo(session: Session, run_id: UUID, detail: dict) -> None:
     session.flush()
 
 
+def record_tool(session: Session, run_id: UUID, detail: dict) -> None:
+    """외부 도구를 한 번 부른 결과를 남긴다."""
+    session.add(Audit(run_id=run_id, event="tool", actor="core", detail=detail))
+    session.flush()
+
+
 def open_approval(session: Session, run_id: UUID) -> None:
     session.add(Approval(run_id=run_id, expires_at=func.now() + APPROVAL_TTL))
     session.flush()
@@ -275,6 +293,24 @@ def list_globes(session: Session, owner: str) -> list[dict]:
         .order_by(Workspace.name)
     )
     return [dict(row) for row in rows.mappings()]
+
+
+def create_globe(session: Session, owner: str, name: str) -> UUID:
+    globe = Workspace(owner_user_id=owner, name=name)
+    session.add(globe)
+    session.flush()
+    return globe.id
+
+
+def add_installation(
+    session: Session, workspace_id: UUID, agent: str, config: dict
+) -> None:
+    """이미 설치돼 있으면 그대로 둔다."""
+    session.execute(
+        insert(AgentInstallation)
+        .values(workspace_id=workspace_id, agent=agent, config=config)
+        .on_conflict_do_nothing(index_elements=["workspace_id", "agent"])
+    )
 
 
 def get_globe(session: Session, workspace_id: UUID) -> Workspace | None:

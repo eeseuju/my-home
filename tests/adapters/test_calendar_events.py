@@ -537,3 +537,17 @@ def test_errors_do_not_contain_titles_or_ids(google, calendar):
     with pytest.raises(RejectedError) as caught:
         calendar.restore(external_id)
     assert "비밀" not in str(caught.value) and "meet" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "times",
+    [
+        {"start": "2026-12-26", "end": "2026-12-27"},
+        {"start": "2026-12-26"},
+        {"end": "2026-12-27"},
+    ],
+)
+def test_dates_are_not_turned_into_midnight(google, calendar, times):
+    with pytest.raises(RejectedError):
+        calendar.update({**CHANGE, **times}, RUN)
+    assert google.sent == []

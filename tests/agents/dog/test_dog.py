@@ -246,3 +246,38 @@ def test_db_error_hides_listing_text(runner, installation):
 def test_loose_settings_are_refused(config):
     with pytest.raises(ValidationError):
         DogConfig(**config)
+
+
+def test_retry_button_and_sending_again_do_not_collide(
+    session, monkeypatch, runner, installation
+):
+    past = datetime(2020, 1, 1, tzinfo=SEOUL)
+    with monkeypatch.context() as m:
+        m.setattr("globee.agents.dog.visit_time", lambda now, wanted: past)
+        runner.submit(installation, {"text": TEXT})
+        [first] = runner.run_pending(installation)
+        second = runner.retry(first)  # 버튼으로 다시 했는데 또 실패
+    assert get_run(session, second).status == S.FAILED
+
+    runner.submit(installation, {"text": TEXT})
+    [third] = runner.run_pending(installation)
+    assert get_run(session, third).attempt == 3
+    assert runner.retry(first) == third  # 뒤의 실행이 있으면 새로 만들지 않는다
+
+
+def test_retry_button_takes_the_newly_sent_visit_time(
+    session, monkeypatch, runner, calendar, installation
+):
+    past = datetime(2020, 1, 1, tzinfo=SEOUL)
+    with monkeypatch.context() as m:
+        m.setattr("globee.agents.dog.visit_time", lambda now, wanted: past)
+        runner.submit(installation, {"text": TEXT})
+        [first] = runner.run_pending(installation)
+    visit = (datetime.now(SEOUL) + timedelta(days=3)).replace(microsecond=0)
+    runner.submit(installation, {"text": TEXT, "visit_at": visit.isoformat()})
+
+    second = runner.retry(first)  # 스케줄보다 버튼이 먼저
+    assert runner.run_pending(installation) == []
+    assert runner.decide(second, approved=True, by="user-1") == S.SUCCEEDED
+    [event] = calendar.events.values()
+    assert datetime.fromisoformat(event["start"]) == visit

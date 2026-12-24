@@ -314,11 +314,16 @@ uv run --env-file .env uvicorn globee.main:app
 | 경로 | 설명 |
 | --- | --- |
 | `GET /workspaces` | 내 글로브 목록 |
+| `POST /workspaces` | 글로브 만들기 (이름) |
 | `GET /workspaces/{ws}/agents` | 설치된 에이전트와 설정 |
+| `PUT /workspaces/{ws}/agents/{name}` | 에이전트 설치 |
 | `PATCH /workspaces/{ws}/agents/{name}` | 설정 바꾸기, 켜기·끄기 |
 | `POST /workspaces/{ws}/agents/{name}/trigger` | 사용자 입력 접수 |
+| `GET /workspaces/{ws}/agents/{name}/questions` | 에이전트가 지금 묻는 질문 (답은 trigger로) |
 | `GET /workspaces/{ws}/runs` | 실행 목록, 상태·에이전트로 거르기 |
+| `GET /workspaces/{ws}/records` | 에이전트들의 기록 카드, 최신순 |
 | `GET /runs/{run_id}` | 실행 상세와 감사로그 |
+| `POST /runs/{run_id}/retry` | 실패·되돌림·만료로 끝난 실행을 다시 실행 (승인도 새로) |
 | `GET /approvals/{run_id}` | 승인 카드 |
 | `POST /approvals/{run_id}/decision` | 승인·거절, 선택값(`choice`) |
 

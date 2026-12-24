@@ -5,7 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, field_validator
 
 _HHMM = r"([01]\d|2[0-3]):[0-5]\d"
 
@@ -60,6 +60,28 @@ class ApprovalCard:
     choices: list[str] = field(default_factory=list)  # 비어 있으면 승인·거절만
 
 
+@dataclass
+class Question:
+    """에이전트가 사용자에게 물어볼 다음 질문."""
+
+    id: str  # "내 줄 번호:단계"처럼 만든다. 단계가 바뀌거나 다시 물으면 달라져야 한다
+    text: str
+    choices: list[str] = field(default_factory=list)  # 비어 있으면 직접 입력
+
+
+@dataclass
+class Record:
+    """지난 결과를 다시 보는 기록 카드."""
+
+    id: str  # 에이전트 안에서 하나뿐인 값
+    title: str
+    summary: str
+    status: str  # 짧은 표시 글자
+    at: AwareDatetime  # 시간대가 있는 datetime
+    items: list[str] = field(default_factory=list)  # 자세한 줄
+    link: str | None = None  # http나 https 주소만
+
+
 def _not_running(*args: Any) -> Any:
     raise RuntimeError("실행 중인 그래프 안에서만 쓸 수 있습니다")
 
@@ -87,6 +109,12 @@ class Agent(Protocol):
     schedule: str | None
     run_on_accept: bool  # 접수하면 바로 실행할지
     config_model: type[BaseModel]  # 글로브마다 다르게 줄 설정
+    # 선택: 중간에 물을 것이 있으면 `questions(self, ctx) -> list[Question]`을 적는다.
+    # 읽기만 한다. 답은 {"question_id": ..., "answer": ...}로 accept에 온다.
+    # accept는 지금 묻고 있는 id의 답만 받고, 아니면 InvalidInput을 낸다
+    # 선택: 지난 결과를 보여 주려면 `records(self, ctx) -> list[Record]`를 적는다.
+    # 읽기만 한다. 최신순으로 최대 50개를 돌려준다. 꺼진 설치에서도 부른다.
+    # 보여 주면 안 되는 값(번지, 원문 등)은 에이전트가 빼고 준다
 
     def accept(self, ctx: PlatformContext, payload: dict) -> str:
         """입력을 검증해 저장하고 접수 ID를 돌려준다. 잘못되면 InvalidInput."""

@@ -410,3 +410,21 @@ def test_notify_mutes_mentions_and_hides_url(monkeypatch, result, error):
             discord.notify("@everyone 알림")
         assert "SECRET" not in str(raised.value)
     assert seen["allowed_mentions"] == {"parse": []}
+
+
+@pytest.mark.parametrize("fault", [ConnectTimeout, ReadTimeout, 429, 500, 503])
+def test_short_failure_is_read_again_after_a_wait(server, discord, waits, fault):
+    server.messages["msg1"] = {"id": "msg1"}
+    server.faults = [fault]
+
+    assert discord.exists("msg1")
+    assert server.sent == ["GET"] * 2 and waits == [1]
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_clear_answer_is_not_read_again(server, discord, waits, status):
+    server.faults = [status]
+
+    with pytest.raises(LookupUnavailable):
+        discord.exists("msg1")
+    assert server.sent == ["GET"] and waits == []
