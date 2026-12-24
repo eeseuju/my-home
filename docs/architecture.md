@@ -19,7 +19,7 @@
 | 멈춘 실행 정리 | API 서버의 스케줄러가 5분마다 `Runner.close_stale()`을 부름 | 같음 |
 | 승인 만료 | 24시간이 지난 승인 대기를 스케줄러가 5분마다 `EXPIRED`로 바꿈 | 같음 |
 | 캘린더 어댑터 | `adapters/google_calendar.py` 한 파일 | `adapters/calendar/`(`port.py`, `google.py`) |
-| 등록된 에이전트 | `dog` 하나 (`AGENTS = [DogAgent()]`) | `dog`, `workout`, `fridge`, `reviver`, `forge` |
+| 등록된 에이전트 | `dog`, `calendar`, `organizer`, `fridge` | `dog`, `workout`, `fridge`, `reviver`, `forge` |
 | 방해 금지 | 없음 (알림 기능 전) | 에이전트별 `quiet_hours` |
 | 날씨 | 없음 | `adapters/open_meteo.py`, `core/weather.py`, `GET /workspaces/{ws}/weather` |
 
@@ -330,7 +330,7 @@ erDiagram
 
 | 항목 | 정책 |
 | --- | --- |
-| 승인 | 웹에서 로그인한 글로브 주인만 가능. 링크를 여는 것만으로 승인되지 않는다 |
+| 승인 | 웹에서 로그인한 글로브 주인, 또는 정해 둔 Discord 서버·채널에서 정해 둔 사용자 ID가 누른 버튼만 가능. 링크를 여는 것만으로 승인되지 않는다 |
 | 승인 만료 | 24시간 → `EXPIRED`, 외부 변경 없음 |
 | 알림 | Discord 채널 웹훅. 기본 즉시. 요약과 링크만, 주소는 동 단위 |
 | 방해 금지 | **에이전트별 설정** (`quiet_hours`). 기본 23:00~08:00, 그 사이 알림은 끝나는 시각에 모아서. 운동 에이전트는 기상 시간에 맞춰 23:00~06:30 |
