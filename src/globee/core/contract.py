@@ -82,6 +82,27 @@ class Record:
     link: str | None = None  # http나 https 주소만
 
 
+@dataclass
+class HandoffTarget:
+    """글을 넘길 수 있는 다른 글로브."""
+
+    id: str  # 글로브 번호. handoff에 그대로 넣는다
+    name: str  # 글로브 이름. 같은 이름이 있을 수 있다
+
+
+@dataclass
+class Handoff:
+    """넘긴 결과. 이 값을 받았으면 받는 쪽에 접수된 것이다."""
+
+    accepted_id: str  # 받는 쪽 accept가 돌려준 값
+    # 접수한 뒤 바로 돌린 실행이 실패했다. run_on_accept가 거짓이면 아직 안 돌려 False다
+    run_failed: bool
+
+
+def _not_accepting(*args: Any) -> Any:
+    raise RuntimeError("접수(accept) 안에서만 넘길 수 있습니다")
+
+
 def _not_running(*args: Any) -> Any:
     raise RuntimeError("실행 중인 그래프 안에서만 쓸 수 있습니다")
 
@@ -99,6 +120,13 @@ class PlatformContext:
     request_approval: Callable[[ApprovalCard], str | None] = _not_running
     # 승인된 Step을 순서대로 실행하고 external_id를 돌려준다
     execute: Callable[[list[Step]], dict[str, str]] = _not_running
+    # 넘길 수 있는 곳: 같은 주인의 다른 글로브 중 같은 에이전트가 켜진 곳. 읽기만 한다
+    handoff_targets: Callable[[], list[HandoffTarget]] = list
+    # handoff(글로브 번호, payload): 그 글로브에 새로 접수한다. 실행과 승인은 거기서 받는다.
+    # 사용자가 확인한 답을 처리하는 accept 안에서만 쓸 수 있다. 넘겨받는 accept에서는
+    # 쓸 수 없다. 내 DB 트랜잭션 밖에서 부르고, Handoff를 받은 뒤에만 원래 글을 지운다.
+    # HandoffRefused(확실히 접수 안 됨), HandoffUnknown(모름)이면 지우지 않는다
+    handoff: Callable[[str, dict], Handoff] = _not_accepting
 
 
 @runtime_checkable
@@ -115,6 +143,14 @@ class Agent(Protocol):
     # 선택: 지난 결과를 보여 주려면 `records(self, ctx) -> list[Record]`를 적는다.
     # 읽기만 한다. 최신순으로 최대 50개를 돌려준다. 꺼진 설치에서도 부른다.
     # 보여 주면 안 되는 값(번지, 원문 등)은 에이전트가 빼고 준다
+    # 선택: 저장해 둔 것이나 조회 결과를 화면에 열어 주려면
+    # `view(self, ctx, query: dict[str, str]) -> dict`를 적는다. 읽기만 하고 실행을 만들지
+    # 않는다. 꺼진 설치에서도 부른다. JSON으로 바꿀 수 있는 값만 돌려준다(날짜는 글자로).
+    # query는 검사하고 틀리면 InvalidInput. 그 문구는 화면에 나가니 받은 값을 넣지 않는다
+    # 다른 글로브로 넘기기: questions에서 ctx.handoff_targets()로 고를 곳을 묻고(이름이
+    # 겹치면 구별해서 보여 준다), accept에서 답을 받아 ctx.handoff(...)를 부른다.
+    # 받는 쪽 accept는 같은 글이 두 번 와도 한 번만 접수하고, InvalidInput은 저장 전에만
+    # 낸다. 넘겨받은 글을 다시 넘기자고 제안하지 않는 것은 에이전트가 맡는다
     # 선택: 알림 문구를 바꾸려면 `notices: dict[RunStatus, str]`을 적는다.
     # ""이면 그 상태는 알리지 않는다(MANUAL_REQUIRED는 끌 수 없다). 안 적은 상태는
     # core의 기본 문구를 쓴다. 코드에 적은 고정 글만 넣는다

@@ -26,6 +26,14 @@ def _hide_error_message(record: logging.LogRecord) -> bool:
     return True
 
 
+def _hide_query(record: logging.LogRecord) -> bool:
+    """접속 로그의 주소에서 ? 뒤를 지운다. 사용자가 찾는 값이 들어 있을 수 있다."""
+    if isinstance(record.args, tuple) and len(record.args) == 5:
+        client, method, path, version, status = record.args
+        record.args = (client, method, str(path).split("?")[0], version, status)
+    return True
+
+
 def setup_logging() -> None:
     """프로그램이 시작할 때 한 번만 부른다."""
     handler = logging.StreamHandler()
@@ -38,3 +46,4 @@ def setup_logging() -> None:
     logger.handlers = [handler]
     logger.setLevel(logging.INFO)
     logging.getLogger("uvicorn.error").addFilter(_hide_error_message)
+    logging.getLogger("uvicorn.access").addFilter(_hide_query)

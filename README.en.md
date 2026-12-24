@@ -320,6 +320,7 @@ Once the server is running, you can try the API at http://localhost:8000/docs. R
 | `PATCH /workspaces/{ws}/agents/{name}` | Change settings, turn on or off |
 | `POST /workspaces/{ws}/agents/{name}/trigger` | Accept user input |
 | `GET /workspaces/{ws}/agents/{name}/questions` | The agent's current questions (answer via trigger) |
+| `GET /workspaces/{ws}/agents/{name}/view` | Read-only view provided by the agent |
 | `GET /workspaces/{ws}/runs` | Runs, filterable by status and agent |
 | `GET /workspaces/{ws}/records` | Record cards from all agents, newest first |
 | `GET /runs/{run_id}` | Run details and audit log |

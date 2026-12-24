@@ -327,6 +327,29 @@ def find_installation(
     )
 
 
+def find_handoff_targets(
+    session: Session, installation_id: UUID
+) -> list[tuple[UUID, str, UUID]]:
+    """(글로브 번호, 글로브 이름, 설치 번호). 같은 주인의 다른 글로브 중 같은 에이전트가 켜진 곳."""
+    mine = session.execute(
+        select(Workspace.id, Workspace.owner_user_id, AgentInstallation.agent)
+        .join(AgentInstallation, AgentInstallation.workspace_id == Workspace.id)
+        .where(AgentInstallation.id == installation_id)
+    ).one()
+    rows = session.execute(
+        select(Workspace.id, Workspace.name, AgentInstallation.id)
+        .join(AgentInstallation, AgentInstallation.workspace_id == Workspace.id)
+        .where(
+            Workspace.owner_user_id == mine.owner_user_id,
+            Workspace.id != mine.id,
+            AgentInstallation.agent == mine.agent,
+            AgentInstallation.enabled,
+        )
+        .order_by(Workspace.name, Workspace.id)
+    )
+    return [(globe, name, installation) for globe, name, installation in rows]
+
+
 def list_installations(session: Session, workspace_id: UUID) -> list[AgentInstallation]:
     return list(
         session.scalars(

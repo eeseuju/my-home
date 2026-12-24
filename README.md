@@ -320,6 +320,7 @@ uv run --env-file .env uvicorn globee.main:app
 | `PATCH /workspaces/{ws}/agents/{name}` | 설정 바꾸기, 켜기·끄기 |
 | `POST /workspaces/{ws}/agents/{name}/trigger` | 사용자 입력 접수 |
 | `GET /workspaces/{ws}/agents/{name}/questions` | 에이전트가 지금 묻는 질문 (답은 trigger로) |
+| `GET /workspaces/{ws}/agents/{name}/view` | 에이전트가 열어 주는 읽기 전용 화면 |
 | `GET /workspaces/{ws}/runs` | 실행 목록, 상태·에이전트로 거르기 |
 | `GET /workspaces/{ws}/records` | 에이전트들의 기록 카드, 최신순 |
 | `GET /runs/{run_id}` | 실행 상세와 감사로그 |

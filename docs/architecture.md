@@ -362,6 +362,7 @@ erDiagram
 | `PATCH /workspaces/{ws}/agents/{name}` | 보낸 설정만 바꾸기(`config`), 켜기·끄기(`enabled`) | 글로브 주인 |
 | `POST /workspaces/{ws}/agents/{name}/trigger` | 사용자 입력 접수. 접수 ID를 돌려준다 | 글로브 주인 |
 | `GET /workspaces/{ws}/agents/{name}/questions` | 에이전트가 지금 묻는 질문과 고를 것. 답은 `trigger`로 | 글로브 주인 |
+| `GET /workspaces/{ws}/agents/{name}/view` | 에이전트가 열어 주는 읽기 전용 화면. 실행을 만들지 않는다 | 글로브 주인 |
 | `GET /workspaces/{ws}/runs` | 실행 목록, 에이전트·상태로 거르기 | 글로브 주인 |
 | `GET /workspaces/{ws}/records` | 에이전트들의 기록 카드를 최신순으로. `?agent=`로 거르기 | 글로브 주인 |
 | `GET /runs/{run_id}` | 실행 상세와 감사로그 요약 | 글로브 주인 |
