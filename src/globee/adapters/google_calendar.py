@@ -26,6 +26,8 @@ WRITE_TIMEOUT = 15
 SEOUL = ZoneInfo("Asia/Seoul")
 PAGE_SIZE = 2500  # 문서의 최댓값
 MAX_PAGES = 10
+# 일정 전체를 바꿀 때 첨부파일과 화상회의 링크도 함께 다룬다고 알린다
+KEEP_ALL = {"supportsAttachments": "true", "conferenceDataVersion": 1}
 MAX_VALUE = 1024  # extendedProperties 값. 더 길면 Google이 말없이 자른다
 
 # 고친 일정의 extendedProperties.private에 남기는 것
@@ -312,7 +314,9 @@ class GoogleCalendar:
         url = f"{self.url}/{quote(target, safe='')}"
         headers = {"If-Match": body["etag"]}
         for resent in (False, True):
-            response = self._send("PUT", url, WRITE_TIMEOUT, json=body, headers=headers)
+            response = self._send(
+                "PUT", url, WRITE_TIMEOUT, params=KEEP_ALL, json=body, headers=headers
+            )
             if response is not None and response.ok:
                 return
             if response is not None and response.status_code != 412:

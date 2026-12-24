@@ -95,6 +95,7 @@ class FakeGoogle:
         if last not in self.events:
             return answer(404)
         if method == "PUT":
+            assert params == {"supportsAttachments": "true", "conferenceDataVersion": 1}
             self.before_put()
             if headers["If-Match"] != self.events[last]["etag"]:
                 return answer(412)
@@ -217,6 +218,8 @@ def test_everything_else_survives(google, calendar):
         recurringEventId="weekly",
         attendees=[{"email": "a@example.com"}],
         reminders={"useDefault": False},
+        attachments=[{"fileUrl": "https://example.com/file"}],
+        conferenceData={"conferenceId": "abc"},
         extendedProperties={"private": {"mine": "1"}, "shared": {"theirs": "2"}},
         start={"dateTime": "2026-12-26T02:00:00Z", "timeZone": "America/New_York"},
         end={"dateTime": "2026-12-26T03:00:00Z", "timeZone": "America/New_York"},
