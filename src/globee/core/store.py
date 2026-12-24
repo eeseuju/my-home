@@ -138,20 +138,42 @@ def save_decision(
     reason: str | None,
 ) -> str | None:
     """저장된 결정을 돌려준다. 24시간이 지났으면 expired, 이미 결정됐으면 None."""
+    not_expired = Approval.expires_at > func.now()
     return session.scalar(
         update(Approval)
         .where(Approval.run_id == run_id, Approval.decision.is_(None))
         .values(
-            decision=case(
-                (Approval.expires_at <= func.now(), "expired"), else_=decision
-            ),
-            decided_by=by,
-            choice=choice,
-            reason=reason,
+            decision=case((not_expired, decision), else_="expired"),
+            decided_by=case((not_expired, by), else_="core"),
+            choice=case((not_expired, choice), else_=None),
+            reason=case((not_expired, reason), else_=None),
             decided_at=func.now(),
         )
         .returning(Approval.decision)
         .execution_options(synchronize_session=False)
+    )
+
+
+def find_expired_approvals(session: Session) -> list[UUID]:
+    """24시간이 지나도록 결정이 없는 실행의 ID."""
+    return list(
+        session.scalars(
+            select(Run.id)
+            .join(Approval, Approval.run_id == Run.id)
+            .where(
+                Run.status == RunStatus.WAITING_APPROVAL,
+                Approval.decision.is_(None),
+                Approval.expires_at <= func.now(),
+            )
+        )
+    )
+
+
+def find_enabled_installations(session: Session, agent: str) -> list[UUID]:
+    return list(
+        session.scalars(
+            select(AgentInstallation.id).filter_by(agent=agent, enabled=True)
+        )
     )
 
 

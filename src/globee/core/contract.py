@@ -60,7 +60,8 @@ class PlatformContext:
 class Agent(Protocol):
     name: str  # 스코프 (e.g."dog")
     title: str  # 스코프 타이틀 (e.g."전세사기탐지")
-    schedule: str | None  # cron. 정기 실행이 없으면 None
+    # cron(서울 시각). 정기 실행이 없으면 None. 요일은 숫자 대신 mon, sun처럼 적는다
+    schedule: str | None
     run_on_accept: bool  # 접수하면 바로 실행할지
     config_model: type[BaseModel]  # 글로브마다 다르게 줄 설정
 

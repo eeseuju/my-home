@@ -123,8 +123,9 @@ Everyday chores are scattered across many apps. Checking a single jeonse listing
 | Jeonse Fraud Detector first graph (sample listing → verdict → approval → calendar event) | 🚧 First integration |
 | Workout Agent | 🚧 Design done, not implemented |
 | Fridge Keeper | ⏳ Planned |
-| core: automatic undo (in reverse order after a mid-run rejection), stale-run cleanup function | ✅ Done (calling the cleanup periodically comes with the scheduler) |
-| core: notifications (outbox), scheduler, automatic approval expiry, login (Keycloak) | ⏳ Planned |
+| core: automatic undo (in reverse order after a mid-run rejection), stale-run cleanup function | ✅ Done |
+| core: scheduler (scheduled runs, automatic approval expiry, stale-run cleanup) | ✅ Done (runs while the API server is up) |
+| core: notifications (outbox), login (Keycloak) | ⏳ Planned |
 | Web (3D globe, approval inbox, dashboard) | ⏳ Planned (only previous-concept prototype screens exist) |
 | T1–T8 scenario tests | ⏳ Planned |
 
@@ -305,6 +306,8 @@ This is the API the web UI will call. For now, login uses a single test token, a
 uv run --env-file .env uvicorn globee.main:app
 ```
 
+While the server is up, each agent runs on its own schedule (Seoul time), and expired approvals and stale runs are cleaned up every 5 minutes. **The Jeonse Fraud Detector runs within 5 minutes of a submission, using the real DB and calendar.**
+
 Once the server is running, you can try the API at http://localhost:8000/docs. Requests need an `Authorization: Bearer <API_TEST_TOKEN>` header.
 
 | Path | Description |
@@ -375,7 +378,7 @@ Results, marked as real calls or injected errors, will be recorded in `tests/sce
     - [x] Minimal runner, wait for approval and resume
     - [x] Compensation runner
     - [ ] Notifications (outbox), audit log export
-    - [ ] Scheduler, automatic approval expiry
+    - [x] Scheduler, automatic approval expiry
     - [x] Web API, per-globe permissions (test token)
     - [ ] Login (Keycloak)
     - [x] Postgres checkpointer for recovery after restart
@@ -393,7 +396,7 @@ Results, marked as real calls or injected errors, will be recorded in `tests/sce
 
 ```text
 ├── src/globee/
-│   ├── core/          # contract, states, runner, store, DB and models (SQLAlchemy), API, logging (later compensation, outbox, scheduler)
+│   ├── core/          # contract, states, runner, store, DB and models (SQLAlchemy), API, logging, scheduler (later outbox)
 │   ├── agents/        # agent code; each owner edits only their folder (dog/, later workout/, fridge/ ...)
 │   ├── adapters/      # external tool connections (google_calendar.py, later todo/, messenger/ ...)
 │   ├── main.py        # API server (uvicorn globee.main:app)

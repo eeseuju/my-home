@@ -14,10 +14,10 @@
 
 | 항목 | 지금 코드 | 이 문서의 목표 |
 | --- | --- | --- |
-| core 모듈 | `contract`, `states`, `errors`, `runner`, `store`, `db`, `log` | `registry`, `approvals`, `auth`, `compensation`, `outbox`, `audit`, `scheduler`, `api` 추가 |
+| core 모듈 | `contract`, `states`, `errors`, `runner`, `store`, `db`, `log`, `api`, `scheduler` | `registry`, `approvals`, `auth`, `compensation`, `outbox`, `audit` 추가 |
 | `PlatformContext` | `workspace_id`, `installation_id`, `config`, `request_approval`, `execute` | `audit`, `notify` 추가 |
-| 멈춘 실행 정리 | `Runner.close_stale()`만 있고 부르는 곳이 없음 | 스케줄러가 주기적으로 부름 |
-| 승인 만료 | 24시간이 지난 뒤 결정을 보내면 `EXPIRED`. 아무도 결정하지 않으면 `WAITING_APPROVAL`에 그대로 남음 | 24시간 뒤 스스로 `EXPIRED` |
+| 멈춘 실행 정리 | API 서버의 스케줄러가 5분마다 `Runner.close_stale()`을 부름 | 같음 |
+| 승인 만료 | 24시간이 지난 승인 대기를 스케줄러가 5분마다 `EXPIRED`로 바꿈 | 같음 |
 | 캘린더 어댑터 | `adapters/google_calendar.py` 한 파일 | `adapters/calendar/`(`port.py`, `google.py`) |
 | 등록된 에이전트 | `dog` 하나 (`AGENTS = [DogAgent()]`) | `dog`, `workout`, `fridge`, `reviver`, `forge` |
 | 방해 금지 | 없음 (알림 기능 전) | 에이전트별 `quiet_hours` |

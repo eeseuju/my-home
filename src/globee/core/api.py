@@ -2,10 +2,12 @@
 
 import logging
 import secrets
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import BackgroundTasks, Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -15,6 +17,7 @@ from sqlalchemy.exc import DataError
 from globee.core import store
 from globee.core.errors import InvalidInput
 from globee.core.runner import AlreadyDecided, ResumeUnavailable, Runner
+from globee.core.scheduler import create_scheduler
 from globee.core.states import RunStatus
 
 log = logging.getLogger(__name__)
@@ -39,7 +42,18 @@ def create_app(runner: Runner, token: str, user: str) -> FastAPI:
     """token을 가진 사람을 user로 본다."""
     if len(token) < 32:
         raise ValueError("시험용 토큰은 32자 이상이어야 합니다")
-    app = FastAPI(title="Globee")
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        """서버가 켜져 있는 동안만 정기 실행을 돌린다."""
+        scheduler = create_scheduler(runner)
+        scheduler.start()
+        try:
+            yield
+        finally:
+            scheduler.shutdown()  # 돌고 있는 작업은 끝내고 끈다
+
+    app = FastAPI(title="Globee", lifespan=lifespan)
     _add_error_handlers(app)
 
     def current_user(sent: Token) -> str:
@@ -74,17 +88,13 @@ def create_app(runner: Runner, token: str, user: str) -> FastAPI:
             return store.list_globes(session, me)
 
     @app.post("/workspaces/{ws}/agents/{name}/trigger", status_code=202)
-    def trigger(
-        ws: UUID, name: str, payload: dict, me: User, background: BackgroundTasks
-    ) -> dict:
+    def trigger(ws: UUID, name: str, payload: dict, me: User) -> dict:
         with runner.db() as session:
             check_globe(session, ws, me)
             installation = store.find_installation(session, ws, name)
         if installation is None:
             raise ApiError(404, "NOT_FOUND", "설치되지 않은 에이전트예요")
         accepted_id = runner.submit(installation.id, payload)
-        # shortcut: 스케줄러가 없어 접수하면 바로 실행한다. 스케줄러를 붙일 때 지운다
-        background.add_task(runner.run_pending, installation.id)
         return {"accepted_id": accepted_id}
 
     @app.get("/workspaces/{ws}/runs")

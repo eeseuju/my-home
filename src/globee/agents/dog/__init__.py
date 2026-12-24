@@ -133,6 +133,12 @@ class DogAgent:
         config: DogConfig = ctx.config
 
         def judge(state: DogState) -> dict:
+            wanted = state["item"]["visit_at"]
+            start = visit_time(
+                datetime.now(SEOUL), datetime.fromisoformat(wanted) if wanted else None
+            )
+            if start <= datetime.now(SEOUL):
+                raise RejectedError("방문 시각이 이미 지났습니다")
             grade, ratio = judge_ratio(
                 SAMPLE["deposit"],
                 SAMPLE["prices"],
@@ -140,10 +146,6 @@ class DogAgent:
                 danger=config.danger_ratio_pct,
                 caution=config.caution_ratio_pct,
                 minimum=config.min_comparables,
-            )
-            wanted = state["item"]["visit_at"]
-            start = visit_time(
-                datetime.now(SEOUL), datetime.fromisoformat(wanted) if wanted else None
             )
             end = start + timedelta(minutes=config.visit_minutes)
             try:
