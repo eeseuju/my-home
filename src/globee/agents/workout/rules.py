@@ -51,9 +51,9 @@ def decide(
 # 부위 고르기
 def pick_part(
     today: date,
-    sessions: Iterable[
+    sessions: Iterable[  # (날짜, 부위) 묶음. ex) [(MON, "상체"), (WED, "하체")]
         tuple[date, str]
-    ],  # (날짜, 부위) 묶음. ex) [(MON, "상체"), (WED, "하체")]
+    ],
     split: list[str],  # 분할 순서. ex) ["상체", "하체", "유산소"]
 ) -> str:
     """오늘 제안할 부위 골라주는 함수"""
