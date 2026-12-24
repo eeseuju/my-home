@@ -504,6 +504,7 @@ def test_nothing_is_sent_when_reading_fails(google, calendar, faults):
         ({"event_id": 1}, {}),
         ({"title": None}, {}),
         ({"event_id": "nothing"}, {}),
+        # 종일 일정은 시간을 바꿀 수 없다. 제목만 바꾸는 것은 아래에서 확인한다
         ({}, {"start": {"date": "2026-12-26"}, "end": {"date": "2026-12-27"}}),
         ({}, {"recurrence": ["RRULE:FREQ=WEEKLY"]}),
     ],
@@ -537,3 +538,37 @@ def test_errors_do_not_contain_titles_or_ids(google, calendar):
     with pytest.raises(RejectedError) as caught:
         calendar.restore(external_id)
     assert "비밀" not in str(caught.value) and "meet" not in str(caught.value)
+
+
+ALL_DAY = {"start": {"date": "2026-12-26"}, "end": {"date": "2026-12-27"}}
+SAME_DAY = {
+    "event_id": "meet",
+    "title": "생일 (선물 준비 완료)",
+    "start": "2026-12-26T00:00:00+09:00",
+    "end": "2026-12-27T00:00:00+09:00",
+}
+
+
+def test_all_day_title_is_changed_and_restored(google, calendar):
+    google.edit("meet", summary="생일", **ALL_DAY)
+    external_id = calendar.update(SAME_DAY, RUN)
+    assert google.events["meet"]["summary"] == "생일 (선물 준비 완료)"
+    assert google.events["meet"]["start"] == ALL_DAY["start"]
+    assert calendar.is_updated(external_id)
+
+    calendar.restore(external_id)
+    event = google.events["meet"]
+    assert (event["summary"], event["start"], event["end"]) == (
+        "생일",
+        ALL_DAY["start"],
+        ALL_DAY["end"],
+    )
+    assert not calendar.is_updated(external_id)
+
+
+def test_all_day_moved_by_a_person_is_not_restored(google, calendar):
+    google.edit("meet", **ALL_DAY)
+    external_id = calendar.update(SAME_DAY, RUN)
+    google.edit("meet", start={"date": "2026-12-25"})
+    with pytest.raises(RejectedError):
+        calendar.restore(external_id)

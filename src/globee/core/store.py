@@ -44,6 +44,33 @@ def get_run(session: Session, run_id: UUID) -> Run | None:
     return session.get(Run, run_id, populate_existing=True)
 
 
+def waiting_runs(session: Session, installation_id: UUID) -> list[UUID]:
+    """승인을 기다리는 실행."""
+    return list(
+        session.scalars(
+            select(Run.id)
+            .where(
+                Run.installation_id == installation_id,
+                Run.status == RunStatus.WAITING_APPROVAL,
+            )
+            .order_by(Run.created_at)
+        )
+    )
+
+
+def latest_runs(
+    session: Session, installation_id: UUID, keys: list[str]
+) -> dict[str, Run]:
+    """업무 키마다 마지막 시도. 아직 실행한 적이 없는 키는 빠진다."""
+    rows = session.scalars(
+        select(Run)
+        .where(Run.installation_id == installation_id, Run.business_key.in_(keys))
+        .order_by(Run.attempt)
+        .execution_options(populate_existing=True)
+    )
+    return {run.business_key: run for run in rows}
+
+
 def get_installation(
     session: Session, installation_id: UUID
 ) -> AgentInstallation | None:
