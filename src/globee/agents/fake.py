@@ -59,7 +59,10 @@ class FakeAgent:
     def build_graph(self, ctx: PlatformContext) -> StateGraph:
         def plan(state: FakeState) -> dict:
             text = state["item"]["text"]
-            return {"title": "" if text == "할 일 없음" else text}
+            if text == "할 일 없음":
+                return {"title": ""}
+            # 설정은 승인 전에만 쓴다. 기다리는 동안 바뀌어도 카드에서 본 대로 만든다
+            return {"title": f"{ctx.config.prefix} {text}"}
 
         def approval(state: FakeState) -> dict:
             # 재개하면 이 노드는 처음부터 다시 돈다. 여기서 외부에 쓰지 않는다
@@ -92,8 +95,7 @@ class FakeAgent:
     def actions(self, ctx: PlatformContext) -> dict[str, Action]:
         def create(data: dict, marker: str) -> str:
             external_id = uuid4().hex
-            title = f"{ctx.config.prefix} {data['title']}"
-            self.external[external_id] = {"title": title, "marker": marker}
+            self.external[external_id] = {"title": data["title"], "marker": marker}
             return external_id
 
         def find(marker: str) -> str | None:

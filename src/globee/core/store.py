@@ -3,7 +3,7 @@
 from datetime import timedelta
 from uuid import UUID
 
-from sqlalchemy import case, func, select, type_coerce, update
+from sqlalchemy import case, func, or_, select, type_coerce, update
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.orm import Session
 
@@ -60,9 +60,15 @@ def get_run(session: Session, run_id: UUID) -> Run | None:
 
 
 def get_installation(
-    session: Session, installation_id: UUID
+    session: Session, installation_id: UUID, lock: bool = False
 ) -> AgentInstallation | None:
-    return session.get(AgentInstallation, installation_id, populate_existing=True)
+    """lock을 주면 이 세션이 끝날 때까지 다른 곳에서 고치지 못한다."""
+    return session.get(
+        AgentInstallation,
+        installation_id,
+        populate_existing=True,
+        with_for_update=lock or None,
+    )
 
 
 def set_status(
@@ -231,15 +237,19 @@ def save_decision(
 
 
 def find_expired_approvals(session: Session) -> list[UUID]:
-    """24시간이 지나도록 결정이 없는 실행의 ID."""
+    """24시간이 지나도록 결정이 없거나, 에이전트가 꺼진 실행의 ID."""
     return list(
         session.scalars(
             select(Run.id)
             .join(Approval, Approval.run_id == Run.id)
+            .join(AgentInstallation, AgentInstallation.id == Run.installation_id)
             .where(
                 Run.status == RunStatus.WAITING_APPROVAL,
                 Approval.decision.is_(None),
-                Approval.expires_at <= func.now(),
+                or_(
+                    Approval.expires_at <= func.now(),
+                    AgentInstallation.enabled.is_(False),
+                ),
             )
         )
     )
@@ -274,8 +284,38 @@ def find_installation(
     )
 
 
+def list_installations(session: Session, workspace_id: UUID) -> list[AgentInstallation]:
+    return list(
+        session.scalars(
+            select(AgentInstallation)
+            .filter_by(workspace_id=workspace_id)
+            .order_by(AgentInstallation.agent)
+        )
+    )
+
+
+def list_audit(session: Session, run_id: UUID) -> list[dict]:
+    """실행에서 일어난 일을 순서대로."""
+    rows = session.execute(
+        select(
+            Audit.at,
+            Audit.event,
+            Audit.from_status,
+            Audit.to_status,
+            Audit.actor,
+            Audit.detail,
+        )
+        .where(Audit.run_id == run_id)
+        .order_by(Audit.id)
+    )
+    return [dict(row) for row in rows.mappings()]
+
+
 def list_runs(
-    session: Session, workspace_id: UUID, status: RunStatus | None
+    session: Session,
+    workspace_id: UUID,
+    status: RunStatus | None = None,
+    agent: str | None = None,
 ) -> list[dict]:
     """최근 실행 50개."""
     query = (
@@ -289,4 +329,6 @@ def list_runs(
     )
     if status is not None:
         query = query.where(Run.status == status)
+    if agent is not None:
+        query = query.where(AgentInstallation.agent == agent)
     return [dict(row) for row in session.execute(query).mappings()]

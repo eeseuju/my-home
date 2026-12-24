@@ -3,6 +3,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, select, update
 
 from globee.agents.fake import FakeAgent
@@ -209,3 +210,137 @@ def test_server_error_hides_details(monkeypatch, client, run_id):
 def test_short_token_is_refused():
     with pytest.raises(ValueError):
         create_app(Runner([]), token="your-test-token", user="user-1")
+
+
+def test_agents_and_settings(session, client, ws):
+    url = f"/workspaces/{ws}/agents"
+    [shown] = client.get(url).json()
+    # 직접 정하지 않은 칸은 기본값으로 보인다
+    assert (shown["name"], shown["title"], shown["enabled"]) == ("fake", "연습용", True)
+    assert shown["config"]["prefix"] == "[연습]"
+
+    changed = client.patch(f"{url}/fake", json={"config": {"prefix": "[새]"}})
+    assert changed.json()["config"]["prefix"] == "[새]"
+    assert client.get(url).json() == [changed.json()]
+
+    off = client.patch(f"{url}/fake", json={"enabled": False}).json()
+    assert (off["enabled"], off["config"]["prefix"]) == (False, "[새]")
+    assert session.scalar(select(AgentInstallation.config)) == {"prefix": "[새]"}
+
+
+def test_waiting_run_keeps_what_the_card_showed(client, agent, ws, run_id):
+    client.patch(f"/workspaces/{ws}/agents/fake", json={"config": {"prefix": "[새]"}})
+    client.post(f"/approvals/{run_id}/decision", json={"approved": True})
+    assert [note["title"] for note in agent.external.values()] == ["[연습] 안녕"]
+
+
+def test_new_settings_are_used(client, agent, ws):
+    client.patch(f"/workspaces/{ws}/agents/fake", json={"config": {"prefix": "[새]"}})
+    client.post(f"/workspaces/{ws}/agents/fake/trigger", json={"text": "안녕"})
+    [run] = client.get(f"/workspaces/{ws}/runs").json()
+    client.post(f"/approvals/{run['run_id']}/decision", json={"approved": True})
+    assert [note["title"] for note in agent.external.values()] == ["[새] 안녕"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"config": {"prefix": "비밀 원문이 열 글자를 넘는다"}},
+        {"config": {"비밀 원문": 1}},
+        {"config": {"prefix": None}},
+        {"enabled": "yes"},
+        {"enable": False},
+    ],
+)
+def test_bad_settings_change_nothing(client, ws, body):
+    url = f"/workspaces/{ws}/agents"
+    before = client.get(url).json()
+    response = client.patch(f"{url}/fake", json={"enabled": False} | body)
+    check(response, 422, "INVALID_INPUT")
+    assert "비밀 원문" not in response.text
+    assert client.get(url).json() == before
+
+
+def test_unsavable_setting_is_refused(client, ws):
+    body = {"config": {"prefix": "\x00"}}
+    response = client.patch(f"/workspaces/{ws}/agents/fake", json=body)
+    check(response, 422, "INVALID_INPUT")
+
+
+def test_missing_required_setting(monkeypatch, client, agent, ws):
+    class Needs(BaseModel):
+        location: str
+
+    monkeypatch.setattr(agent, "config_model", Needs)
+    url = f"/workspaces/{ws}/agents"
+    trigger = client.post(f"{url}/fake/trigger", json={"text": "안녕"})
+    check(trigger, 422, "INVALID_INPUT")
+    assert "location" in trigger.json()["message"]
+    assert client.get(url).json()[0]["config"] == {}  # 비어 있어도 목록은 보인다
+
+    client.patch(f"{url}/fake", json={"config": {"location": "서울"}})
+    assert client.post(f"{url}/fake/trigger", json={"text": "안녕"}).status_code == 202
+
+
+def test_removed_setting_does_not_block_changes(
+    monkeypatch, session, client, agent, ws
+):
+    class Strict(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        prefix: str = "[연습]"
+
+    monkeypatch.setattr(agent, "config_model", Strict)
+    session.execute(update(AgentInstallation).values(config={"old": 1}))
+    body = {"config": {"prefix": "[새]"}}
+    changed = client.patch(f"/workspaces/{ws}/agents/fake", json=body)
+    assert changed.json()["config"] == {"prefix": "[새]"}
+
+
+def test_turning_off_expires_waiting_runs(make_client, session, agent, client, ws):
+    runner = Runner([agent], db=lambda: nullcontext(session))
+    client.post(f"/workspaces/{ws}/agents/fake/trigger", json={"text": "안녕"})
+    assert runner.expire_approvals() == []
+
+    client.patch(f"/workspaces/{ws}/agents/fake", json={"enabled": False})
+    [expired] = runner.expire_approvals()
+    [run] = client.get(f"/workspaces/{ws}/runs").json()
+    assert (run["run_id"], run["status"]) == (str(expired), "EXPIRED")
+    missing = str(uuid4())
+    check(client.get(f"/runs/{missing}"), 404, "NOT_FOUND", missing)
+    assert agent.external == {}
+
+
+def test_run_detail(client, run_id):
+    client.post(f"/approvals/{run_id}/decision", json={"approved": True})
+    run = client.get(f"/runs/{run_id}").json()
+    assert (run["agent"], run["status"], run["errors"]) == ("fake", "SUCCEEDED", [])
+    assert list(run["external_ids"]) == ["fake.create_note:"]
+    assert [row["to_status"] for row in run["audit"]] == [
+        "VALIDATED",
+        "PLANNED",
+        "WAITING_APPROVAL",
+        "EXECUTING",
+        "SUCCEEDED",
+    ]
+
+
+def test_runs_by_agent(client, ws, run_id):
+    url = f"/workspaces/{ws}/runs"
+    assert len(client.get(url, params={"agent": "fake"}).json()) == 1
+    assert client.get(url, params={"agent": "dog"}).json() == []
+
+
+def test_new_paths_are_protected(make_client, ws, run_id):
+    def calls(who):
+        return [
+            who.get(f"/workspaces/{ws}/agents"),
+            who.patch(f"/workspaces/{ws}/agents/fake", json={"enabled": False}),
+            who.get(f"/runs/{run_id}"),
+        ]
+
+    expected = [None, None, run_id]
+    for response, run in zip(calls(make_client(token="x" * 32)), expected, strict=True):
+        check(response, 401, "UNAUTHORIZED", run)
+    for response, run in zip(calls(make_client(user="user-2")), expected, strict=True):
+        check(response, 403, "FORBIDDEN", run)
+    assert make_client().get(f"/workspaces/{ws}/agents").json()[0]["enabled"]
