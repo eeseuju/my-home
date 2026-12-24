@@ -125,7 +125,8 @@ Everyday chores are scattered across many apps. Checking a single jeonse listing
 | Fridge Keeper | ⏳ Planned |
 | core: automatic undo (in reverse order after a mid-run rejection), stale-run cleanup function | ✅ Done |
 | core: scheduler (scheduled runs, automatic approval expiry, stale-run cleanup) | ✅ Done (runs while the API server is up) |
-| core: notifications (outbox), login (Keycloak) | ⏳ Planned |
+| core: notifications (outbox → Discord, quiet hours, up to 3 tries) | ✅ Done (runs while the API server is up) |
+| core: login (Keycloak) | ⏳ Planned |
 | Web (3D globe, approval inbox, dashboard) | ⏳ Planned (only previous-concept prototype screens exist) |
 | T1–T8 scenario tests | ⏳ Planned |
 
@@ -377,7 +378,8 @@ Results, marked as real calls or injected errors, will be recorded in `tests/sce
     - [x] Contract, state transitions, error types
     - [x] Minimal runner, wait for approval and resume
     - [x] Compensation runner
-    - [ ] Notifications (outbox), audit log export
+    - [x] Notifications (outbox)
+    - [ ] Audit log export
     - [x] Scheduler, automatic approval expiry
     - [x] Web API, per-globe permissions (test token)
     - [ ] Login (Keycloak)
@@ -396,7 +398,7 @@ Results, marked as real calls or injected errors, will be recorded in `tests/sce
 
 ```text
 ├── src/globee/
-│   ├── core/          # contract, states, runner, store, DB and models (SQLAlchemy), API, logging, scheduler (later outbox)
+│   ├── core/          # contract, states, runner, store, DB and models (SQLAlchemy), API, logging, scheduler, outbox
 │   ├── agents/        # agent code; each owner edits only their folder (dog/, later workout/, fridge/ ...)
 │   ├── adapters/      # external tool connections (google_calendar.py, llm.py, later todo/, messenger/ ...)
 │   ├── main.py        # API server (uvicorn globee.main:app)

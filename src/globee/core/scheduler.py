@@ -15,6 +15,7 @@ from globee.core.runner import Runner
 log = logging.getLogger(__name__)
 TIMEZONE = "Asia/Seoul"
 CLEANUP_MINUTES = 5
+NOTIFY_MINUTES = 1
 
 
 def _quietly(job: Callable[..., object], *args: str) -> None:
@@ -51,5 +52,12 @@ def create_scheduler(runner: Runner) -> BackgroundScheduler:
             IntervalTrigger(minutes=CLEANUP_MINUTES, timezone=TIMEZONE),
             args=[job],
             id=job.__name__,
+        )
+    if runner.send:
+        scheduler.add_job(
+            _quietly,
+            IntervalTrigger(minutes=NOTIFY_MINUTES, timezone=TIMEZONE),
+            args=[runner.send_notifications],
+            id="send_notifications",
         )
     return scheduler

@@ -4,7 +4,7 @@ import logging
 from collections.abc import Callable
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import asdict, dataclass, field, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from uuid import UUID
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -12,7 +12,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command, interrupt
 from sqlalchemy.orm import Session
 
-from globee.core import store
+from globee.core import outbox, store
 from globee.core.contract import Action, Agent, ApprovalCard, PlatformContext, Step
 from globee.core.db import transaction
 from globee.core.errors import InvalidInput, RejectedError, ResultUnknownError
@@ -63,11 +63,15 @@ class Runner:
         agents: list[Agent],
         db: Callable[[], AbstractContextManager[Session]] = transaction,
         checkpointer: BaseCheckpointSaver | None = None,
+        send: outbox.Send | None = None,
+        approval_base_url: str = "",
     ) -> None:
         self.agents = {agent.name: agent for agent in agents}
         self.db = db
         # 안 주면 메모리에 둔다. 그러면 서버를 껐다 켠 뒤에는 이어 갈 수 없다
         self.checkpointer = checkpointer or InMemorySaver()
+        self.send = send  # 없으면 알림은 outbox에 쌓이기만 한다
+        self.approval_base_url = approval_base_url
 
     def submit(self, installation_id: UUID, payload: dict) -> str:
         """사용자 입력을 접수하고 접수 ID를 돌려준다."""
@@ -144,6 +148,13 @@ class Runner:
                 self.run_pending(installation_id)
             except Exception as error:
                 log.error("정기 실행 실패: %s (%s)", name, type(error).__name__)
+
+    def send_notifications(self, now: datetime | None = None) -> None:
+        """쌓인 알림을 보낸다."""
+        if self.send:
+            outbox.send_pending(
+                self.db, self.agents, self.send, self.approval_base_url, now
+            )
 
     def expire_approvals(self) -> list[UUID]:
         """24시간이 지난 승인 대기를 끝낸다. 바꾼 실행의 ID를 돌려준다."""
@@ -274,7 +285,17 @@ class Runner:
                     store.set_status(session, run_id, S.PLANNED, S.WAITING_APPROVAL)
                     store.open_approval(session, run_id)
                 else:
-                    store.set_status(session, run_id, S.VALIDATED, S.SKIPPED)
+                    reason = state.get("skip_reason")
+                    store.set_status(
+                        session,
+                        run_id,
+                        S.VALIDATED,
+                        S.SKIPPED,
+                        # 다른 알림처럼 보이지 않게 한 줄로 줄인다
+                        skip_reason=" ".join(
+                            str(reason or "").replace("\0", " ").split()
+                        )[:200],
+                    )
         except InvalidTransition:  # 너무 오래 걸려 그 사이 close_stale이 끝냈다
             log.error("이미 끝난 실행입니다")
         return run_id

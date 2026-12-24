@@ -1,10 +1,28 @@
 """모든 에이전트가 지키는 약속."""
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
+
+_HHMM = r"([01]\d|2[0-3]):[0-5]\d"
+
+
+class AgentConfig(BaseModel):
+    """모든 에이전트 설정의 공통 칸. config_model이 물려받는다."""
+
+    # 알림을 보내지 않는 시간(서울 시각). 비우면 방해 금지가 없다
+    quiet_hours: str = "23:00-08:00"
+
+    # Field(pattern=)은 자식이 기본값을 바꿔 다시 선언하면 사라진다
+    @field_validator("quiet_hours")
+    @classmethod
+    def _check_quiet_hours(cls, value: str) -> str:
+        if value and not re.fullmatch(f"{_HHMM}-{_HHMM}", value):
+            raise ValueError("quiet_hours는 HH:MM-HH:MM 모양이거나 비어 있어야 합니다")
+        return value
 
 
 @dataclass

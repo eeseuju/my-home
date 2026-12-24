@@ -7,10 +7,25 @@ from sqlalchemy import case, func, select, type_coerce, update
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.orm import Session
 
-from globee.core.models import AgentInstallation, Approval, Audit, Run, Workspace
+from globee.core.models import (
+    AgentInstallation,
+    Approval,
+    Audit,
+    Outbox,
+    Run,
+    Workspace,
+)
 from globee.core.states import InvalidTransition, RunStatus, check_transition
 
 APPROVAL_TTL = timedelta(hours=24)
+# 끝나면 알리는 상태. 사용자가 직접 누른 REJECTED는 뺀다. SKIPPED는 이유가 있을 때만
+NOTIFY_RESULT = {
+    RunStatus.SUCCEEDED,
+    RunStatus.FAILED,
+    RunStatus.EXPIRED,
+    RunStatus.COMPENSATED,
+    RunStatus.MANUAL_REQUIRED,
+}
 
 
 def _jsonb(value: dict | list):
@@ -58,8 +73,9 @@ def set_status(
     actor: str = "core",
     error: str | None = None,
     idle: timedelta | None = None,
+    skip_reason: str = "",
 ) -> None:
-    """지금 상태가 now일 때만 new로 바꾸고, 감사로그를 함께 남긴다.
+    """지금 상태가 now일 때만 new로 바꾸고, 감사로그와 알림을 함께 남긴다.
 
     idle을 주면 마지막 변경이 그보다 오래됐을 때만 바꾼다.
     """
@@ -84,6 +100,66 @@ def set_status(
         )
     )
     session.flush()
+    _add_notice(session, run_id, new, skip_reason)
+
+
+def _add_notice(
+    session: Session, run_id: UUID, status: RunStatus, skip_reason: str
+) -> None:
+    """알릴 상태면 outbox에 넣는다. 같은 (run_id, kind)가 있으면 넘어간다."""
+    payload: dict[str, str] = {"status": status}
+    if status == RunStatus.WAITING_APPROVAL:
+        kind = "approval_request"
+    elif status == RunStatus.SKIPPED and skip_reason:
+        kind, payload["skip_reason"] = "result", skip_reason
+    elif status in NOTIFY_RESULT:
+        kind = "result"
+    else:
+        return
+    session.execute(
+        insert(Outbox)
+        .values(run_id=run_id, kind=kind, payload=payload)
+        .on_conflict_do_nothing(index_elements=["run_id", "kind"])
+    )
+
+
+def find_pending_notices(session: Session) -> list[tuple[UUID, int]]:
+    """(알림 ID, 지금까지 실패한 횟수)."""
+    rows = session.execute(
+        select(Outbox.id, Outbox.tries).where(Outbox.status == "pending")
+    )
+    return [(notice_id, tries) for notice_id, tries in rows]
+
+
+def claim_notice(session: Session, notice_id: UUID, tries: int) -> Outbox | None:
+    """트랜잭션이 끝날 때까지 잠근다. 남이 잡았거나 그 사이 바뀌었으면 None."""
+    return session.scalar(
+        select(Outbox)
+        .where(
+            Outbox.id == notice_id, Outbox.status == "pending", Outbox.tries == tries
+        )
+        .with_for_update(skip_locked=True)
+        .execution_options(populate_existing=True)
+    )
+
+
+def get_notice_target(session: Session, run_id: UUID) -> tuple[str, str, dict]:
+    """(실행 상태, 에이전트 이름, 설치 설정)."""
+    status, agent, config = session.execute(
+        select(Run.status, AgentInstallation.agent, AgentInstallation.config)
+        .join(AgentInstallation, AgentInstallation.id == Run.installation_id)
+        .where(Run.id == run_id)
+    ).one()
+    return status, agent, config
+
+
+def record_notice_failure(
+    session: Session, run_id: UUID, kind: str, error: str
+) -> None:
+    detail = {"kind": kind, "error": error}
+    session.add(
+        Audit(run_id=run_id, event="notify_failed", actor="core", detail=detail)
+    )
 
 
 def save_external_id(

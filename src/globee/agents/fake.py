@@ -6,11 +6,17 @@ from uuid import uuid4
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
-from globee.core.contract import Action, ApprovalCard, PlatformContext, Step
+from globee.core.contract import (
+    Action,
+    AgentConfig,
+    ApprovalCard,
+    PlatformContext,
+    Step,
+)
 from globee.core.errors import InvalidInput
 
 
-class FakeConfig(BaseModel):
+class FakeConfig(AgentConfig):
     prefix: str = Field(default="[연습]", max_length=10)
 
 
