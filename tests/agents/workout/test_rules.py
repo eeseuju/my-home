@@ -66,6 +66,23 @@ def test_last_week_does_not_count_for_this_week():
     assert result == Nudge.BEHIND
 
 
+def test_gap_wins_over_behind():
+    # 일요일 0/3회라 BEHIND도 맞지만, 지난주 금요일부터 9일 쉬었으니 GAP이 먼저
+    last_friday = date(2026, 12, 18)
+    result = decide(SUN, [last_friday], weekly_goal=3, installed_on=INSTALLED)
+    assert result == Nudge.GAP
+
+
+def test_decide_ignores_future_records():
+    # 목요일 기준으로 다시 볼 때 토요일 기록은 아직 없는 기록. 월요일부터 3일 공백
+    result = decide(THU, [MON, SAT], weekly_goal=3, installed_on=INSTALLED)
+    assert result == Nudge.GAP
+
+
+def test_zero_goal_is_always_quiet():
+    assert decide(SUN, [], weekly_goal=0, installed_on=INSTALLED) == Nudge.NONE
+
+
 def test_pick_first_part_not_done_this_week():
     assert pick_part(WED, [(MON, "상체")], SPLIT) == "하체"
 
@@ -93,3 +110,9 @@ def test_same_part_twice_uses_latest_day():
 def test_tie_follows_split_order():
     sessions = [(MON, "유산소"), (MON, "하체"), (MON, "상체")]
     assert pick_part(TUE, sessions, SPLIT) == "상체"
+
+
+def test_pick_part_ignores_future_records():
+    # 수요일 기준으로 다시 볼 때 금요일 하체는 아직 안 한 것
+    sessions = [(MON, "상체"), (FRI, "하체")]
+    assert pick_part(WED, sessions, SPLIT) == "하체"

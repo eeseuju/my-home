@@ -26,9 +26,10 @@ def decide(
 
     done_days는 서울 날짜(date)로 받는다. 같은 날이 여러 번 있어도 하루로 센다.
     """
-    days = set(done_days)
+    # 오늘 이후 기록은 처음에 한 번만 거른다 (지난 날짜로 다시 볼 때 섞일 수 있음)
+    days = {d for d in done_days if d <= today}
     monday = today - timedelta(days=today.weekday())
-    this_week = sum(1 for d in days if monday <= d <= today)
+    this_week = sum(1 for d in days if d >= monday)
 
     # 1. 주간 목표를 채웠으면 3일을 쉬어도 조용히 있는다
     if this_week >= weekly_goal:
@@ -63,6 +64,8 @@ def pick_part(
     # 2. 부위마다 마지막으로 한 날 (dict)
     last_done_day: dict[str, date] = {}
     for day, part in sessions:
+        if day > today:
+            continue  # 오늘 이후 기록은 아직 안 한 것으로 본다
         if part not in last_done_day or day > last_done_day[part]:
             last_done_day[part] = day
 
