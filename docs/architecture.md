@@ -20,7 +20,6 @@
 | 승인 만료 | 24시간이 지난 뒤 결정을 보내면 `EXPIRED`. 아무도 결정하지 않으면 `WAITING_APPROVAL`에 그대로 남음 | 24시간 뒤 스스로 `EXPIRED` |
 | 캘린더 어댑터 | `adapters/google_calendar.py` 한 파일 | `adapters/calendar/`(`port.py`, `google.py`) |
 | 등록된 에이전트 | `dog` 하나 (`AGENTS = [DogAgent()]`) | `dog`, `workout`, `fridge`, `reviver`, `forge` |
-| Checkpointer | 메모리 방식 | Postgres 방식 |
 | 방해 금지 | 없음 (알림 기능 전) | 에이전트별 `quiet_hours` |
 | 날씨 | 없음 | `adapters/open_meteo.py`, `core/weather.py`, `GET /workspaces/{ws}/weather` |
 
@@ -304,7 +303,7 @@ erDiagram
 | 에이전트 테이블 | 이름은 `{agent}_*`, `installation_id`를 반드시 둔다 |
 | 에이전트 상태 | `BaseState`(run_id, agent, status, approval, completed_actions, external_ids, errors, retry_count, compensation)를 상속 |
 | 도구 키 | 실제 값은 `.env`. DB에는 연결 이름만 |
-| Checkpointer | 1차 합치기는 메모리 방식도 가능. 이후 Postgres 방식으로 바꾼다 |
+| Checkpointer | Postgres 방식(`PostgresSaver`). `Runner`에 주지 않으면 메모리 방식 |
 
 ### 에이전트 붙이기와 떼기
 

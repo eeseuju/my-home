@@ -4,6 +4,7 @@ SQLAlchemy가 쿼리와 연결 풀을 맡고, 실제 통신은 psycopg가 한다
 테이블은 sql 폴더의 .sql 파일로 만들고, 모델(models.py)은 그 테이블을 그대로 옮겨 적는다.
 """
 
+import atexit
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -11,6 +12,10 @@ from datetime import datetime
 from functools import cache
 from pathlib import Path
 
+import psycopg
+from langgraph.checkpoint.postgres import PostgresSaver
+from psycopg.rows import DictRow, dict_row
+from psycopg_pool import ConnectionPool
 from sqlalchemy import Connection, DateTime, Engine, create_engine, make_url, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
@@ -50,6 +55,19 @@ def transaction() -> Iterator[Session]:
         yield session
 
 
+def open_checkpointer() -> PostgresSaver:
+    """멈춘 지점을 DB에 두는 saver. 테이블은 `python -m globee.core.db`가 만든다."""
+    pool: ConnectionPool[psycopg.Connection[DictRow]] = ConnectionPool(
+        # psycopg는 SQLAlchemy식 드라이버 표시(+psycopg)를 모른다
+        os.environ["DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1),
+        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+        check=ConnectionPool.check_connection,  # Neon은 쉬는 연결을 끊는다
+        open=True,
+    )
+    atexit.register(pool.close)  # 안 닫으면 끝날 때 스레드 경고가 나며 멈칫한다
+    return PostgresSaver(pool)
+
+
 def migrate(conn: Connection) -> list[str]:
     """아직 적용하지 않은 .sql 파일을 번호 순서로 적용하고, 그 이름을 돌려준다."""
     conn.execute(
@@ -79,4 +97,6 @@ def migrate(conn: Connection) -> list[str]:
 if __name__ == "__main__":
     with engine().begin() as conn:
         names = migrate(conn)
+    # CREATE INDEX CONCURRENTLY가 있어 트랜잭션이 끝난 뒤에 부른다
+    open_checkpointer().setup()
     print("적용:", ", ".join(names) or "새로 적용할 것 없음")

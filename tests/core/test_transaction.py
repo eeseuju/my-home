@@ -42,15 +42,19 @@ def runner(monkeypatch):
         conn.execute(text(f"drop schema {schema} cascade"))
 
 
-@pytest.fixture
-def run_id(runner):
+def _install():
     with db.transaction() as session:
         globe = Workspace(owner_user_id="user-1", name="my-home")
         session.add(globe)
         session.flush()
         installation = AgentInstallation(workspace_id=globe.id, agent="fake")
         session.add(installation)
-    runner.submit(installation.id, {"text": "안녕"})
+    return installation.id
+
+
+@pytest.fixture
+def run_id(runner):
+    runner.submit(_install(), {"text": "안녕"})
     with db.transaction() as session:
         return session.scalar(select(Run.id))
 
@@ -72,3 +76,47 @@ def test_failed_decision_is_undone(monkeypatch, runner, run_id):
 
     # 결정도 함께 취소되어 다시 승인할 수 있다
     assert runner.decide(run_id, approved=True, by="user-1") == S.SUCCEEDED
+
+
+@pytest.fixture
+def start_server(monkeypatch, runner):
+    """서버를 (다시) 켜는 함수. 이전 연결은 버리고 새 Runner와 새 saver를 준다."""
+    agent = runner.agents["fake"]  # FakeAgent는 접수한 글과 외부를 메모리에 둔다
+    url = make_url(os.environ["DATABASE_URL"]).set(drivername="postgresql+psycopg")
+    savers = []
+
+    def _stop():
+        for saver in savers:
+            saver.conn.close()
+        savers.clear()
+        _reconnect()
+
+    def _start():
+        _stop()
+        savers.append(db.open_checkpointer())
+        return Runner([agent], checkpointer=savers[0])
+
+    # runner의 patch보다 먼저 되돌려야 해서 따로 연다
+    with monkeypatch.context() as patch:
+        patch.setenv("DATABASE_URL", url.render_as_string(hide_password=False))
+        _start()
+        savers[0].setup()
+        yield _start
+        _stop()
+
+
+def test_waiting_run_survives_restart(start_server):
+    server = start_server()
+    installation = _install()
+    for words in ("승인할 일", "거절할 일"):
+        server.submit(installation, {"text": words})
+    approve_id, reject_id = server.run_pending(installation)
+
+    server = start_server()
+    agent = server.agents["fake"]
+    assert server.card(approve_id)["title"] == "연습 승인"
+    assert agent.external == {}
+    assert server.decide(approve_id, approved=True, by="user-1") == S.SUCCEEDED
+    assert server.decide(reject_id, approved=False, by="user-1") == S.REJECTED
+    [note] = agent.external.values()
+    assert note["marker"] == str(approve_id)

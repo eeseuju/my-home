@@ -5,7 +5,7 @@ import sys
 from sqlalchemy import select
 
 from globee.agents import AGENTS
-from globee.core.db import transaction
+from globee.core.db import open_checkpointer, transaction
 from globee.core.log import setup_logging
 from globee.core.models import AgentInstallation, Audit, Workspace
 from globee.core.runner import Runner
@@ -33,7 +33,7 @@ def demo_installation(session):
 
 
 def main(text: str) -> None:
-    runner = Runner(AGENTS)
+    runner = Runner(AGENTS, checkpointer=open_checkpointer())
     with transaction() as session:
         installation = demo_installation(session)
 
