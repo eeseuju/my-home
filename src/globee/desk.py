@@ -20,12 +20,12 @@ from globee.core.errors import InvalidInput
 from globee.core.models import AgentInstallation, BotPrompt
 from globee.core.runner import AlreadyDecided, ResumeUnavailable, Runner
 from globee.core.states import RunStatus, is_final
-from globee.install import FAIRIES
 
 log = logging.getLogger(__name__)
 
 RESULT = {
     RunStatus.SUCCEEDED: "✅ 끝났어요",
+    RunStatus.SKIPPED: "⏭️ 실행할 내용이 없어 건너뛰었어요",
     RunStatus.REJECTED: "🙅 하지 않았어요. 바뀐 것은 없어요",
     RunStatus.EXPIRED: "⌛ 24시간이 지나 닫았어요. 바뀐 것은 없어요",
     RunStatus.FAILED: "❌ 하지 못했어요. 바뀐 것은 없어요",
@@ -52,8 +52,12 @@ class Desk:
         runner: Runner,
         workspace_id: UUID,
         db: Callable[[], AbstractContextManager[Session]] = transaction,
+        agents: set[str] | None = None,
+        follow_up: tuple[str, ...] = ("calendar",),
     ) -> None:
         self.runner, self.workspace_id, self.db = runner, workspace_id, db
+        self.agents = agents
+        self.follow_up = follow_up
 
     def installations(self) -> dict[str, UUID]:
         with self.db() as session:
@@ -63,8 +67,13 @@ class Desk:
                     AgentInstallation.enabled,
                 )
             )
-            # 같은 글로브의 다른 에이전트(탐지견 등)의 승인은 여기서 받지 않는다
-            return {agent: id_ for agent, id_ in rows if agent in FAIRIES}
+            allowed = self.agents
+            return {
+                agent: id_
+                for agent, id_ in rows
+                if agent in self.runner.agents
+                and (allowed is None or agent in allowed)
+            }
 
     # ---------- 올릴 것 ----------
 
@@ -228,19 +237,21 @@ class Desk:
             return "멈춘 곳을 찾지 못해 이어서 할 수 없어요"
         except InvalidInput as error:
             return f"⚠️ {error}"
-        # 답한 요정의 다음 일과, 캘린더 요정에게 맡긴 일만 이어서 한다.
+        # 답한 에이전트의 다음 일과, 다른 에이전트에게 맡긴 일만 이어서 한다.
         # 질문의 답은 submit이 이미 실행까지 했다. 또 돌리면 실패한 일을 곧바로 다시 한다
         if "run_id" in payload:
             self.work(installation)
-        if (calendar := self.installations().get("calendar")) != installation:
-            self.work(calendar)
+        installed = self.installations()
+        for name in self.follow_up:
+            if (other := installed.get(name)) != installation:
+                self.work(other)
         return said
 
     def submit(self, agent: str, payload: dict) -> str:
         """명령어로 들어온 요청을 접수하고 바로 실행한다."""
         installation = self.installations().get(agent)
         if installation is None:
-            return "설치되지 않은 요정이에요"
+            return "설치되지 않은 에이전트예요"
         try:
             self.runner.submit(installation, payload)
         except InvalidInput as error:
@@ -250,7 +261,21 @@ class Desk:
     def overview(self, agent: str) -> list[str]:
         installation = self.installations().get(agent)
         if installation is None:
-            return ["설치되지 않은 요정이에요"]
+            return ["설치되지 않은 에이전트예요"]
+        return self.runner.overview(installation)
+
+    def records(self, agent: str) -> list[str]:
+        """최근 기록 카드가 있으면 요약하고, 없으면 overview를 돌려준다."""
+        installation = self.installations().get(agent)
+        if installation is None:
+            return ["설치되지 않은 에이전트예요"]
+        found = self.runner.agents[agent]
+        if hasattr(found, "records"):
+            _, ctx = self.runner._load(installation)
+            items = found.records(ctx)
+            if not items:
+                return ["아직 기록이 없어요"]
+            return [f"[{r.status}] {r.title} — {r.summary}" for r in items[:10]]
         return self.runner.overview(installation)
 
     def work(self, installation: UUID | None) -> None:

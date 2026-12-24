@@ -27,7 +27,15 @@ from globee.install import install
 log = logging.getLogger(__name__)
 MAX_IMAGE = 8 * 1024 * 1024
 BUTTON = re.compile(r"globee:(b|p|m):([0-9a-f-]{36}):(\d+)")  # 버튼, 고르기, 입력 창
+WRITE_MODAL = re.compile(r"globee:w:([a-z0-9_]+)")  # 공용 /쓰기 입력 창
 NOBODY = discord.AllowedMentions.none()
+DEFAULT_AGENTS = [
+    app_commands.Choice(name="멘탈리티제련소", value="forge"),
+    app_commands.Choice(name="전세사기탐지", value="dog"),
+    app_commands.Choice(name="정리 요정", value="organizer"),
+    app_commands.Choice(name="냉장고 요정", value="fridge"),
+    app_commands.Choice(name="캘린더 요정", value="calendar"),
+]
 FAIRIES = [
     app_commands.Choice(name="정리 요정", value="organizer"),
     app_commands.Choice(name="냉장고 요정", value="fridge"),
@@ -81,6 +89,20 @@ def make_modal(prompt: Prompt, button: int) -> discord.ui.Modal:
     return modal
 
 
+def make_write_modal(agent: str, title: str) -> discord.ui.Modal:
+    """채팅방에 원문을 남기지 않도록 Discord 팝업 입력창으로 글을 받는다."""
+    modal = discord.ui.Modal(title=title[:45], custom_id=f"globee:w:{agent}")
+    modal.add_item(
+        discord.ui.TextInput(
+            label="내용 (채팅방에 남지 않고 바로 전달돼요)",
+            custom_id="text",
+            style=discord.TextStyle.paragraph,
+            max_length=3000,
+        )
+    )
+    return modal
+
+
 def make_text(prompt: Prompt) -> str:
     return "\n".join([f"**{prompt.title}**", *prompt.lines])[:1900]
 
@@ -101,8 +123,11 @@ class Bot(discord.Client):
         self.desk, self.guild_id = desk, guild
         self.channel_id, self.approver = channel, approver
         self.tree = app_commands.CommandTree(self)
-        self.busy = asyncio.Lock()  # 실행은 한 번에 하나씩 한다
+        self._locks: dict[str, asyncio.Lock] = {}  # 서로 다른 작업은 막지 않는다
         add_commands(self)
+
+    def _lock(self, key: str) -> asyncio.Lock:
+        return self._locks.setdefault(key, asyncio.Lock())
 
     def allowed(self, interaction: discord.Interaction) -> bool:
         """누른 사람은 Discord가 확인해 준 ID로 본다. 이름은 보지 않는다."""
@@ -112,9 +137,9 @@ class Bot(discord.Client):
             and interaction.user.id == self.approver
         )
 
-    async def call(self, work, *args):
+    async def call(self, work, *args, key: str = "global"):
         """DB와 외부 도구를 기다리는 동안 봇이 멈추지 않게 다른 스레드에서 한다."""
-        async with self.busy:
+        async with self._lock(key):
             return await asyncio.to_thread(work, *args)
 
     async def setup_hook(self) -> None:
@@ -145,7 +170,29 @@ class Bot(discord.Client):
 
     async def on_interaction(self, interaction: discord.Interaction) -> None:
         data: dict = dict(interaction.data or {})
-        found = BUTTON.fullmatch(str(data.get("custom_id", "")))
+        custom_id = str(data.get("custom_id", ""))
+        write_match = WRITE_MODAL.fullmatch(custom_id)
+        if write_match:
+            if not self.allowed(interaction):
+                await interaction.response.send_message(
+                    "이 명령을 쓸 권한이 없어요", ephemeral=True
+                )
+                return
+            agent_name = write_match[1]
+            text = read_fields(data).get("text", "")
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            said = await self.call(
+                self.desk.submit,
+                agent_name,
+                {"text": text},
+                key=f"agent:{agent_name}",
+            )
+            await interaction.followup.send(
+                said[:1900], ephemeral=True, allowed_mentions=NOBODY
+            )
+            await self.post_now()
+            return
+        found = BUTTON.fullmatch(custom_id)
         if not found:
             return  # 명령어는 tree가 처리한다
         if not self.allowed(interaction):
@@ -176,7 +223,15 @@ class Bot(discord.Client):
             fields = read_fields(data)
         await interaction.response.defer(ephemeral=True, thinking=True)
         by = f"discord:{interaction.user.id}"
-        said = await self.call(self.desk.answer, prompt_id, button, by, fields, picks)
+        said = await self.call(
+            self.desk.answer,
+            prompt_id,
+            button,
+            by,
+            fields,
+            picks,
+            key=f"prompt:{prompt_id}",
+        )
         await interaction.followup.send(said, ephemeral=True, allowed_mentions=NOBODY)
         if not said.startswith("⚠️") and interaction.message is not None:
             try:  # 답한 카드의 버튼을 지운다. 못 지워도 답은 한 번만 받는다
@@ -254,6 +309,27 @@ def add_commands(bot: Bot) -> None:
         interaction: discord.Interaction, 요정: app_commands.Choice[str]
     ) -> None:
         await run(interaction, bot.desk.overview, 요정.value)
+
+    @bot.tree.command(name="쓰기", description="채팅에 남기지 않고 입력창으로 글을 보내요")
+    @app_commands.choices(에이전트=DEFAULT_AGENTS)
+    async def write_modal(
+        interaction: discord.Interaction, 에이전트: app_commands.Choice[str]
+    ) -> None:
+        if not bot.allowed(interaction):
+            await interaction.response.send_message(
+                "이 명령을 쓸 권한이 없어요", ephemeral=True
+            )
+            return
+        await interaction.response.send_modal(
+            make_write_modal(에이전트.value, f"{에이전트.name} 입력")
+        )
+
+    @bot.tree.command(name="기록", description="최근 처리 기록을 본인에게만 보여줘요")
+    @app_commands.choices(에이전트=DEFAULT_AGENTS)
+    async def records(
+        interaction: discord.Interaction, 에이전트: app_commands.Choice[str]
+    ) -> None:
+        await run(interaction, bot.desk.records, 에이전트.value)
 
 
 def main() -> None:

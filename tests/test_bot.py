@@ -13,7 +13,7 @@ from globee.install import FAIRIES, install
 
 class FakeDesk:
     def __init__(self, prompt):
-        self.shown, self.answers = prompt, []
+        self.shown, self.answers, self.submitted = prompt, [], []
 
     def prompt(self, prompt_id):
         return self.shown
@@ -21,6 +21,10 @@ class FakeDesk:
     def answer(self, *args):
         self.answers.append(args)
         return "답을 받았어요"
+
+    def submit(self, agent, payload):
+        self.submitted.append((agent, payload))
+        return "접수했어요"
 
     def pending(self):
         return []
@@ -128,7 +132,44 @@ def test_commands_are_registered(prompt):
     async def go():
         return {c.name for c in Bot(FakeDesk(prompt), 1, 2, 7).tree.get_commands()}
 
-    assert asyncio.run(go()) == {"정리", "일정", "저녁", "영수증", "재고", "현황"}
+    assert asyncio.run(go()) == {
+        "정리",
+        "일정",
+        "저녁",
+        "영수증",
+        "재고",
+        "현황",
+        "쓰기",
+        "기록",
+    }
+
+
+def test_write_modal_submits_text_without_chat_message(prompt):
+    modal_submit = click(
+        "globee:w:forge",
+        components=[{"components": [{"custom_id": "text", "value": "오늘 너무 피곤했어"}]}],
+    )
+    desk = send(prompt, modal_submit)
+    assert desk.submitted == [("forge", {"text": "오늘 너무 피곤했어"})]
+    assert modal_submit.followup.sent == ["접수했어요"]
+
+
+def test_write_modal_refuses_stranger(prompt):
+    modal_submit = click(
+        "globee:w:forge",
+        user=999,
+        components=[{"components": [{"custom_id": "text", "value": "비밀"}]}],
+    )
+    desk = send(prompt, modal_submit)
+    assert desk.submitted == []
+    assert modal_submit.response.sent == ["이 명령을 쓸 권한이 없어요"]
+
+
+def test_desk_result_has_skipped_message():
+    from globee.core.states import RunStatus
+    from globee.desk import RESULT
+
+    assert RunStatus.SKIPPED in RESULT
 
 
 def test_install_twice_makes_one(session):

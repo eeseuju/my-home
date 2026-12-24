@@ -180,11 +180,15 @@ def test_bad_request_is_refused(world, payload):
 
 
 def test_desk_leaves_other_agents_alone(world):
-    """탐지견의 승인을 정린의 채널에 올리거나 거기서 받지 않는다."""
+    """agents로 범위를 제한하면 그 밖의 에이전트(탐지견 등)는 건드리지 않는다."""
+    from globee.desk import Desk
+    from globee.install import FAIRIES
+
     row = AgentInstallation(workspace_id=world.globe, agent="dog")
     world.session.add(row)
     world.session.flush()
-    assert set(world.desk.installations()) == {"calendar", "organizer", "fridge"}
+    limited = Desk(world.desk.runner, world.globe, world.desk.db, agents=set(FAIRIES))
+    assert set(limited.installations()) == {"calendar", "organizer", "fridge"}
 
 
 def test_calendar_command_does_not_start_the_organizer(world, ask):
