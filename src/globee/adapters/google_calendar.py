@@ -4,6 +4,7 @@ import hashlib
 import os
 from datetime import datetime
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 from google.auth.exceptions import GoogleAuthError
 from google.auth.transport.requests import AuthorizedSession
@@ -20,6 +21,11 @@ SCOPES = [
 API = "https://www.googleapis.com/calendar/v3"
 READ_TIMEOUT = 10
 WRITE_TIMEOUT = 15
+SEOUL = ZoneInfo("Asia/Seoul")
+
+
+class EventOverlap(RejectedError):
+    """그 시간에 다른 일정이 있어 만들지 않았다."""
 
 
 def event_id(marker: str) -> str:
@@ -70,8 +76,14 @@ class GoogleCalendar:
         )
 
     def create(self, data: dict, marker: str) -> str:
-        """data: title, start, end(ISO 형식 글자), description(선택)"""
+        """data: title, start, end(ISO 형식 글자), description(선택), allow_overlap(선택)
+
+        그 시간에 다른 일정이 있으면 만들지 않는다. 사람이 겹치는 것을 보고도
+        승인했을 때만 allow_overlap을 True로 준다.
+        """
         external_id = event_id(marker)
+        if not data.get("allow_overlap") and self._overlaps(data):
+            raise EventOverlap("그 시간에 이미 다른 일정이 있습니다")
         body = {
             "id": external_id,
             "summary": data["title"],
@@ -79,17 +91,34 @@ class GoogleCalendar:
             "start": {"dateTime": data["start"], "timeZone": "Asia/Seoul"},
             "end": {"dateTime": data["end"], "timeZone": "Asia/Seoul"},
         }
-        for _ in range(2):  # 결과를 모르면 조회해 보고, 없을 때만 한 번 더 보낸다
+        # 결과를 모르면 조회해 보고, 없을 때만 한 번 더 보낸다
+        for resent in (False, True):
             response = self._send("POST", self.url, WRITE_TIMEOUT, json=body)
             if response is not None and response.ok:
                 return external_id
             if response is not None and response.status_code != 409:
+                if resent:  # 처음 보낸 것이 뒤늦게 반영될 수 있다
+                    break
                 raise RejectedError(f"일정 만들기 거절: {response.status_code}")
             if self.get(external_id):
                 return external_id
             if response is not None:
                 raise RejectedError("같은 표식의 일정이 이미 지워졌습니다")
         raise ResultUnknownError("일정이 만들어졌는지 알 수 없습니다")
+
+    def _overlaps(self, data: dict) -> bool:
+        # shortcut: 확인과 만들기 사이의 짧은 틈에 생긴 일정은 못 막는다. 문제가 되면 잠금을 쓴다
+        start, end = (datetime.fromisoformat(data[key]) for key in ("start", "end"))
+        try:
+            return bool(
+                self.busy(
+                    start if start.tzinfo else start.replace(tzinfo=SEOUL),
+                    end if end.tzinfo else end.replace(tzinfo=SEOUL),
+                )
+            )
+        except LookupUnavailable:
+            # 아직 아무것도 보내지 않았으니 결과를 모르는 것이 아니다
+            raise RejectedError("겹치는지 확인할 수 없어 만들지 않았습니다") from None
 
     def delete(self, external_id: str) -> None:
         response = self._send("DELETE", f"{self.url}/{external_id}", WRITE_TIMEOUT)
