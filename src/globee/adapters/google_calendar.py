@@ -1,7 +1,9 @@
-"""Google Calendar 일정 만들기, 조회, 삭제, 바쁜 시간 읽기."""
+"""Google Calendar 일정 만들기, 조회, 고치기, 삭제, 일정 목록과 바쁜 시간 읽기."""
 
 import hashlib
 import os
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -22,10 +24,30 @@ API = "https://www.googleapis.com/calendar/v3"
 READ_TIMEOUT = 10
 WRITE_TIMEOUT = 15
 SEOUL = ZoneInfo("Asia/Seoul")
+PAGE_SIZE = 2500  # 문서의 최댓값
+MAX_PAGES = 10
+# 일정 전체를 바꿀 때 첨부파일과 화상회의 링크도 함께 다룬다고 알린다
+KEEP_ALL = {"supportsAttachments": "true", "conferenceDataVersion": 1}
+MAX_VALUE = 1024  # extendedProperties 값. 더 길면 Google이 말없이 자른다
+
+# 고친 일정의 extendedProperties.private에 남기는 것
+MARKER = "globee_marker"
+OLD = "globee_old_"
+NEW = "globee_new_"
+UNDONE = "globee_undone"  # 앞 실행의 표식을 돌려놓을 때, 되돌린 실행의 표식
 
 
 class EventOverlap(RejectedError):
     """그 시간에 다른 일정이 있어 만들지 않았다."""
+
+
+@dataclass
+class Event:
+    id: str
+    title: str  # 제목이 없으면 빈 글자
+    start: datetime
+    end: datetime  # 종일 일정은 마지막 날의 다음 날 0시
+    all_day: bool
 
 
 def event_id(marker: str) -> str:
@@ -46,8 +68,11 @@ class GoogleCalendar:
             return None
         if not response.ok:
             raise LookupUnavailable(f"캘린더 조회 거절: {response.status_code}")
-        event = response.json()
-        return None if event["status"] == "cancelled" else event
+        try:
+            event = response.json()
+            return None if event["status"] == "cancelled" else event
+        except (KeyError, TypeError, ValueError):
+            raise LookupUnavailable("일정을 읽을 수 없습니다") from None
 
     def busy(self, start: datetime, end: datetime) -> list[tuple[datetime, datetime]]:
         """바쁜 시간(시작, 끝)을 이른 순서로 돌려준다.
@@ -74,6 +99,44 @@ class GoogleCalendar:
             (datetime.fromisoformat(slot["start"]), datetime.fromisoformat(slot["end"]))
             for slot in found["busy"]
         )
+
+    def events(self, start: datetime, end: datetime) -> list[Event]:
+        """기간에 걸친 일정을 이른 순서로 돌려준다. 반복 일정은 하나씩 펼친다.
+
+        start와 end에는 시간대가 있어야 한다.
+        """
+        try:
+            return [_event(item) for item in self._between(start, end)]
+        except (KeyError, TypeError, ValueError):
+            raise LookupUnavailable("일정 목록을 읽을 수 없습니다") from None
+
+    def _between(self, start: datetime, end: datetime) -> list[dict]:
+        return self._list(
+            {
+                "timeMin": start.isoformat(),
+                "timeMax": end.isoformat(),
+                "orderBy": "startTime",
+                "timeZone": "Asia/Seoul",
+            }
+        )
+
+    def _list(self, params: dict) -> list[dict]:
+        params = {**params, "singleEvents": "true", "maxResults": PAGE_SIZE}
+        found: list[dict] = []
+        for _ in range(MAX_PAGES):
+            response = self._read("GET", self.url, params=params)
+            if not response.ok:
+                raise LookupUnavailable(f"일정 목록 조회 거절: {response.status_code}")
+            try:
+                page = response.json()
+                found += [e for e in page["items"] if e["status"] != "cancelled"]
+                token = page.get("nextPageToken")  # 빈 쪽에도 있을 수 있다
+            except (KeyError, TypeError, ValueError, AttributeError):
+                raise LookupUnavailable("일정 목록을 읽을 수 없습니다") from None
+            if not token:
+                return found
+            params = {**params, "pageToken": token}
+        raise LookupUnavailable("일정이 너무 많아 끝까지 읽지 못했습니다")
 
     def create(self, data: dict, marker: str) -> str:
         """data: title, start, end(ISO 형식 글자), description(선택), allow_overlap(선택)
@@ -131,6 +194,153 @@ class GoogleCalendar:
         external_id = event_id(marker)
         return external_id if self.get(external_id) else None
 
+    def update(self, data: dict, marker: str) -> str:
+        """data: event_id, title, start, end(ISO 형식 글자), allow_overlap(선택)
+
+        옛 값을 일정에 함께 적어 두고 고친다. "일정 ID|표식"을 돌려준다.
+        """
+        try:
+            target, title = data["event_id"], data["title"]
+            start, end = (_aware(data[key]) for key in ("start", "end"))
+        except (KeyError, TypeError, ValueError):  # 아직 아무것도 보내지 않았다
+            raise RejectedError("고칠 내용의 형식이 올바르지 않습니다") from None
+        if not isinstance(target, str) or not isinstance(title, str):
+            raise RejectedError("고칠 내용의 형식이 올바르지 않습니다")
+        if not target or "|" in target or end <= start:
+            raise RejectedError("고칠 일정이나 시각이 올바르지 않습니다")
+        if max(len(title), len(marker)) > MAX_VALUE:
+            raise RejectedError("제목이나 표식이 너무 깁니다")
+        external_id = f"{target}|{marker}"
+
+        try:
+            event = self._get_by_id(target)
+        except LookupUnavailable:  # 아직 아무것도 보내지 않았다
+            raise RejectedError("고칠 일정을 읽을 수 없습니다") from None
+        if event is None:
+            raise RejectedError("고칠 일정이 없습니다")
+        before = _private(event)
+        if before.get(MARKER) == marker:
+            return external_id
+        # 한 실행이 같은 일정을 두 번 고치면 처음 옛 값을 잃는다
+        if before.get(MARKER, "").split(":")[0] == marker.split(":")[0]:
+            raise RejectedError("한 실행에서 같은 일정은 한 번만 고칩니다")
+        if "recurrence" in event or "dateTime" not in event["start"]:
+            raise RejectedError("종일 일정과 반복 일정 전체는 고치지 않습니다")
+        old_title = event.get("summary", "")
+        if len(old_title) > MAX_VALUE:
+            raise RejectedError("옛 제목이 너무 길어 보관할 수 없습니다")
+
+        moved = (start, end) != (_time(event["start"]), _time(event["end"]))
+        if moved and not data.get("allow_overlap"):
+            self._refuse_overlap(start, end, target)
+
+        saved = {MARKER: marker, f"{OLD}title": old_title, f"{NEW}title": title}
+        if MARKER in before:  # 되돌릴 때 앞 실행의 표식도 돌려놓는다
+            saved[f"{OLD}marker"] = before[MARKER]
+        for key, moment in (("start", start), ("end", end)):
+            saved[f"{OLD}{key}"] = event[key]["dateTime"]
+            saved[f"{OLD}{key}_zone"] = event[key].get("timeZone", "")
+            saved[f"{NEW}{key}"] = moment.isoformat()
+        body = {**event, "summary": title}
+        if moved:  # 제목만 고칠 때는 일정의 시간대를 그대로 둔다
+            for key, moment in (("start", start), ("end", end)):
+                body[key] = {"dateTime": moment.isoformat(), "timeZone": "Asia/Seoul"}
+        others = event.get("extendedProperties", {})
+        body["extendedProperties"] = {**others, "private": {**before, **saved}}
+
+        self._replace(target, body, lambda now: _private(now).get(MARKER) == marker)
+        return external_id
+
+    def _refuse_overlap(self, start: datetime, end: datetime, own_id: str) -> None:
+        """freeBusy는 어느 일정인지 알려주지 않아서, 자기를 빼려면 목록으로 본다."""
+        try:
+            others = self._between(start, end)
+        except LookupUnavailable:
+            raise RejectedError("겹치는지 확인할 수 없어 고치지 않았습니다") from None
+        if any(other["id"] != own_id and _is_busy(other) for other in others):
+            raise EventOverlap("그 시간에 이미 다른 일정이 있습니다")
+
+    def restore(self, external_id: str) -> None:
+        """고치기 전 값과 표식으로 되돌린다. 그 뒤에 바뀌었으면 덮어쓰지 않는다."""
+        target, marker = external_id.split("|", 1)
+        event = self._get_by_id(target)
+        if event is None or not _is_applied(event, marker):
+            return  # 지워졌거나 이미 되돌렸다
+        private = dict(_private(event))
+        if private[MARKER] != marker:
+            raise RejectedError("다른 실행이 고친 일정이라 덮어쓰지 않습니다")
+        try:
+            changed = event.get("summary", "") != private.get(f"{NEW}title", "") or any(
+                "dateTime" not in event[key]
+                or _time(event[key]) != datetime.fromisoformat(private[f"{NEW}{key}"])
+                for key in ("start", "end")
+            )
+            body = {**event, "summary": private.get(f"{OLD}title", "")}
+            for key in ("start", "end"):
+                body[key] = {"dateTime": private[f"{OLD}{key}"]}
+                if zone := private.get(f"{OLD}{key}_zone"):
+                    body[key]["timeZone"] = zone
+        except (KeyError, ValueError):  # 종일 일정으로 바꿨거나 보관한 값이 없다
+            changed = True
+        if changed:
+            raise RejectedError("그 뒤에 바뀐 일정이라 덮어쓰지 않습니다")
+
+        kept = {
+            key: value
+            for key, value in private.items()
+            if key not in (MARKER, UNDONE) and not key.startswith((OLD, NEW))
+        }
+        if earlier := private.get(f"{OLD}marker"):
+            # 앞 실행의 옛 값은 남아 있지 않다. 표식이 있어야 되돌렸다고 잘못 보지 않는다
+            kept |= {MARKER: earlier, UNDONE: marker}
+        body["extendedProperties"] = {**event["extendedProperties"], "private": kept}
+        self._replace(target, body, lambda now: not _is_applied(now, marker))
+
+    def is_updated(self, external_id: str) -> bool:
+        """아직 되돌리지 않았는지. 값이 그 뒤에 바뀌었어도 True다."""
+        target, marker = external_id.split("|", 1)
+        event = self._get_by_id(target)
+        return event is not None and _is_applied(event, marker)
+
+    def find_updated(self, marker: str) -> str | None:
+        found = self._list({"privateExtendedProperty": f"{MARKER}={marker}"})
+        return f"{found[0]['id']}|{marker}" if found else None
+
+    def _get_by_id(self, target: str) -> dict | None:
+        return self.get(quote(target, safe=""))
+
+    def _replace(self, target: str, body: dict, done: Callable[[dict], bool]) -> None:
+        """읽은 뒤 바뀌지 않았을 때만 일정 전체를 바꾼다. done은 반영됐는지 본다."""
+        url = f"{self.url}/{quote(target, safe='')}"
+        headers = {"If-Match": body["etag"]}
+        for resent in (False, True):
+            response = self._send(
+                "PUT", url, WRITE_TIMEOUT, params=KEEP_ALL, json=body, headers=headers
+            )
+            if response is not None and response.ok:
+                return
+            if response is not None and response.status_code != 412:
+                if resent:  # 처음 보낸 것이 뒤늦게 반영될 수 있다
+                    break
+                raise RejectedError(f"일정 고치기 거절: {response.status_code}")
+            now = self._get_by_id(target)
+            if now is not None and done(now):
+                return
+            if response is not None:
+                if resent:  # 처음 보낸 것이 반영된 뒤에 다른 실행이 덮었을 수 있다
+                    break
+                raise RejectedError("그 사이 일정이 바뀌어 덮어쓰지 않았습니다")
+        raise ResultUnknownError("일정이 고쳐졌는지 알 수 없습니다")
+
+    def update_event_action(self) -> Action:
+        return Action(
+            name="calendar.update_event",
+            do=self.update,
+            undo=self.restore,
+            verify=self.is_updated,
+            find_existing=self.find_updated,
+        )
+
     def create_event_action(self) -> Action:
         return Action(
             name="calendar.create_event",
@@ -156,6 +366,45 @@ class GoogleCalendar:
         if response.status_code == 429 or response.status_code >= 500:
             return None
         return response
+
+
+def _private(event: dict) -> dict:
+    return event.get("extendedProperties", {}).get("private", {})
+
+
+def _is_applied(event: dict, marker: str) -> bool:
+    private = _private(event)
+    return MARKER in private and private.get(UNDONE) != marker
+
+
+def _is_busy(event: dict) -> bool:
+    """freeBusy처럼 "한가함" 일정과 거절한 초대는 겹침이 아니다."""
+    declined = any(
+        guest.get("self") and guest.get("responseStatus") == "declined"
+        for guest in event.get("attendees", [])
+    )
+    return event.get("transparency") != "transparent" and not declined
+
+
+def _aware(value: str) -> datetime:
+    """시간대가 없으면 서울 시각이다."""
+    moment = datetime.fromisoformat(value)
+    return moment if moment.tzinfo else moment.replace(tzinfo=SEOUL)
+
+
+def _time(value: dict) -> datetime:
+    """일정의 start나 end. 종일 일정은 날짜만 있다."""
+    return _aware(value["dateTime"] if "dateTime" in value else value["date"])
+
+
+def _event(item: dict) -> Event:
+    return Event(
+        id=item["id"],
+        title=item.get("summary", ""),
+        start=_time(item["start"]),
+        end=_time(item["end"]),
+        all_day="date" in item["start"],
+    )
 
 
 def open_calendar() -> GoogleCalendar:
