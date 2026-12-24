@@ -80,7 +80,13 @@ class Runner:
     def run_pending(self, installation_id: UUID) -> list[UUID]:
         """처리할 대상을 모아 하나씩 실행한다. 이미 처리한 일은 다시 하지 않는다."""
         agent, ctx = self._load(installation_id)
-        return [self._start(agent, ctx, item) for item in agent.collect(ctx)]
+        started: list[UUID] = []
+        for item in agent.collect(ctx):
+            try:
+                started.append(self._start(agent, ctx, item))
+            except Exception as error:
+                log.error("실행 시작 실패: %s (%s)", agent.name, type(error).__name__)
+        return started
 
     def card(self, run_id: UUID) -> dict:
         """승인을 기다리는 실행의 승인 카드."""
@@ -122,11 +128,44 @@ class Runner:
                 "rejected": S.REJECTED,
                 "expired": S.EXPIRED,
             }[decision]
-            store.set_status(session, run_id, S.WAITING_APPROVAL, new, actor=by)
+            actor = "core" if decision == "expired" else by
+            store.set_status(session, run_id, S.WAITING_APPROVAL, new, actor=actor)
 
         if new != S.EXECUTING:
             return new  # 그래프를 이어서 돌리지 않으므로 외부는 바뀌지 않는다
         return self._resume(agent, graph, config, run_id, choice, journal)
+
+    def run_scheduled(self, name: str) -> None:
+        """에이전트의 켜진 설치를 모두 실행한다. 하나가 실패해도 나머지는 계속한다."""
+        with self.db() as session:
+            installations = store.find_enabled_installations(session, name)
+        for installation_id in installations:
+            try:
+                self.run_pending(installation_id)
+            except Exception as error:
+                log.error("정기 실행 실패: %s (%s)", name, type(error).__name__)
+
+    def expire_approvals(self) -> list[UUID]:
+        """24시간이 지난 승인 대기를 끝낸다. 바꾼 실행의 ID를 돌려준다."""
+        with self.db() as session:
+            found = store.find_expired_approvals(session)
+        expired = []
+        for run_id in found:
+            try:
+                with self.db() as session:
+                    # 그 사이 누가 결정했으면 None이다. 결정 저장에 성공한 쪽만 상태를 바꾼다
+                    if (
+                        store.save_decision(
+                            session, run_id, "expired", "core", None, None
+                        )
+                        is None
+                    ):
+                        continue
+                    store.set_status(session, run_id, S.WAITING_APPROVAL, S.EXPIRED)
+                expired.append(run_id)
+            except Exception as error:
+                log.error("승인 만료 처리 실패 (%s)", type(error).__name__)
+        return expired
 
     def close_stale(self) -> list[UUID]:
         """도중에 꺼져 멈춘 실행을 끝낸다. 이어서 실행하지는 않는다. 바꾼 실행의 ID를 돌려준다."""

@@ -154,13 +154,12 @@ def test_broken_letters_are_refused(monkeypatch, client, agent, ws):
     check(trigger, 422, "INVALID_INPUT")
 
 
-def test_agent_that_waits_for_schedule_also_runs(monkeypatch, client, agent, ws):
+def test_trigger_leaves_scheduled_agent_to_scheduler(monkeypatch, client, agent, ws):
     # 탐지견처럼 접수할 때 스스로 실행하지 않는 에이전트
     monkeypatch.setattr(agent, "run_on_accept", False)
     client.post(f"/workspaces/{ws}/agents/fake/trigger", json={"text": "안녕"})
 
-    [run] = client.get(f"/workspaces/{ws}/runs").json()
-    assert run["status"] == "WAITING_APPROVAL"
+    assert client.get(f"/workspaces/{ws}/runs").json() == []
 
 
 def test_two_globes_do_not_mix(client, install, ws, run_id):

@@ -123,8 +123,9 @@
 | 전세사기탐지 첫 그래프 (가상 매물 → 판정 → 승인 → 캘린더 일정) | 🚧 1차 합치기 |
 | 운동 에이전트 | 🚧 설계 완료, 구현 전 |
 | 냉장고지킴이 | ⏳ 예정 |
-| core: 자동 되돌리기 (중간에 거절되면 역순으로), 멈춘 실행 정리 함수 | ✅ 완료 (정리 함수를 주기적으로 부르는 것은 스케줄러와 함께) |
-| core: 알림(outbox), 스케줄러, 승인 자동 만료, 로그인(Keycloak) | ⏳ 예정 |
+| core: 자동 되돌리기 (중간에 거절되면 역순으로), 멈춘 실행 정리 함수 | ✅ 완료 |
+| core: 스케줄러 (정기 실행, 승인 자동 만료, 멈춘 실행 정리) | ✅ 완료 (API 서버가 켜져 있을 때 동작) |
+| core: 알림(outbox), 로그인(Keycloak) | ⏳ 예정 |
 | 웹 (3D 글로브, 승인함, 종합 대시보드) | ⏳ 예정 (이전 컨셉 프로토타입 화면만 있음) |
 | T1~T8 시나리오 시험 | ⏳ 예정 |
 
@@ -305,6 +306,8 @@ uv run --env-file .env python -m globee.demo "매물 글"
 uv run --env-file .env uvicorn globee.main:app
 ```
 
+서버가 켜져 있는 동안 에이전트는 정해 둔 시각(서울 시각)에 스스로 실행되고, 5분마다 만료된 승인과 멈춘 실행을 정리합니다. **전세사기탐지는 접수 뒤 5분 안에 실행되며, 진짜 DB와 캘린더를 씁니다.**
+
 서버를 켠 뒤 http://localhost:8000/docs 에서 API를 직접 눌러 볼 수 있습니다. 요청에는 `Authorization: Bearer <API_TEST_TOKEN>` 헤더가 필요합니다.
 
 | 경로 | 설명 |
@@ -375,7 +378,7 @@ DB 테스트는 실행할 때마다 임시 schema를 만들고 끝나면 전부 
     - [x] 최소 실행기, 승인 대기·재개
     - [x] 보상 실행기
     - [ ] 알림(outbox), 감사로그 내보내기
-    - [ ] 스케줄러, 승인 자동 만료
+    - [x] 스케줄러, 승인 자동 만료
     - [x] 웹용 API, 글로브별 권한 (시험용 토큰)
     - [ ] 로그인(Keycloak)
     - [x] Postgres Checkpointer로 재시작 후 복구
@@ -393,7 +396,7 @@ DB 테스트는 실행할 때마다 임시 schema를 만들고 끝나면 전부 
 
 ```text
 ├── src/globee/
-│   ├── core/          # 계약, 상태, 실행기, 저장소, DB·모델(SQLAlchemy), API, 로그 (이후 보상·알림·스케줄러)
+│   ├── core/          # 계약, 상태, 실행기, 저장소, DB·모델(SQLAlchemy), API, 로그, 스케줄러 (이후 알림)
 │   ├── agents/        # 에이전트 코드. 각자 자기 폴더만 (dog/, 이후 workout/, fridge/ ...)
 │   ├── adapters/      # 외부 도구 연결 (google_calendar.py, 이후 todo/, messenger/ ...)
 │   ├── main.py        # API 서버 (uvicorn globee.main:app)

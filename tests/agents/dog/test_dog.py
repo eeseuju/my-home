@@ -133,13 +133,43 @@ def test_same_listing_runs_once(runner, installation, install):
     assert runner.run_pending(install("KANT", agent="dog")) == []
 
 
-def test_visit_passed_while_waiting(
+def _set_saved_start(runner, start: datetime) -> None:
+    """승인 대기 중인 체크포인트의 방문 시각을 바꾼다."""
+    saved = runner.checkpointer.blobs
+    for key in [key for key in saved if key[2] == "start"]:
+        saved[key] = runner.checkpointer.serde.dumps_typed(start.isoformat())
+
+
+def test_visit_passed_before_schedule_fails_without_approval_card(
     session, monkeypatch, runner, calendar, installation
 ):
+    busy_called = False
+
+    def busy(start, end):
+        nonlocal busy_called
+        busy_called = True
+        return []
+
+    monkeypatch.setattr(calendar, "busy", busy)
     runner.submit(installation, {"text": TEXT})
     past = datetime(2020, 1, 1, tzinfo=SEOUL)
     monkeypatch.setattr("globee.agents.dog.visit_time", lambda now, wanted: past)
     [run_id] = runner.run_pending(installation)
+
+    run = get_run(session, run_id)
+    assert run.status == S.FAILED
+    assert run.errors == ["RejectedError"]
+    assert busy_called is False
+    assert calendar.events == {}
+
+
+def test_visit_passed_while_waiting(session, runner, calendar, installation):
+    runner.submit(installation, {"text": TEXT})
+    [run_id] = runner.run_pending(installation)
+    assert get_run(session, run_id).status == S.WAITING_APPROVAL
+
+    past = datetime(2020, 1, 1, tzinfo=SEOUL)
+    _set_saved_start(runner, past)
 
     assert runner.decide(run_id, approved=True, by="user-1") == S.FAILED
     assert get_run(session, run_id).errors == ["RejectedError"]
@@ -154,7 +184,7 @@ def test_failed_listing_runs_again_when_sent_again(
             past = datetime(2020, 1, 1, tzinfo=SEOUL)
             m.setattr("globee.agents.dog.visit_time", lambda now, wanted: past)
             [run_id] = runner.run_pending(installation)
-        assert runner.decide(run_id, approved=True, by="user-1") == S.FAILED
+        assert get_run(session, run_id).status == S.FAILED
         return run_id
 
     listing = runner.submit(installation, {"text": TEXT})
