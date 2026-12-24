@@ -99,7 +99,11 @@ class Agent(Protocol):
         ...
 
     def build_graph(self, ctx: PlatformContext) -> Any:
-        """LangGraph StateGraph를 만든다."""
+        """LangGraph StateGraph를 만든다.
+
+        승인 없이 끝낼 때 상태에 skip_reason을 넣으면 그 이유를 Discord로 알린다.
+        코드에 적어 둔 문구만 넣는다. 사용자가 쓴 글, 주소, LLM의 답은 넣지 않는다.
+        """
         ...
 
     def approval_card(self, state: Any) -> ApprovalCard: ...
