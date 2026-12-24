@@ -144,7 +144,10 @@ class Runner:
     def _start(self, agent: Agent, ctx: PlatformContext, item: dict) -> UUID:
         with self.db() as session:
             run_id, created = store.create_run(
-                session, UUID(ctx.installation_id), agent.business_key(item)
+                session,
+                UUID(ctx.installation_id),
+                agent.business_key(item),
+                item.get("attempt", 1),
             )
             if not created:
                 return run_id

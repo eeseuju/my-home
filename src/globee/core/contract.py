@@ -69,7 +69,10 @@ class Agent(Protocol):
         ...
 
     def collect(self, ctx: PlatformContext) -> list[dict]:
-        """새로 처리할 대상을 모은다."""
+        """새로 처리할 대상을 모은다.
+
+        사용자가 실패한 일을 다시 시키면 attempt를 2, 3...으로 넣는다. 없으면 1이다.
+        """
         ...
 
     def business_key(self, item: dict) -> str:
