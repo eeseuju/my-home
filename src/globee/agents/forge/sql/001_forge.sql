@@ -18,14 +18,14 @@ create table forge_reports (
     submission_id uuid not null unique references forge_submissions (id),
     key_id text not null,
     body_enc bytea, -- 암호화한 분류와 정리. 안전 중단이면 비어 있다
-    excuse_chars integer not null,
-    counted_chars integer not null,
+    excuse_chars integer not null check (excuse_chars >= 0),
+    counted_chars integer not null check (counted_chars >= 0),
     safety_stop boolean not null,
     kept boolean not null default false, -- 일기로 보관
     tags_enc bytea,
     created_at timestamptz not null default now(),
     delete_after timestamptz, -- 보관하면 비운다
-    move_target uuid references workspaces (id), -- 넘길 글로브
+    move_target uuid references workspaces (id) on delete set null, -- 넘길 글로브
     -- asked: 답을 기다림, moving: 넘기는 중, moved: 넘김, stayed: 여기서 계속
     move_state text check (move_state in ('asked', 'moving', 'moved', 'stayed')),
     move_at timestamptz -- move_state를 마지막으로 바꾼 시각
