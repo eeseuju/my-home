@@ -8,7 +8,7 @@ from enum import StrEnum
 class Nudge(StrEnum):
     """decide가 돌려주는 값. NONE이 아니면 오늘 운동을 제안한다."""
 
-    NONE = "none"  # 말 걸지 않음: 이번 주 목표를 채웠거나, 아직 여유가 있음
+    NONE = "none"  # 말 걸지 않음: 오늘 이미 했거나, 목표를 채웠거나, 여유가 있음
     GAP = "gap"  # 3일 공백: 마지막 운동(기록이 없으면 설치한 날)부터 3일 이상 지남
     BEHIND = "behind"  # 주간 미달: 남은 날(오늘 포함)을 매일 해야 목표를 채울 수 있음
 
@@ -31,16 +31,20 @@ def decide(
     monday = today - timedelta(days=today.weekday())
     this_week = sum(1 for d in days if d >= monday)
 
-    # 1. 주간 목표를 채웠으면 3일을 쉬어도 조용히 있는다
+    # 1. 오늘 이미 운동했으면 오늘은 조용히 있는다 (같은 날 또 해도 하루로 셈)
+    if today in days:
+        return Nudge.NONE
+
+    # 2. 주간 목표를 채웠으면 3일을 쉬어도 조용히 있는다
     if this_week >= weekly_goal:
         return Nudge.NONE
 
-    # 2. 3일 공백. 기록이 없으면 설치한 날부터 센다
+    # 3. 3일 공백. 기록이 없으면 설치한 날부터 센다
     last = max(days) if days else installed_on
     if (today - last).days >= GAP_DAYS:
         return Nudge.GAP
 
-    # 3. 남은 요일(오늘 포함)을 매일 해야 목표를 채울 수 있으면 지금 말한다
+    # 4. 남은 요일(오늘 포함)을 매일 해야 목표를 채울 수 있으면 지금 말한다
     remaining = weekly_goal - this_week
     days_left = 7 - today.weekday()
     if remaining >= days_left:

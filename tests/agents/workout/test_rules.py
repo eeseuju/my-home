@@ -79,6 +79,17 @@ def test_decide_ignores_future_records():
     assert result == Nudge.GAP
 
 
+@pytest.mark.parametrize(
+    ("today", "done"),
+    [
+        (SUN, [SAT, SUN]),  # 1회 남고 오늘뿐이지만, 오늘 이미 해서 더 채울 수 없음
+        (SAT, [SAT]),  # 2회 남아 빠듯해도, 오늘 또 하자고 하지 않음
+    ],
+)
+def test_quiet_when_already_worked_out_today(today, done):
+    assert decide(today, done, weekly_goal=3, installed_on=INSTALLED) == Nudge.NONE
+
+
 def test_zero_goal_is_always_quiet():
     assert decide(SUN, [], weekly_goal=0, installed_on=INSTALLED) == Nudge.NONE
 
