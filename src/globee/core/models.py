@@ -1,4 +1,4 @@
-"""공통 테이블의 모델. sql/001_core.sql과 같아야 한다 (tests/core/test_models.py가 확인)."""
+"""공통 테이블의 모델. sql 폴더의 파일과 같아야 한다 (tests/core/test_models.py가 확인)."""
 
 from datetime import datetime
 from uuid import UUID
@@ -89,3 +89,14 @@ class Audit(Base):
     actor: Mapped[str]
     # 비밀값과 원문은 가리고 넣는다
     detail: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'"))
+
+
+class MessagePost(Base):
+    __tablename__ = "message_posts"
+    __table_args__ = (CheckConstraint("status in ('sending', 'sent')"),)
+
+    marker: Mapped[str] = mapped_column(primary_key=True)
+    run_id: Mapped[UUID] = mapped_column(ForeignKey("runs.id"))
+    status: Mapped[str]
+    message_id: Mapped[str | None]  # 보낸 뒤 채운다
+    created_at: Mapped[datetime] = mapped_column(server_default=NOW)
