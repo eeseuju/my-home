@@ -446,6 +446,7 @@ erDiagram
     timestamptz created_at "기록한 시각. done_on과 다를 수 있음"
   }
   WORKOUT_SESSION_ITEMS {
+    uuid id PK "같은 운동이 두 줄일 수 있음"
     uuid log_id FK
     int exercise_id FK "wger ID"
     int sets "1-20"
@@ -460,8 +461,9 @@ erDiagram
     string category "상체, 하체, 유산소, 코어"
   }
   WORKOUT_BODY_METRICS {
+    uuid id PK
     uuid installation_id FK
-    date measured_on
+    date measured_on "설치별 하루 한 번"
     float weight_kg
     float body_fat_pct "체지방률, 없어도 됨"
     float skeletal_muscle_kg "골격근량, 없어도 됨"

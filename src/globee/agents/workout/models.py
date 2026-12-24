@@ -48,3 +48,49 @@ class WorkoutLog(Base):
     done_on: Mapped[date]  # 운동한 날 (서울 날짜)
     parse_status: Mapped[str] = mapped_column(server_default=text("'pending'"))
     created_at: Mapped[datetime] = mapped_column(server_default=NOW)  # 기록한 시각
+
+
+class WorkoutSessionItem(Base):
+    """기록을 LLM이 구조화한 운동 한 줄. 같은 기록에 같은 운동이 두 줄 있을 수 있어 id를 따로 둔다."""
+
+    __tablename__ = "workout_session_items"
+    __table_args__ = (
+        CheckConstraint("sets between 1 and 20"),
+        CheckConstraint("reps between 1 and 100"),
+        CheckConstraint("weight_kg between 0 and 500"),
+        CheckConstraint("minutes between 1 and 600"),
+        CheckConstraint("sets is not null or reps is not null or minutes is not null"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=NEW_ID)
+    log_id: Mapped[UUID] = mapped_column(ForeignKey("workout_logs.id"))
+    exercise_id: Mapped[int] = mapped_column(
+        ForeignKey("workout_exercises.exercise_id")
+    )
+    sets: Mapped[int | None]
+    reps: Mapped[int | None]
+    weight_kg: Mapped[float | None]  # 맨몸 운동은 비운다
+    minutes: Mapped[int | None]  # 유산소
+
+
+class WorkoutBodyMetric(Base):
+    """몸 기록. 웹에 직접 입력한다. LLM, 승인 카드, 알림, 감사로그에는 넣지 않는다."""
+
+    __tablename__ = "workout_body_metrics"
+    __table_args__ = (
+        UniqueConstraint("installation_id", "measured_on"),
+        CheckConstraint("weight_kg > 0"),
+        CheckConstraint("body_fat_pct between 0 and 100"),
+        CheckConstraint("skeletal_muscle_kg > 0"),
+        CheckConstraint("height_cm > 0"),
+        CheckConstraint("bmi > 0"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=NEW_ID)
+    installation_id: Mapped[UUID] = mapped_column(ForeignKey("agent_installations.id"))
+    measured_on: Mapped[date]  # 잰 날 (서울 날짜)
+    weight_kg: Mapped[float]
+    body_fat_pct: Mapped[float | None]  # 인바디. 없어도 됨
+    skeletal_muscle_kg: Mapped[float | None]  # 인바디. 없어도 됨
+    height_cm: Mapped[int]
+    bmi: Mapped[float]  # 코드로 계산
