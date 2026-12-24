@@ -331,6 +331,13 @@ def add_commands(bot: Bot) -> None:
     ) -> None:
         await run(interaction, bot.desk.records, 에이전트.value)
 
+    @bot.tree.command(name="보기", description="저장된 정리·시세 화면을 본인에게만 보여줘요")
+    @app_commands.choices(에이전트=DEFAULT_AGENTS)
+    async def view(
+        interaction: discord.Interaction, 에이전트: app_commands.Choice[str]
+    ) -> None:
+        await run(interaction, bot.desk.view, 에이전트.value)
+
 
 def main() -> None:
     names = ("DISCORD_GUILD_ID", "DISCORD_CHANNEL_ID", "DISCORD_APPROVER_ID")

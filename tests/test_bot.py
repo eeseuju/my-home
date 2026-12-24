@@ -141,6 +141,7 @@ def test_commands_are_registered(prompt):
         "현황",
         "쓰기",
         "기록",
+        "보기",
     }
 
 
@@ -170,6 +171,15 @@ def test_desk_result_has_skipped_message():
     from globee.desk import RESULT
 
     assert RunStatus.SKIPPED in RESULT
+
+
+def test_desk_post_results_switch_defaults_true():
+    from globee.desk import Desk
+
+    desk = Desk(None, uuid4())  # type: ignore[arg-type]
+    assert desk.post_results is True
+    quiet = Desk(None, uuid4(), post_results=False)  # type: ignore[arg-type]
+    assert quiet.post_results is False
 
 
 def test_install_twice_makes_one(session):

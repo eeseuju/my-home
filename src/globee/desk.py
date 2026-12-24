@@ -54,10 +54,13 @@ class Desk:
         db: Callable[[], AbstractContextManager[Session]] = transaction,
         agents: set[str] | None = None,
         follow_up: tuple[str, ...] = ("calendar",),
+        post_results: bool = True,
     ) -> None:
         self.runner, self.workspace_id, self.db = runner, workspace_id, db
         self.agents = agents
         self.follow_up = follow_up
+        # 웹훅 결과 알림(outbox)과 중복되지 않게 끌 수 있다
+        self.post_results = post_results
 
     def installations(self) -> dict[str, UUID]:
         with self.db() as session:
@@ -169,6 +172,8 @@ class Desk:
                 if run is not None and is_final(RunStatus(run.status)):
                     row.status = "closed"
                     results.append((run.id, run.status, row.payload["title"]))
+        if not self.post_results:
+            return
         for run_id, status, title in results:
             text = RESULT.get(RunStatus(status), str(status))
             self._save(
@@ -277,6 +282,25 @@ class Desk:
                 return ["아직 기록이 없어요"]
             return [f"[{r.status}] {r.title} — {r.summary}" for r in items[:10]]
         return self.runner.overview(installation)
+
+    def view(self, agent: str, query: dict[str, str] | None = None) -> list[str]:
+        """읽기 전용 view 결과를 Discord에 보여 줄 줄 목록으로 바꾼다."""
+        installation = self.installations().get(agent)
+        if installation is None:
+            return ["설치되지 않은 에이전트예요"]
+        found = self.runner.agents[agent]
+        if not hasattr(found, "view"):
+            return self.runner.overview(installation)
+        _, ctx = self.runner._load(installation)
+        try:
+            data = found.view(ctx, query or {})
+        except InvalidInput as error:
+            return [f"⚠️ {error}"]
+        if not data:
+            return ["보여 줄 내용이 없어요"]
+        if isinstance(data, dict):
+            return [f"• {key}: {value}" for key, value in list(data.items())[:20]]
+        return [str(data)]
 
     def work(self, installation: UUID | None) -> None:
         """새로 생긴 일을 시작한다. 실패해도 이미 받은 답은 그대로다."""
