@@ -479,12 +479,12 @@ def test_missing_required_setting_is_never_left_on(session, client, agent):
 
 def test_questions_are_answered_through_trigger(client, agent, ws):
     steps = [
-        Question("7:people", "몇 명?", ["1명", "2명"]),
+        Question("7:people", "몇 명?", options={"1명": "1명", "2명": "2명"}),
         Question("7:memo", "메모?"),
     ]
 
     def accept(ctx, payload):
-        if not steps or payload.get("question_id") != steps[0].id:
+        if not steps or payload.get("question") != steps[0].id:
             raise InvalidInput("지금 묻는 질문이 아니에요")
         steps.pop(0)
         return "7"
@@ -495,13 +495,27 @@ def test_questions_are_answered_through_trigger(client, agent, ws):
     url = f"/workspaces/{ws}/agents/fake"
 
     assert client.get(f"{url}/questions").json() == [
-        {"id": "7:people", "text": "몇 명?", "choices": ["1명", "2명"]}
+        {
+            "id": "7:people",
+            "title": "몇 명?",
+            "lines": [],
+            "options": {"1명": "1명", "2명": "2명"},
+            "fields": {},
+            "picks": [],
+        }
     ]
-    answer = {"question_id": "7:people", "answer": "2명"}
+    answer = {"question": "7:people", "answer": "2명"}
     assert client.post(f"{url}/trigger", json=answer).status_code == 202
     check(client.post(f"{url}/trigger", json=answer), 422, "INVALID_INPUT")
     assert client.get(f"{url}/questions").json() == [
-        {"id": "7:memo", "text": "메모?", "choices": []}
+        {
+            "id": "7:memo",
+            "title": "메모?",
+            "lines": [],
+            "options": {},
+            "fields": {},
+            "picks": [],
+        }
     ]
 
 

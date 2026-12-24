@@ -779,7 +779,7 @@ def _ask(runner, installation, openai, text, **change):
 
 def _reply(runner, installation, answer):
     [asked] = runner.questions(installation)
-    runner.submit(installation, {"question_id": asked["id"], "answer": answer})
+    runner.submit(installation, {"question": asked["id"], "answer": answer})
 
 
 BARE = "투룸 전세"  # LLM이 아래에서 비우는 값은 글에도 없다
@@ -792,7 +792,7 @@ def test_answers_are_collected_then_checked_once(
     text = "투룸 전세 2억 9천 햇살 010-1234-5678"
     first, [asked] = _ask(runner, installation, openai, text, **NOTHING_BUT_DEPOSIT)
     assert get_run(session, first).status == S.SKIPPED
-    assert "번지" in asked["text"] and "햇살" not in asked["text"]
+    assert "번지" in asked["title"] and "햇살" not in asked["title"]
 
     _reply(runner, installation, "OO동 123-4")
     assert runner.run_pending(installation) == []  # 다 모이기 전에는 실행하지 않는다
@@ -859,12 +859,12 @@ def test_wrong_and_old_answers_change_nothing(runner, openai, installation):
         (3, "1자 이상"),
     ):
         with pytest.raises(InvalidInput, match=message):
-            runner.submit(installation, {"question_id": asked["id"], "answer": answer})
+            runner.submit(installation, {"question": asked["id"], "answer": answer})
     assert runner.questions(installation) == [asked]
 
-    same = {"question_id": asked["id"], "answer": "빌라"}
+    same = {"question": asked["id"], "answer": "빌라"}
     runner.submit(installation, same)
-    for payload in (same, {**same, "question_id": "x"}, {**same, "question_id": None}):
+    for payload in (same, {**same, "question": "x"}, {**same, "question": None}):
         with pytest.raises(InvalidInput, match="지금 묻는"):
             runner.submit(installation, payload)
     [following] = runner.questions(installation)
@@ -876,7 +876,7 @@ def test_answer_from_other_installation_is_refused(runner, openai, install):
     _, [asked] = _ask(runner, mine, openai, "OO동 123-4 전세 2억 9천", area_m2=None)
 
     with pytest.raises(InvalidInput):
-        runner.submit(other, {"question_id": asked["id"], "answer": "49㎡"})
+        runner.submit(other, {"question": asked["id"], "answer": "49㎡"})
     assert runner.questions(other) == []
 
 
@@ -901,7 +901,7 @@ def test_amount_in_korean_words_is_asked(runner, openai, installation):
         "OO동 123-4 빌라 전용 49 전세 이억",
         deposit_manwon=None,
     )
-    assert "보증금" in asked["text"] and asked["choices"] == []
+    assert "보증금" in asked["title"] and asked["options"] == {}
 
 
 def test_retry_button_and_resubmit_do_not_collide(
