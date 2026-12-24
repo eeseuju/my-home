@@ -6,15 +6,16 @@ from datetime import datetime, timedelta
 import pytest
 from pydantic import ValidationError
 from requests import Response
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import DataError
 
 from globee.adapters.llm import OpenAILLM
 from globee.agents.dog import DogAgent, DogConfig
-from globee.agents.dog.models import DogListing, DogTradeMonth
-from globee.agents.dog.rules import SEOUL
+from globee.agents.dog.models import DogCheck, DogListing, DogTradeMonth
+from globee.agents.dog.rules import SEOUL, listing_key
 from globee.core import retry
 from globee.core.contract import Action
+from globee.core.db import migrate
 from globee.core.errors import InvalidInput, LookupUnavailable
 from globee.core.models import Audit
 from globee.core.runner import Runner
@@ -643,3 +644,97 @@ def test_values_not_in_listing_are_emptied(runner, installation):
     [run_id] = runner.run_pending(installation)
 
     assert "전용면적 모름 · 층 모름" in runner.card(run_id)["summary"][0]
+
+
+def _checks(session):
+    return session.scalars(select(DogCheck).order_by(DogCheck.checked_at)).all()
+
+
+@pytest.mark.parametrize(
+    ("price", "jibun", "grade", "ratio"),
+    [
+        (31000, "123-4", "🔴", 93.5),
+        (38000, "123-4", "🟡", 76.3),
+        (60000, "123-4", "🟢", 48.3),
+        (31000, "999", "⚪", None),
+    ],
+)
+def test_check_is_saved_for_every_grade(
+    session, runner, public, installation, price, jibun, grade, ratio
+):
+    public.trades = [public.trade(price, jibun=jibun)]
+    run_id, _ = _card(runner, installation)
+
+    [check] = _checks(session)
+    assert (check.run_id, check.installation_id) == (run_id, installation)
+    assert check.listing_id == session.scalar(select(DogListing.id))
+    assert check.grade.startswith(grade) and check.ratio == ratio
+    assert check.info["address"] == "OO동 123-4"
+    if ratio is None:
+        assert "부족" in check.verdict["reason"]
+    else:
+        assert check.verdict["price"] == price and check.verdict["count"] == 1
+        assert check.verdict["low"] < ratio < check.verdict["high"]
+
+
+def test_check_stays_after_reject_without_raw_text(session, runner, installation):
+    run_id, _ = _card(runner, installation, TEXT + " 햇살 가득 010-1234-5678")
+    runner.decide(run_id, approved=False, by="user-1")
+
+    [check] = _checks(session)
+    saved = json.dumps([check.info, check.verdict], ensure_ascii=False)
+    for secret in ("햇살", "1234-5678", "OO빌라"):
+        assert secret not in saved
+
+
+def test_rerun_adds_a_row_and_same_run_keeps_one(session, runner, installation):
+    run_id, _ = _card(runner, installation)
+    # 저장한 뒤 체크포인트 전에 꺼져 노드가 다시 도는 경우
+    agent = runner.agents["dog"]
+    item = {"business_key": listing_key(TEXT), "attempt": 1}
+    agent_ctx = runner._load(installation)[1]
+    agent._save_check(
+        agent_ctx, item, grade="⚪ 근거 부족", ratio=None, info={}, verdict={}
+    )
+    [check] = _checks(session)
+    assert (check.run_id, check.grade) == (run_id, "⚪ 근거 부족")
+
+    _set_saved_start(runner, datetime(2020, 1, 1, tzinfo=SEOUL))
+    assert runner.decide(run_id, approved=True, by="user-1") == S.FAILED
+    second, _ = _card(runner, installation)
+    assert {c.run_id for c in _checks(session)} == {run_id, second}
+
+
+@pytest.mark.parametrize(
+    "change", [{"monthly_rent_manwon": 50}, {"deposit_manwon": None}]
+)
+def test_skipped_listing_has_no_check(session, runner, openai, installation, change):
+    openai.answer = {**INFO, **change}
+    runner.submit(installation, {"text": TEXT + " 월세 50"})
+    [run_id] = runner.run_pending(installation)
+
+    assert get_run(session, run_id).status == S.SKIPPED
+    assert _checks(session) == []
+
+
+def test_failed_judging_has_no_check(session, runner, public, installation):
+    public.broken = public.response("", 503)
+    runner.submit(installation, {"text": TEXT})
+    runner.run_pending(installation)
+
+    assert _checks(session) == []
+
+
+def test_deleting_listing_is_not_blocked(session, runner, installation):
+    _card(runner, installation)
+    session.execute(update(DogListing).values(raw_text=""))
+    session.execute(delete(DogListing))
+
+    assert _checks(session) == []
+
+
+def test_only_new_sql_is_applied_to_existing_db(session):
+    session.execute(text("drop table dog_checks"))
+    session.execute(text("delete from schema_migrations where name like '%/004_%'"))
+
+    assert migrate(session.connection()) == ["agents/dog/sql/004_dog_checks.sql"]

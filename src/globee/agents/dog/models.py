@@ -39,3 +39,20 @@ class DogTradeMonth(Base):
     ym: Mapped[str] = mapped_column(primary_key=True)
     trades: Mapped[list] = mapped_column(JSONB)
     fetched_at: Mapped[datetime] = mapped_column(server_default=NOW)
+
+
+class DogCheck(Base):
+    """검사 결과. 실행 하나에 한 줄이다. 원문은 넣지 않는다."""
+
+    __tablename__ = "dog_checks"
+
+    run_id: Mapped[UUID] = mapped_column(ForeignKey("runs.id"), primary_key=True)
+    installation_id: Mapped[UUID] = mapped_column(ForeignKey("agent_installations.id"))
+    listing_id: Mapped[UUID] = mapped_column(
+        ForeignKey("dog_listings.id", ondelete="CASCADE")
+    )
+    grade: Mapped[str]
+    ratio: Mapped[float | None]
+    info: Mapped[dict] = mapped_column(JSONB)
+    verdict: Mapped[dict] = mapped_column(JSONB)
+    checked_at: Mapped[datetime] = mapped_column(server_default=NOW)

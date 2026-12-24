@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from globee.adapters.google_calendar import GoogleCalendar, open_calendar
 from globee.adapters.llm import OpenAILLM, open_llm
 from globee.adapters.public_data import TRADE_APIS, PublicData, open_public_data
-from globee.agents.dog.models import DogListing
+from globee.agents.dog.models import DogCheck, DogListing
 from globee.agents.dog.rules import (
     HISTORY,
     SEOUL,
@@ -223,6 +223,31 @@ class DogAgent:
             "scope": scope,
         }
 
+    def _save_check(self, ctx: PlatformContext, item: dict, **result: Any) -> None:
+        """이번 실행의 검사 결과를 남긴다. 노드가 다시 돌면 같은 줄을 고쳐 쓴다."""
+        with self.db() as session:
+            run_id, listing_id = session.execute(
+                select(Run.id, DogListing.id)
+                .join(
+                    DogListing,
+                    (DogListing.installation_id == Run.installation_id)
+                    & (DogListing.business_key == Run.business_key),
+                )
+                .where(
+                    Run.installation_id == UUID(ctx.installation_id),
+                    Run.business_key == item["business_key"],
+                    Run.attempt == item["attempt"],
+                )
+            ).one()
+            session.merge(
+                DogCheck(
+                    run_id=run_id,
+                    installation_id=UUID(ctx.installation_id),
+                    listing_id=listing_id,
+                    **result,
+                )
+            )
+
     def build_graph(self, ctx: PlatformContext) -> StateGraph:
         config: DogConfig = ctx.config
 
@@ -275,6 +300,15 @@ class DogAgent:
                 overlap = bool(self.calendar().busy(start, end))
             except LookupUnavailable:  # 판정은 보여 준다. 만들기 직전에 다시 확인한다
                 overlap = None
+            # 승인하기 전에 남긴다. 거절해도 결과는 다시 볼 수 있다
+            self._save_check(
+                ctx,
+                state["item"],
+                grade=grade,
+                ratio=ratio,
+                info=info,
+                verdict=verdict,
+            )
             return {
                 "grade": grade,
                 "ratio": ratio,
