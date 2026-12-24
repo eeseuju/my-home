@@ -1,0 +1,192 @@
+"""Discord 웹훅으로 글 올리기, 조회, 삭제. 문서: https://docs.discord.com/developers/resources/webhook
+
+웹훅 주소가 곧 비밀번호다. 주소와 글 내용은 오류 메시지와 로그에 넣지 않는다.
+"""
+
+import logging
+import os
+import re
+from collections.abc import Callable
+from contextlib import AbstractContextManager
+from uuid import UUID
+
+from requests import RequestException, Response, Session
+from sqlalchemy import delete, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session as DbSession
+
+from globee.core.contract import Action
+from globee.core.db import transaction
+from globee.core.errors import LookupUnavailable, RejectedError, ResultUnknownError
+from globee.core.models import MessagePost
+
+READ_TIMEOUT = 10
+WRITE_TIMEOUT = 15
+MAX_CONTENT = 2000
+WEBHOOK_URL = re.compile(
+    r"https://((ptb|canary)\.)?discord(app)?\.com/api/(v\d+/)?webhooks/\d+/[\w-]+/?"
+)
+UNKNOWN_MESSAGE = 10008  # 웹훅이 없으면 10015라서 구분된다
+
+
+def _hide_webhook(record: logging.LogRecord) -> bool:
+    """urllib3는 요청 경로를 로그에 적는다. 그 안의 웹훅 토큰을 가린다."""
+    message = record.getMessage()
+    if "/webhooks/" in message:
+        record.msg = re.sub(r"/webhooks/[^\s\"')]+", "/webhooks/***", message)
+        record.args = ()
+    return True
+
+
+for _name in ("urllib3.connectionpool", "urllib3.connection"):
+    logging.getLogger(_name).addFilter(_hide_webhook)
+
+
+class Discord:
+    def __init__(
+        self,
+        session: Session,
+        webhook_url: str,
+        db: Callable[[], AbstractContextManager[DbSession]] = transaction,
+    ) -> None:
+        self.session = session
+        self.url = webhook_url.rstrip("/")
+        self.db = db
+
+    def post(self, data: dict, marker: str) -> str:
+        """data: content"""
+        content = data.get("content")
+        if not isinstance(content, str) or not content.strip():
+            raise RejectedError("올릴 글이 비어 있습니다")
+        if len(content) > MAX_CONTENT:
+            raise RejectedError(f"글이 {MAX_CONTENT}자를 넘습니다")
+
+        # 보내기 전에 "보내는 중"을 먼저 저장한다. 표식이 PK라서 한쪽만 적을 수 있다
+        with self.db() as db:
+            claimed = db.scalar(
+                insert(MessagePost)
+                .values(
+                    marker=marker,
+                    run_id=UUID(marker.split(":")[0]),
+                    status="sending",
+                )
+                .on_conflict_do_nothing(index_elements=["marker"])
+                .returning(MessagePost.marker)
+            )
+        if not claimed:
+            with self.db() as db:
+                before = db.get(MessagePost, marker)
+            if before and before.status == "sent" and before.message_id:
+                return before.message_id
+            raise ResultUnknownError("같은 글을 보내는 중이거나 결과를 모릅니다")
+
+        response = self._send(
+            "POST",
+            self.url,
+            WRITE_TIMEOUT,
+            params={"wait": "true"},  # 올라간 메시지의 ID를 받는다
+            json={"content": content, "allowed_mentions": {"parse": []}},
+        )
+        # 결과를 모르면 "보내는 중"을 남기고 다시 보내지 않는다
+        unknown = "글이 올라갔는지 알 수 없습니다"
+        if response is None:
+            raise ResultUnknownError(unknown)
+        if 300 <= response.status_code < 500:  # 분명한 거절. 429도 올라가지 않았다
+            with self.db() as db:
+                db.execute(delete(MessagePost).where(MessagePost.marker == marker))
+            raise RejectedError(f"글 올리기 거절: {response.status_code}")
+        message_id = _message_id(response)
+        if message_id is None:
+            raise ResultUnknownError(unknown)
+
+        try:
+            with self.db() as db:
+                db.execute(
+                    update(MessagePost)
+                    .where(MessagePost.marker == marker)
+                    .values(status="sent", message_id=message_id)
+                )
+        except SQLAlchemyError:  # "보내는 중"이 남아 있어 다시 보내지 않는다
+            raise ResultUnknownError("올렸지만 기록하지 못했습니다") from None
+        return message_id
+
+    def find(self, marker: str) -> str | None:
+        with self.db() as db:
+            post = db.get(MessagePost, marker)
+        if post is None:
+            return None
+        if post.status != "sent":
+            raise LookupUnavailable("글이 올라갔는지 확인할 수 없습니다")
+        return post.message_id
+
+    def exists(self, external_id: str) -> bool:
+        url = f"{self.url}/messages/{external_id}"
+        for _ in range(3):  # 처음 1번 + 다시 2번
+            response = self._send("GET", url, READ_TIMEOUT)
+            if response is not None and response.status_code != 429:
+                break
+        else:
+            raise LookupUnavailable("Discord를 조회할 수 없습니다")
+        if _is_missing_message(response):
+            return False
+        if _message_id(response) is None:  # 웹훅이 없는 404도 여기다
+            raise LookupUnavailable(f"글 조회 실패: {response.status_code}")
+        return True
+
+    def delete(self, external_id: str) -> None:
+        url = f"{self.url}/messages/{external_id}"
+        response = self._send("DELETE", url, WRITE_TIMEOUT)
+        if response is None:
+            raise ResultUnknownError("글이 지워졌는지 알 수 없습니다")
+        if response.status_code != 204 and not _is_missing_message(response):
+            raise RejectedError(f"글 삭제 거절: {response.status_code}")
+
+    def post_message_action(self) -> Action:
+        return Action(
+            name="discord.post_message",
+            do=self.post,
+            undo=self.delete,
+            verify=self.exists,
+            find_existing=self.find,
+        )
+
+    def _send(self, method: str, url: str, timeout: int, **kwargs) -> Response | None:
+        """결과를 알 수 없으면(응답 없음, Discord 쪽 오류) None."""
+        try:
+            # 다른 주소로 따라가면 POST가 GET으로 바뀌어, 안 올리고도 성공처럼 보인다
+            response = self.session.request(
+                method, url, timeout=timeout, allow_redirects=False, **kwargs
+            )
+        except RequestException:  # 이 예외에는 웹훅 주소가 들어 있어 밖으로 내지 않는다
+            return None
+        return None if response.status_code >= 500 else response
+
+
+def _message_id(response: Response) -> str | None:
+    """200으로 받은 메시지의 ID. 읽을 수 없으면 None."""
+    if response.status_code != 200:
+        return None
+    try:
+        message_id = response.json()["id"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return message_id if isinstance(message_id, str) and message_id else None
+
+
+def _is_missing_message(response: Response) -> bool:
+    if response.status_code != 404:
+        return False
+    try:
+        return response.json()["code"] == UNKNOWN_MESSAGE
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
+def open_discord(name: str) -> Discord:
+    """name: dog, workout, fridge. DISCORD_WEBHOOK_<NAME>을 읽는다."""
+    key = f"DISCORD_WEBHOOK_{name.upper()}"
+    url = os.environ.get(key, "")
+    if not WEBHOOK_URL.fullmatch(url):  # 보내기 전에 막아야 "결과 모름"이 되지 않는다
+        raise RejectedError(f"{key}가 없거나 Discord 웹훅 주소가 아닙니다")
+    return Discord(Session(), url)
