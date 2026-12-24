@@ -8,7 +8,7 @@ from uuid import UUID
 
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -19,6 +19,7 @@ from globee.core.contract import Action, ApprovalCard, PlatformContext, Step
 from globee.core.db import transaction
 from globee.core.errors import InvalidInput, RejectedError
 from globee.core.models import Run
+from globee.core.states import RunStatus
 
 # shortcut: 어떤 글을 넣어도 이 가상 매물로 판정한다. U10(글 읽기), U11(실거래가)에서 바꾼다
 SAMPLE: dict[str, Any] = {
@@ -26,6 +27,12 @@ SAMPLE: dict[str, Any] = {
     "deposit": 29000,  # 만원
     "prices": [30500, 31000, 31000, 32000],  # 같은 지번의 매매 거래, 만원
 }
+
+_THIS_ATTEMPT = (  # 매물의 이번 시도로 만든 실행
+    Run.installation_id == DogListing.installation_id,
+    Run.business_key == DogListing.business_key,
+    Run.attempt == DogListing.attempt,
+)
 
 
 class DogConfig(BaseModel):
@@ -80,17 +87,27 @@ class DogAgent:
                 .values(**key, raw_text=text, visit_at=visit_at)
                 .on_conflict_do_nothing(index_elements=list(key))
             )
+            # 이번 시도가 실패했을 때만 다시 실행한다. 거절이나 성공은 그대로 둔다
+            session.execute(
+                update(DogListing)
+                .where(
+                    DogListing.installation_id == key["installation_id"],
+                    DogListing.business_key == key["business_key"],
+                    select(Run.id)
+                    .where(*_THIS_ATTEMPT, Run.status == RunStatus.FAILED)
+                    .exists(),
+                )
+                .values(attempt=DogListing.attempt + 1, visit_at=visit_at)
+                .execution_options(synchronize_session=False)
+            )
             listing_id = session.scalar(select(DogListing.id).filter_by(**key))
         return str(listing_id)
 
     def collect(self, ctx: PlatformContext) -> list[dict]:
-        already_run = select(Run.id).where(
-            Run.installation_id == DogListing.installation_id,
-            Run.business_key == DogListing.business_key,
-        )
+        already_run = select(Run.id).where(*_THIS_ATTEMPT)
         with self.db() as session:
             rows = session.execute(
-                select(DogListing.business_key, DogListing.visit_at)
+                select(DogListing.business_key, DogListing.visit_at, DogListing.attempt)
                 .where(
                     DogListing.installation_id == UUID(ctx.installation_id),
                     ~already_run.exists(),
@@ -101,6 +118,7 @@ class DogAgent:
             {
                 "business_key": row.business_key,
                 "visit_at": row.visit_at and row.visit_at.isoformat(),
+                "attempt": row.attempt,
             }
             for row in rows
         ]

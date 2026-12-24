@@ -102,6 +102,48 @@ def test_visit_passed_while_waiting(
     assert calendar.events == {}
 
 
+def test_failed_listing_runs_again_when_sent_again(
+    session, monkeypatch, runner, calendar, installation
+):
+    def fail_once():
+        with monkeypatch.context() as m:
+            past = datetime(2020, 1, 1, tzinfo=SEOUL)
+            m.setattr("globee.agents.dog.visit_time", lambda now, wanted: past)
+            [run_id] = runner.run_pending(installation)
+        assert runner.decide(run_id, approved=True, by="user-1") == S.FAILED
+        return run_id
+
+    listing = runner.submit(installation, {"text": TEXT})
+    first = fail_once()
+    assert runner.run_pending(installation) == []  # 스케줄이 저절로 다시 하지 않는다
+
+    visit = (datetime.now(SEOUL) + timedelta(days=3)).replace(microsecond=0)
+    again = {"text": TEXT, "visit_at": visit.isoformat()}
+    assert runner.submit(installation, again) == listing
+    runner.submit(installation, again)  # 두 번 눌러도 한 번만 다시 한다
+    [second] = runner.run_pending(installation)
+    assert second != first
+    assert get_run(session, second).attempt == 2
+
+    assert runner.decide(second, approved=True, by="user-1") == S.SUCCEEDED
+    [event] = calendar.events.values()
+    assert datetime.fromisoformat(event["start"]) == visit
+
+    runner.submit(installation, again)
+    assert runner.run_pending(installation) == []  # 성공한 뒤에는 다시 하지 않는다
+
+
+@pytest.mark.parametrize("status", [s for s in S if s != S.FAILED])
+def test_only_failed_listing_runs_again(session, runner, installation, status):
+    runner.submit(installation, {"text": TEXT})
+    [run_id] = runner.run_pending(installation)
+    get_run(session, run_id).status = status
+    session.flush()
+
+    runner.submit(installation, {"text": TEXT})
+    assert runner.run_pending(installation) == []
+
+
 @pytest.mark.parametrize(
     "payload",
     [
