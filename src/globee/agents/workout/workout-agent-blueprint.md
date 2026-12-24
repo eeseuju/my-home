@@ -443,6 +443,7 @@ erDiagram
     string raw_text "벤치 5x5 60"
     date done_on
     string parse_status "pending, ok, needs_review"
+    timestamptz created_at "기록한 시각. done_on과 다를 수 있음"
   }
   WORKOUT_SESSION_ITEMS {
     uuid log_id FK
