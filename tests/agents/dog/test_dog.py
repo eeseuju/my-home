@@ -17,7 +17,7 @@ from globee.core import retry
 from globee.core.contract import Action
 from globee.core.db import migrate
 from globee.core.errors import InvalidInput, LookupUnavailable
-from globee.core.models import Audit
+from globee.core.models import AgentInstallation, Audit
 from globee.core.runner import Runner
 from globee.core.states import RunStatus as S
 from globee.core.store import get_run
@@ -522,22 +522,13 @@ def test_same_dong_is_never_clear(runner, public, installation):
     assert card["summary"][2].startswith("같은 동 시세라")
 
 
-@pytest.mark.parametrize(
-    ("change", "reason"),
-    [
-        ({"house_type": "단독다가구"}, "아파트, 연립"),
-        ({"house_type": "모름"}, "아파트, 연립"),
-        ({"area_m2": None}, "전용면적"),
-        ({"address": "OO동"}, "번지"),
-    ],
-)
-def test_not_enough_in_listing_calls_nothing(
-    runner, openai, public, installation, change, reason
+def test_house_that_cannot_be_priced_calls_nothing(
+    runner, openai, public, installation
 ):
-    openai.answer = {**INFO, **change}
-    _, card = _card(runner, installation)
+    openai.answer = {**INFO, "house_type": "단독다가구", "area_m2": None}
+    _, card = _card(runner, installation, "OO동 123-4 OO빌라 다가구, 전세 2억 9천")
     assert card["title"].startswith("⚪")
-    assert reason in card["summary"][1]
+    assert "아파트, 연립" in card["summary"][1]
     assert public.calls == []
 
 
@@ -639,13 +630,6 @@ def test_paused_before_price_was_added(runner, calendar, installation):
     assert "계산하지 못했어요" in event["description"]
 
 
-def test_values_not_in_listing_are_emptied(runner, installation):
-    runner.submit(installation, {"text": "OO동 123-4 OO빌라 투룸, 전세 2억 9천"})
-    [run_id] = runner.run_pending(installation)
-
-    assert "전용면적 모름 · 층 모름" in runner.card(run_id)["summary"][0]
-
-
 def _checks(session):
     return session.scalars(select(DogCheck).order_by(DogCheck.checked_at)).all()
 
@@ -738,3 +722,222 @@ def test_only_new_sql_is_applied_to_existing_db(session):
     session.execute(text("delete from schema_migrations where name like '%/004_%'"))
 
     assert migrate(session.connection()) == ["agents/dog/sql/004_dog_checks.sql"]
+
+
+def test_records_show_latest_check_per_listing(session, runner, installation):
+    first, _ = _card(runner, installation, TEXT + " 햇살 010-1234-5678")
+    runner.decide(first, approved=False, by="user-1")
+    second, _ = _card(runner, installation, TEXT + " 두 번째")
+    _set_saved_start(runner, datetime(2020, 1, 1, tzinfo=SEOUL))
+    runner.decide(second, approved=True, by="user-1")  # FAILED
+    again, _ = _card(runner, installation, TEXT + " 두 번째")
+    # 시험은 한 트랜잭션이라 시각이 같다. 마지막 검사를 뒤로 민다
+    session.execute(
+        update(DogCheck)
+        .where(DogCheck.run_id == again)
+        .values(checked_at=func.now() + timedelta(seconds=1))
+    )
+
+    workspace = session.scalar(select(AgentInstallation.workspace_id))
+    found, failed = runner.records(workspace)
+
+    assert failed == []
+    assert {record["id"] for record in found} == {str(first), str(again)}
+    assert found[0]["title"] == "OO동 · 전세 29,000만 원"
+    assert found[0]["status"] == "🔴 위험"
+    assert found[0]["summary"] == "전세가율 93.5% (참고용)"
+    assert "법률 판단이 아니에요" in found[0]["items"][-1]
+    shown = str(found)
+    for secret in ("123-4", "햇살", "1234-5678", "OO빌라"):
+        assert secret not in shown
+
+
+def test_records_count_listings_not_runs(session, runner, installation):
+    for n in range(51):
+        runner.submit(installation, {"text": f"{TEXT} {n}번"})
+    runner.run_pending(installation)
+    agent = runner.agents["dog"]
+
+    assert len(agent.records(runner._load(installation)[1])) == 50
+
+
+def test_record_of_unknown_has_reason(session, runner, public, installation):
+    public.trades = []
+    _card(runner, installation)
+    [record] = runner.agents["dog"].records(runner._load(installation)[1])
+
+    assert record.status.startswith("⚪") and "부족" in record.items[0]
+
+
+def _ask(runner, installation, openai, text, **change):
+    """글을 넣고 실행한 뒤 (실행 ID, 질문 목록)."""
+    openai.answer = {**INFO, "building_name": None, **change}
+    runner.submit(installation, {"text": text})
+    [run_id] = runner.run_pending(installation)
+    return run_id, runner.questions(installation)
+
+
+def _reply(runner, installation, answer):
+    [asked] = runner.questions(installation)
+    runner.submit(installation, {"question_id": asked["id"], "answer": answer})
+
+
+BARE = "투룸 전세"  # LLM이 아래에서 비우는 값은 글에도 없다
+NOTHING_BUT_DEPOSIT = dict(address=None, area_m2=None, house_type=None, floor=None)
+
+
+def test_answers_are_collected_then_checked_once(
+    session, runner, openai, calendar, installation
+):
+    text = "투룸 전세 2억 9천 햇살 010-1234-5678"
+    first, [asked] = _ask(runner, installation, openai, text, **NOTHING_BUT_DEPOSIT)
+    assert get_run(session, first).status == S.SKIPPED
+    assert "번지" in asked["text"] and "햇살" not in asked["text"]
+
+    _reply(runner, installation, "OO동 123-4")
+    assert runner.run_pending(installation) == []  # 다 모이기 전에는 실행하지 않는다
+    _reply(runner, installation, "빌라")
+    _reply(runner, installation, "49㎡")
+    assert runner.questions(installation) == []
+    [run_id] = runner.run_pending(installation)
+
+    card = runner.card(run_id)
+    assert card["title"] == "🔴 위험 · OO동 · 전세 29,000만 원"
+    assert card["summary"][0] == (
+        "읽은 값: 주소 OO동 123-4(직접 입력) · 보증금 29,000만 원"
+        " · 전용면적 49㎡(직접 입력) · 층 모름 · 집 종류 빌라(직접 입력)"
+    )
+    assert len(openai.sent) == 1  # 다시 읽지 않는다
+    assert get_run(session, run_id).attempt == 2
+    [record] = runner.agents["dog"].records(runner._load(installation)[1])
+    assert record.items[-2] == "직접 입력: 주소, 집 종류, 전용면적"
+    assert "123-4" not in str(record)
+    assert runner.decide(run_id, approved=True, by="user-1") == S.SUCCEEDED
+    [event] = calendar.events.values()
+    assert "123-4" not in event["title"] + event["description"]
+
+
+@pytest.mark.parametrize(
+    ("text", "change", "reason", "asked_after"),
+    [
+        ("OO동 전세 2억 9천 빌라 전용 49", {"address": "OO동"}, "번지를 몰라", 0),
+        ("OO동 123-4 투룸 전세 2억 9천", {"house_type": "모름"}, "집 종류를 몰라", 0),
+        ("OO동 123-4 빌라 49㎡ 전세 2억 9천", {"area_m2": None}, "전용면적을 몰라", 0),
+    ],
+)
+def test_dont_know_ends_as_unknown(
+    runner, openai, public, installation, text, change, reason, asked_after
+):
+    _ask(runner, installation, openai, text, **change)
+    _reply(runner, installation, "모르겠어요")
+    assert len(runner.questions(installation)) == asked_after
+    [run_id] = runner.run_pending(installation)
+
+    card = runner.card(run_id)
+    assert card["title"].startswith("⚪") and reason in card["summary"][1]
+    assert public.calls == []
+
+
+def test_unknown_deposit_is_not_checked(session, runner, openai, installation):
+    _ask(runner, installation, openai, "OO동 123-4 빌라 전세", deposit_manwon=None)
+    _reply(runner, installation, "모르겠어요")
+
+    assert runner.questions(installation) == []
+    assert runner.run_pending(installation) == []
+    assert _checks(session) == []
+
+
+def test_wrong_and_old_answers_change_nothing(runner, openai, installation):
+    text = "OO동 123-4 투룸 전세 2억 9천"
+    _, [asked] = _ask(
+        runner, installation, openai, text, house_type="모름", area_m2=None
+    )
+
+    for answer, message in (
+        ("주택", "골라 주세요"),
+        (" ", "1자 이상"),
+        (3, "1자 이상"),
+    ):
+        with pytest.raises(InvalidInput, match=message):
+            runner.submit(installation, {"question_id": asked["id"], "answer": answer})
+    assert runner.questions(installation) == [asked]
+
+    same = {"question_id": asked["id"], "answer": "빌라"}
+    runner.submit(installation, same)
+    for payload in (same, {**same, "question_id": "x"}, {**same, "question_id": None}):
+        with pytest.raises(InvalidInput, match="지금 묻는"):
+            runner.submit(installation, payload)
+    [following] = runner.questions(installation)
+    assert following["id"] != asked["id"]
+
+
+def test_answer_from_other_installation_is_refused(runner, openai, install):
+    mine, other = install(agent="dog"), install("남의 집", agent="dog")
+    _, [asked] = _ask(runner, mine, openai, "OO동 123-4 전세 2억 9천", area_m2=None)
+
+    with pytest.raises(InvalidInput):
+        runner.submit(other, {"question_id": asked["id"], "answer": "49㎡"})
+    assert runner.questions(other) == []
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"monthly_rent_manwon": 50, "area_m2": None},
+        {**NOTHING_BUT_DEPOSIT, "deposit_manwon": None},  # 급매 연락주세요
+    ],
+)
+def test_rent_and_non_listing_are_not_asked(runner, openai, installation, change):
+    _, asked = _ask(runner, installation, openai, "급매 연락주세요 월세 50", **change)
+
+    assert asked == []
+
+
+def test_amount_in_korean_words_is_asked(runner, openai, installation):
+    _, [asked] = _ask(
+        runner,
+        installation,
+        openai,
+        "OO동 123-4 빌라 전용 49 전세 이억",
+        deposit_manwon=None,
+    )
+    assert "보증금" in asked["text"] and asked["choices"] == []
+
+
+def test_retry_button_and_resubmit_do_not_collide(
+    session, runner, openai, public, installation
+):
+    text = "OO동 123-4 빌라 전세 2억 9천"
+    _ask(runner, installation, openai, text, area_m2=None)
+    listing = runner.submit(installation, {"text": text})  # 묻는 중에 다시 넣기
+    assert runner.run_pending(installation) == []
+
+    _reply(runner, installation, "49㎡")
+    public.broken = public.response("", 503)
+    [failed] = runner.run_pending(installation)
+    assert get_run(session, failed).status == S.FAILED
+    public.broken = None
+    again = runner.retry(failed)  # "다시 실행" 버튼
+    assert get_run(session, again).attempt == 3
+    assert runner.card(again)["title"].startswith("🔴")
+    assert runner.submit(installation, {"text": text}) == listing
+    assert runner.run_pending(installation) == []
+    assert len(openai.sent) == 1
+
+
+def test_answer_after_visit_time_passed_uses_default(
+    session, runner, openai, installation
+):
+    openai.answer = {**INFO, "building_name": None, "area_m2": None}
+    soon = (datetime.now(SEOUL) + timedelta(days=3)).isoformat()
+    runner.submit(
+        installation, {"text": "OO동 123-4 빌라 전세 2억 9천", "visit_at": soon}
+    )
+    runner.run_pending(installation)
+    past = datetime(2020, 1, 1, tzinfo=SEOUL)
+    session.execute(update(DogListing).values(visit_at=past))
+
+    _reply(runner, installation, "49㎡")
+    [run_id] = runner.run_pending(installation)
+
+    assert get_run(session, run_id).status == S.WAITING_APPROVAL
