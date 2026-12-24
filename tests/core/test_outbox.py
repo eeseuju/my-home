@@ -298,6 +298,18 @@ def test_wrong_quiet_hours_is_rejected(hours):
             model(quiet_hours=hours)
 
 
+def test_wrong_default_in_code_does_not_stop_notices(
+    session, agent, runner, sender, install, monkeypatch
+):
+    class Wrong(AgentConfig):
+        quiet_hours: str = "엉터리"
+
+    start(runner, install())
+    monkeypatch.setattr(agent, "config_model", Wrong)
+    runner.send_notifications(NOON)
+    assert len(sender.sent) == 1
+
+
 def test_broken_config_uses_default(session, runner, sender, install):
     installation = install()
     start(runner, installation)

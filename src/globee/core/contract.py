@@ -5,13 +5,16 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, ConfigDict, field_validator
 
 _HHMM = r"([01]\d|2[0-3]):[0-5]\d"
 
 
 class AgentConfig(BaseModel):
     """모든 에이전트 설정의 공통 칸. config_model이 물려받는다."""
+
+    # 에이전트가 코드에 적은 기본값도 검사한다. 안 그러면 틀린 기본값이 그대로 쓰인다
+    model_config = ConfigDict(validate_default=True)
 
     # 알림을 보내지 않는 시간(서울 시각). 비우면 방해 금지가 없다
     quiet_hours: str = "23:00-08:00"
