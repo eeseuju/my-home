@@ -138,7 +138,7 @@
 * [![FastAPI][FastAPI-badge]][FastAPI-url]
 * [![PostgreSQL][Postgres-badge]][Postgres-url] [Neon](https://neon.tech), [SQLAlchemy 2.0](https://docs.sqlalchemy.org/) (드라이버: psycopg)
 * [Pydantic](https://docs.pydantic.dev/): 설정과 LLM 출력 검증
-* 예정: [![React][React-badge]][React-url] [![Three.js][Three-badge]][Three-url] [React Three Fiber](https://r3f.docs.pmnd.rs/), Keycloak, Phoenix
+* 예정: [![React][React-badge]][React-url] [![Three.js][Three-badge]][Three-url] [React Three Fiber](https://r3f.docs.pmnd.rs/), Keycloak
 
 <p align="right">(<a href="#readme-top">맨 위로</a>)</p>
 
