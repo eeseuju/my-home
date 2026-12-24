@@ -111,19 +111,21 @@ def question(question_id: str, field: str, info: dict, text: str) -> Question:
     elif field == "address":
         ask = "번지나 도로명 주소를 알려 주세요 (예: 천호동 123-4)"
     elif field == "house_type":
+        choices = [*HOUSE_LABELS.values(), DONT_KNOW]
         return Question(
             question_id,
             "어떤 집인가요?",
-            [*HOUSE_LABELS.values(), DONT_KNOW],
+            options={choice: choice for choice in choices},
         )
     else:
         hint = " 평형은 보통 공급면적이에요." if "평형" in text else ""
         if found := area_candidates(text):
+            choices = [*found, DONT_KNOW]
             return Question(
                 question_id,
                 f"글의 {', '.join(found)} 중에 전용면적이 있나요?"
                 f" 다르면 직접 적어 주세요.{hint}",
-                [*found, DONT_KNOW],
+                options={choice: choice for choice in choices},
             )
         ask = f"전용면적을 알려 주세요 (예: 49㎡, 15평).{hint}"
     return Question(question_id, f"{ask} 모르면 '{DONT_KNOW}'라고 적어 주세요")

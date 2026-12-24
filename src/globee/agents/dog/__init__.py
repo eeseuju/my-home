@@ -128,7 +128,7 @@ class DogAgent:
         self.db = db
 
     def accept(self, ctx: PlatformContext, payload: dict) -> str:
-        if "question_id" in payload:
+        if "question" in payload:
             return self._answer(ctx, payload)
         text = payload.get("text")
         if not isinstance(text, str) or not text.strip() or len(text) > 5000:
@@ -154,7 +154,7 @@ class DogAgent:
 
     def _answer(self, ctx: PlatformContext, payload: dict) -> str:
         """지금 묻는 질문의 답을 채운다. 다 모이면 다음 attempt로 다시 검사하게 한다."""
-        question_id, answer = payload.get("question_id"), payload.get("answer")
+        question_id, answer = payload.get("question"), payload.get("answer")
         if not isinstance(answer, str) or not answer.strip() or len(answer) > 100:
             raise InvalidInput("답은 1자 이상 100자 이하로 적어 주세요")
         try:
@@ -244,7 +244,7 @@ class DogAgent:
             about = f"{row.created_at.astimezone(SEOUL):%m/%d %H:%M}에 넣은 글"
             if row.info["address"]:
                 about += f" · {dong_address(row.info['address'])}"
-            asked.text = f"[{about}] {asked.text}"
+            asked.title = f"[{about}] {asked.title}"
             found.append(asked)
         return found
 

@@ -5,6 +5,8 @@
 
 import logging
 from collections.abc import Callable
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -39,12 +41,16 @@ def create_scheduler(runner: Runner) -> BackgroundScheduler:
     )
     for agent in runner.agents.values():
         if agent.schedule:
+            kwargs: dict[str, object] = {}
+            if getattr(agent, "run_on_startup", False):
+                kwargs["next_run_time"] = datetime.now(ZoneInfo(TIMEZONE))
             scheduler.add_job(
                 _quietly,
                 # 시간대를 안 주면 스케줄러가 아니라 컴퓨터의 시간대를 쓴다
                 CronTrigger.from_crontab(agent.schedule, timezone=TIMEZONE),
                 args=[runner.run_scheduled, agent.name],
                 id=f"agent:{agent.name}",
+                **kwargs,
             )
     for job in (runner.expire_approvals, runner.close_stale):
         scheduler.add_job(

@@ -62,11 +62,17 @@ class ApprovalCard:
 
 @dataclass
 class Question:
-    """에이전트가 사용자에게 물어볼 다음 질문."""
+    """승인 전에 사용자에게 묻는 것. 답은 trigger와 같은 곳(accept)로 들어온다.
 
-    id: str  # "내 줄 번호:단계"처럼 만든다. 단계가 바뀌거나 다시 물으면 달라져야 한다
-    text: str
-    choices: list[str] = field(default_factory=list)  # 비어 있으면 직접 입력
+    답의 모양: {"question": id, "answer": 고른 값, "fields": {...}, "picks": [...]}
+    """
+
+    id: str  # 같은 질문이면 같은 값. 단계가 바뀌거나 다시 물으면 달라져야 한다
+    title: str
+    lines: list[str] = field(default_factory=list)
+    options: dict[str, str] = field(default_factory=dict)  # 답으로 올 값 -> 버튼 글자
+    fields: dict[str, str] = field(default_factory=dict)  # 직접 적을 칸 이름 -> 설명
+    picks: list[str] = field(default_factory=list)  # 여러 개 고를 수 있는 목록
 
 
 @dataclass
@@ -138,7 +144,7 @@ class Agent(Protocol):
     run_on_accept: bool  # 접수하면 바로 실행할지
     config_model: type[BaseModel]  # 글로브마다 다르게 줄 설정
     # 선택: 중간에 물을 것이 있으면 `questions(self, ctx) -> list[Question]`을 적는다.
-    # 읽기만 한다. 답은 {"question_id": ..., "answer": ...}로 accept에 온다.
+    # 읽기만 한다. 답은 {"question": ..., "answer": ...}로 accept에 온다.
     # accept는 지금 묻고 있는 id의 답만 받고, 아니면 InvalidInput을 낸다
     # 선택: 지난 결과를 보여 주려면 `records(self, ctx) -> list[Record]`를 적는다.
     # 읽기만 한다. 최신순으로 최대 50개를 돌려준다. 꺼진 설치에서도 부른다.

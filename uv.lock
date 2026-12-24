@@ -300,6 +300,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "apscheduler" },
+    { name = "cryptography" },
     { name = "fastapi" },
     { name = "google-auth", extra = ["requests"] },
     { name = "langgraph" },
@@ -326,6 +327,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "apscheduler", specifier = ">=3.11,<4" },
+    { name = "cryptography", specifier = ">=46" },
     { name = "fastapi", specifier = ">=0.168.4" },
     { name = "google-auth", extras = ["requests"], specifier = ">=2.63.7" },
     { name = "langgraph", specifier = ">=1.3.6" },

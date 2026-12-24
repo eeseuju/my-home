@@ -59,8 +59,8 @@ def test_unclear_area_is_asked(text, choices):
     assert keep_grounded(text, ListingInfo()).area_m2 is None
     assert area_candidates(text) == choices
     asked = question("1:1", "area_m2", FULL, text)
-    assert asked.choices == ([*choices, "모르겠어요"] if choices else [])
-    assert choices or "모르겠어요" in asked.text
+    assert list(asked.options) == ([*choices, "모르겠어요"] if choices else [])
+    assert choices or "모르겠어요" in asked.title
 
 
 @pytest.mark.parametrize(

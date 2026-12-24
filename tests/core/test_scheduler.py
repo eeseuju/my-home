@@ -80,6 +80,21 @@ def test_agent_without_schedule_has_no_job():
     assert set(found) == {"expire_approvals", "close_stale"}
 
 
+def test_agent_with_run_on_startup_runs_immediately(monkeypatch):
+    called = threading.Event()
+    agent = scheduled_agent()
+    agent.schedule = "0 * * * *"
+    agent.run_on_startup = True
+    runner = Runner([agent])
+    monkeypatch.setattr(runner, "run_scheduled", lambda name: called.set())
+    scheduler = create_scheduler(runner)
+    scheduler.start()
+    try:
+        assert called.wait(5)
+    finally:
+        scheduler.shutdown()
+
+
 def test_one_failing_job_does_not_stop_the_other(monkeypatch, caplog):
     called = threading.Event()
 

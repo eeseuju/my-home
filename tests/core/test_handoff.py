@@ -201,11 +201,15 @@ def test_only_accept_can_hand_over(monkeypatch, runner, agent, home, work):
 
 def test_answering_a_question_hands_over(session, runner, agent, home, work):
     agent.questions = lambda ctx: [
-        Question("1:where", "어디로?", [t.name for t in ctx.handoff_targets()])
+        Question(
+            "1:where",
+            "어디로?",
+            options={t.name: t.name for t in ctx.handoff_targets()},
+        )
     ]
 
     [question] = runner.questions(home[1])
-    assert question["choices"] == ["회사"]
+    assert list(question["options"]) == ["회사"]
     send(runner, home, targets(runner, home)[0][0])
     assert runs(session, work[1]) == [S.WAITING_APPROVAL]
 

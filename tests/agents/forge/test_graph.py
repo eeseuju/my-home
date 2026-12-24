@@ -1,0 +1,544 @@
+"""제련소 그래프, 승인, 넘기기, 민감정보 보호 시험. 진짜 LLM·외부 API는 부르지 않는다."""
+
+import json
+import logging
+from contextlib import contextmanager
+from dataclasses import asdict
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+from uuid import UUID
+
+import pytest
+from cryptography.fernet import Fernet
+from langgraph.checkpoint.memory import InMemorySaver
+from sqlalchemy import func, select, update
+
+from globee.agents.forge import ForgeAgent, ForgeConfig
+from globee.agents.forge.models import ForgeReport, ForgeSubmission
+from globee.agents.forge.rules import HELP_MESSAGE
+from globee.agents.forge.store import ANSWER_WAIT, RAW_HOURS, SEOUL, STAY, purge
+from globee.core.contract import Action, Handoff, HandoffTarget, PlatformContext
+from globee.core.errors import HandoffRefused, HandoffUnknown, InvalidInput
+from globee.core.models import (
+    Approval,
+    Audit,
+    MessagePost,
+    Outbox,
+    Run,
+    Workspace,
+)
+from globee.core.runner import Runner
+from globee.core.states import RunStatus
+
+RAW_MARKER = "비밀표식문장_XYZ987"
+REPORT_MARKER = "정리표식_ABC123"
+TEXT = f"어제 {RAW_MARKER} 발표 자료를 못 만들었어. 날씨가 흐려서 그랬어."
+
+
+@pytest.fixture(autouse=True)
+def keys(monkeypatch):
+    monkeypatch.setenv("FORGE_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    monkeypatch.setenv("FORGE_HMAC_KEY", "k" * 32)
+
+
+@pytest.fixture
+def db(session):
+    @contextmanager
+    def nested():
+        with session.begin_nested():
+            yield session
+
+    return nested
+
+
+def answer(**changes) -> dict:
+    return {
+        "risk": "none",
+        "checked": [],
+        "labels": [{"no": 1, "kind": "fact"}, {"no": 2, "kind": "excuse"}],
+        "keep": [REPORT_MARKER],
+        "problem": ["발표 준비가 밀림"],
+        "try_next": ["미리 초안 잡기"],
+        "candidates": [{"steps": ["목차 세 줄 적기"]}],
+        "quip": "날씨는 죄가 없어요",
+        "other_globe": 0,
+        **changes,
+    }
+
+
+class FakeLLM:
+    def __init__(self, result=None):
+        self.result = result or answer()
+        self.calls: list[tuple[str, str]] = []
+
+    def __call__(self):
+        return self
+
+    def extract(self, instructions, user_text, schema, *, check=None):
+        self.calls.append((instructions, user_text))
+        parsed = schema.model_validate(self.result)
+        if check and (reason := check(parsed)):
+            raise AssertionError(f"unexpected check failure: {reason}")
+        return parsed
+
+
+class FakeTool:
+    def __init__(self, name: str, busy_slots=None):
+        self.name = name
+        self.created: list[tuple[dict, str]] = []
+        self.deleted: list[str] = []
+        self.busy_slots = busy_slots or []
+
+    def __call__(self):
+        return self
+
+    def busy(self, start, end):
+        return list(self.busy_slots)
+
+    def _do(self, data: dict, marker: str) -> str:
+        ext_id = f"{self.name}-{len(self.created) + 1}"
+        self.created.append((data, marker))
+        return ext_id
+
+    def _undo(self, external_id: str) -> None:
+        self.deleted.append(external_id)
+
+    def _verify(self, external_id: str) -> bool:
+        return external_id not in self.deleted
+
+    def _action(self) -> Action:
+        return Action(
+            name=self.name,
+            do=self._do,
+            undo=self._undo,
+            verify=self._verify,
+            find_existing=lambda marker: None,
+        )
+
+    def create_task_action(self) -> Action:
+        return self._action()
+
+    def create_event_action(self) -> Action:
+        return self._action()
+
+    def post_message_action(self) -> Action:
+        return self._action()
+
+
+def make_runner(db, llm=None, todoist=None, calendar=None, discord=None):
+    llm = llm or FakeLLM()
+    todoist = todoist or FakeTool("todo.create_task")
+    calendar = calendar or FakeTool("calendar.create_event")
+    discord = discord or FakeTool("discord.post_message")
+    agent = ForgeAgent(
+        todoist=todoist, calendar=calendar, discord=discord, llm=llm, db=db
+    )
+    saver = InMemorySaver()
+    runner = Runner([agent], db=db, checkpointer=saver)
+    return (
+        runner,
+        agent,
+        saver,
+        SimpleNamespace(llm=llm, todoist=todoist, calendar=calendar, discord=discord),
+    )
+
+
+def test_submit_approve_execute_and_no_leak(session, db, install, caplog):
+    caplog.set_level(logging.DEBUG)
+    runner, agent, saver, tools = make_runner(db)
+    inst_id = install(agent="forge")
+
+    runner.submit(inst_id, {"text": TEXT})
+    run = session.scalars(select(Run).filter_by(installation_id=inst_id)).one()
+    assert run.status == RunStatus.WAITING_APPROVAL
+    # 승인 전에는 외부 쓰기가 전혀 없어야 한다
+    assert not tools.todoist.created
+    assert not tools.calendar.created
+    assert not tools.discord.created
+
+    card = runner.card(run.id)
+    assert "고지서" in card["title"]
+    assert RAW_MARKER not in json.dumps(card, ensure_ascii=False)
+    assert REPORT_MARKER not in json.dumps(card, ensure_ascii=False)
+
+    status = runner.decide(run.id, approved=True, by="owner")
+    assert status == RunStatus.SUCCEEDED
+    assert len(tools.todoist.created) == 1
+    assert len(tools.calendar.created) == 1
+    assert tools.calendar.created[0][0]["title"] == "제련 실행"
+    assert tools.calendar.created[0][0]["description"] == ""
+    assert len(tools.discord.created) == 1
+    discord_msg = tools.discord.created[0][0]["content"]
+    assert "10분 ×" in discord_msg
+    assert "목차 세 줄 적기" not in discord_msg
+
+    # 원문·정리 표식이 그래프 상태, 공통 테이블, 알림, 로그 어디에도 없어야 한다
+    saved_state = saver.get_tuple({"configurable": {"thread_id": f"forge:{run.id}"}})
+    state_dump = json.dumps(saved_state.checkpoint, default=str, ensure_ascii=False)
+    audit_dump = json.dumps(
+        [
+            {"event": a.event, "detail": a.detail}
+            for a in session.scalars(select(Audit)).all()
+        ],
+        default=str,
+        ensure_ascii=False,
+    )
+    notice_dump = json.dumps(
+        [n.payload for n in session.scalars(select(Outbox)).all()],
+        default=str,
+        ensure_ascii=False,
+    )
+    approval_dump = json.dumps(
+        [
+            {"choice": a.choice, "reason": a.reason}
+            for a in session.scalars(select(Approval)).all()
+        ],
+        ensure_ascii=False,
+    )
+    post_dump = json.dumps(
+        [
+            {"marker": p.marker, "status": p.status}
+            for p in session.scalars(select(MessagePost)).all()
+        ],
+        ensure_ascii=False,
+    )
+    run_dump = json.dumps(
+        [
+            {"errors": r.errors, "external_ids": r.external_ids}
+            for r in session.scalars(select(Run)).all()
+        ],
+        default=str,
+        ensure_ascii=False,
+    )
+    ctx = PlatformContext(
+        workspace_id="", installation_id=str(inst_id), config=ForgeConfig()
+    )
+    records_dump = json.dumps(
+        [asdict(r) for r in agent.records(ctx)],
+        default=str,
+        ensure_ascii=False,
+    )
+    for where, text in [
+        ("checkpoint", state_dump),
+        ("audit", audit_dump),
+        ("outbox", notice_dump),
+        ("approvals", approval_dump),
+        ("message_posts", post_dump),
+        ("runs", run_dump),
+        ("records", records_dump),
+        ("calendar", json.dumps(tools.calendar.created, ensure_ascii=False)),
+        ("discord", discord_msg),
+        ("logs", caplog.text),
+    ]:
+        assert RAW_MARKER not in text, f"{where}에 원문 표식이 남음"
+        assert REPORT_MARKER not in text, f"{where}에 정리 표식이 남음"
+
+
+def test_reject_makes_no_external_writes(session, db, install):
+    runner, _, _, tools = make_runner(db)
+    inst_id = install(agent="forge")
+    runner.submit(inst_id, {"text": TEXT})
+    run = session.scalars(select(Run).filter_by(installation_id=inst_id)).one()
+    assert run.status == RunStatus.WAITING_APPROVAL
+    assert runner.decide(run.id, approved=False, by="owner") == RunStatus.REJECTED
+    assert not tools.todoist.created
+    assert not tools.calendar.created
+    assert not tools.discord.created
+
+
+def test_neutral_todo_title_mode(session, db, install):
+    runner, _, _, tools = make_runner(db)
+    inst_id = install(agent="forge")
+    runner.configure(inst_id, {"todo_title_mode": "neutral"})
+    runner.submit(inst_id, {"text": TEXT})
+    run = session.scalars(select(Run).filter_by(installation_id=inst_id)).one()
+    assert runner.decide(run.id, approved=True, by="owner") == RunStatus.SUCCEEDED
+    assert tools.todoist.created[0][0]["title"] == "제련 1/1"
+
+
+def test_risky_text_rejected_at_accept_without_run(session, db, install):
+    runner, _, _, tools = make_runner(db)
+    inst_id = install(agent="forge")
+    with pytest.raises(InvalidInput) as error:
+        runner.submit(inst_id, {"text": "죽고 싶어"})
+    assert str(error.value) == HELP_MESSAGE
+    assert session.scalar(select(func.count()).select_from(Run)) == 0
+    assert session.scalar(select(func.count()).select_from(ForgeSubmission)) == 0
+    assert not tools.llm.calls
+
+
+def test_llm_risk_possible_skips_silently(session, db, install):
+    llm = FakeLLM(answer(risk="possible", labels=[]))
+    runner, agent, _, tools = make_runner(db, llm=llm)
+    inst_id = install(agent="forge")
+    runner.submit(inst_id, {"text": TEXT})
+    run = session.scalars(select(Run).filter_by(installation_id=inst_id)).one()
+    assert run.status == RunStatus.SKIPPED
+    assert not tools.todoist.created
+    assert session.scalar(select(func.count()).select_from(Outbox)) == 0
+
+    report = session.scalars(select(ForgeReport)).one()
+    ctx = PlatformContext(
+        workspace_id="", installation_id=str(inst_id), config=ForgeConfig()
+    )
+    detail = agent.view(ctx, {"report_id": str(report.id)})
+    assert detail["safety_stop"] is True
+    assert detail["message"] == HELP_MESSAGE
+
+
+def test_no_candidates_skips_silently(session, db, install):
+    runner, _, _, tools = make_runner(db, llm=FakeLLM(answer(candidates=[])))
+    inst_id = install(agent="forge")
+    runner.submit(inst_id, {"text": TEXT})
+    run = session.scalars(select(Run).filter_by(installation_id=inst_id)).one()
+    assert run.status == RunStatus.SKIPPED
+    assert not tools.todoist.created
+
+
+def test_no_free_slot_skips(session, db, install):
+    now = datetime.now(SEOUL)
+    busy = [(now - timedelta(days=1), now + timedelta(days=3))]
+    runner, _, _, tools = make_runner(
+        db, calendar=FakeTool("calendar.create_event", busy_slots=busy)
+    )
+    inst_id = install(agent="forge")
+    runner.submit(inst_id, {"text": TEXT})
+    run = session.scalars(select(Run).filter_by(installation_id=inst_id)).one()
+    assert run.status == RunStatus.SKIPPED
+    assert not tools.todoist.created
+
+
+def test_handoff_flow_and_edge_cases(session, db, install):
+    target_a = HandoffTarget(id="00000000-0000-0000-0000-000000000001", name="업무")
+    target_b = HandoffTarget(id="00000000-0000-0000-0000-000000000002", name="업무")
+    agent = ForgeAgent(
+        todoist=FakeTool("todo.create_task"),
+        calendar=FakeTool("calendar.create_event"),
+        discord=FakeTool("discord.post_message"),
+        llm=FakeLLM(answer(other_globe=1)),
+        db=db,
+    )
+    inst_id = install(agent="forge")
+    # target UUID must exist in workspaces for FK move_target
+    for t in (target_a, target_b):
+        session.add(Workspace(id=UUID(t.id), owner_user_id="owner", name=t.name))
+    session.flush()
+
+    handed: list[tuple[str, dict]] = []
+    outcome: dict[str, Exception | Handoff] = {
+        "result": Handoff(accepted_id="new-1", run_failed=False)
+    }
+
+    def fake_handoff(target_id: str, payload: dict) -> Handoff:
+        handed.append((target_id, payload))
+        result = outcome["result"]
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    ctx = PlatformContext(
+        workspace_id="",
+        installation_id=str(inst_id),
+        config=ForgeConfig(),
+        handoff_targets=lambda: [target_a, target_b],
+        handoff=fake_handoff,
+    )
+    sub_id = agent.accept(ctx, {"text": TEXT})
+    from globee.agents.forge.store import extract
+
+    extract(str(inst_id), sub_id, agent.llm, db, ctx.handoff_targets)
+    qs = agent.questions(ctx)
+    assert len(qs) == 1
+    assert "업무 (0000)" in qs[0].options
+    assert STAY in qs[0].options
+
+    # 1) HandoffRefused -> asked로 돌아가고 대상 비워짐
+    outcome["result"] = HandoffRefused("거절됨")
+    with pytest.raises(HandoffRefused):
+        agent.accept(ctx, {"question": qs[0].id, "answer": "업무 (0000)"})
+    report = session.scalars(select(ForgeReport)).one()
+    session.refresh(report)
+    assert report.move_state == "asked"
+    assert report.move_target is None
+
+    # 2) HandoffUnknown -> 바로 다시 물을 수 있고 "이미 넘어갔을 수 있어요" 안내
+    qs = agent.questions(ctx)
+    outcome["result"] = HandoffUnknown("시간 초과")
+    with pytest.raises(InvalidInput) as err:
+        agent.accept(ctx, {"question": qs[0].id, "answer": "업무 (0000)"})
+    assert "이미 넘어갔을 수 있어요" in str(err.value)
+    qs = agent.questions(ctx)
+    assert len(qs) == 1
+    assert "이미 넘어갔을 수 있어요" in qs[0].title
+    assert list(qs[0].options) == ["업무 (0000)", STAY]
+
+    # 3) 성공 -> 원문/본문 지우고 moved, delete_after=None, purge에서 남음
+    outcome["result"] = Handoff(accepted_id="new-2", run_failed=False)
+    agent.accept(ctx, {"question": qs[0].id, "answer": "업무 (0000)"})
+    session.refresh(report)
+    assert report.move_state == "moved"
+    assert report.body_enc is None
+    assert report.delete_after is None
+    purge(str(inst_id), db)
+    assert session.scalar(select(func.count()).select_from(ForgeReport)) == 1
+
+
+def test_short_text_does_not_propose_handoff(session, db, install):
+    target_id = UUID("00000000-0000-0000-0000-000000000010")
+    session.add(Workspace(id=target_id, owner_user_id="owner", name="개인"))
+    session.flush()
+    inst_id = install(agent="forge")
+    llm = FakeLLM(
+        answer(
+            labels=[
+                {"no": 1, "kind": "fact"},
+                {"no": 2, "kind": "fact"},
+                {"no": 3, "kind": "fact"},
+            ],
+            other_globe=1,
+        )
+    )
+    from globee.agents.forge.store import accept, extract
+
+    ctx = PlatformContext(
+        workspace_id="",
+        installation_id=str(inst_id),
+        config=ForgeConfig(),
+        handoff_targets=lambda: [HandoffTarget(id=str(target_id), name="개인")],
+    )
+    # 10자 이상이지만 문장부호를 뺀 _joined는 10자 미만
+    short_raw = "짧아! 진짜야! 봐!"
+    sub_id = accept(ctx, {"text": short_raw}, db)
+    extract(str(inst_id), sub_id, llm, db, ctx.handoff_targets)
+    report = session.scalars(select(ForgeReport)).one()
+    assert report.move_state is None
+
+
+def test_view_filters_and_errors(session, db, install):
+    runner, agent, _, _ = make_runner(db)
+    inst_id = install(agent="forge")
+    runner.submit(inst_id, {"text": TEXT})
+    report = session.scalars(select(ForgeReport)).one()
+    ctx = PlatformContext(
+        workspace_id="", installation_id=str(inst_id), config=ForgeConfig()
+    )
+    listing = agent.view(ctx, {})
+    assert len(listing["reports"]) == 1
+    assert "notice" in listing
+    detail = agent.view(ctx, {"report_id": str(report.id)})
+    assert detail["quip"] == "날씨는 죄가 없어요"
+    ctx_no_humor = PlatformContext(
+        workspace_id="",
+        installation_id=str(inst_id),
+        config=ForgeConfig(humor="off"),
+    )
+    assert agent.view(ctx_no_humor, {"report_id": str(report.id)})["quip"] == ""
+    with pytest.raises(InvalidInput):
+        agent.view(ctx, {"report_id": "bad-id"})
+    with pytest.raises(InvalidInput):
+        agent.view(ctx, {"kept": "maybe"})
+
+
+def test_schedule_is_hourly_and_purges_at_23_hours(session, db, install):
+    agent = ForgeAgent(
+        todoist=FakeTool("todo.create_task"),
+        calendar=FakeTool("calendar.create_event"),
+        discord=FakeTool("discord.post_message"),
+        llm=FakeLLM(),
+        db=db,
+    )
+    assert agent.schedule == "0 * * * *"
+    inst_id = install(agent="forge")
+    ctx = PlatformContext(
+        workspace_id="", installation_id=str(inst_id), config=ForgeConfig()
+    )
+    sub_id = agent.accept(ctx, {"text": TEXT})
+    session.execute(
+        update(ForgeSubmission)
+        .filter_by(id=UUID(sub_id))
+        .values(created_at=func.now() - timedelta(hours=RAW_HOURS, minutes=5))
+    )
+    agent.collect(ctx)
+    row = session.get(ForgeSubmission, UUID(sub_id), populate_existing=True)
+    assert row.raw_text_enc is None
+
+
+def test_expired_question_can_be_reopened_by_resubmitting(session, db, install):
+    target_id = UUID("00000000-0000-0000-0000-000000000020")
+    session.add(Workspace(id=target_id, owner_user_id="owner", name="업무"))
+    session.flush()
+    inst_id = install(agent="forge")
+    agent = ForgeAgent(
+        todoist=FakeTool("todo.create_task"),
+        calendar=FakeTool("calendar.create_event"),
+        discord=FakeTool("discord.post_message"),
+        llm=FakeLLM(answer(other_globe=1)),
+        db=db,
+    )
+    ctx = PlatformContext(
+        workspace_id="",
+        installation_id=str(inst_id),
+        config=ForgeConfig(),
+        handoff_targets=lambda: [HandoffTarget(id=str(target_id), name="업무")],
+    )
+    sub_id = agent.accept(ctx, {"text": TEXT})
+    from globee.agents.forge.store import extract, pending
+
+    sub = session.get(ForgeSubmission, UUID(sub_id))
+    session.add(
+        Run(
+            installation_id=inst_id,
+            business_key=sub.input_key,
+            attempt=1,
+            status=RunStatus.SKIPPED,
+        )
+    )
+    session.flush()
+    extract(str(inst_id), sub_id, agent.llm, db, ctx.handoff_targets)
+    session.execute(
+        update(ForgeReport).values(
+            move_at=datetime.now(SEOUL) - ANSWER_WAIT - timedelta(minutes=1)
+        )
+    )
+    purge(str(inst_id), db)
+    report = session.scalars(select(ForgeReport)).one()
+    session.refresh(report)
+    assert report.move_state == "stayed"
+    assert pending(str(inst_id), db) == []
+
+    # 같은 글을 다시 내면 attempt가 올라가 다시 처리 대상이 된다
+    assert agent.accept(ctx, {"text": TEXT}) == sub_id
+    items = pending(str(inst_id), db)
+    assert len(items) == 1
+    assert items[0]["attempt"] == 2
+
+
+def test_moved_text_resubmission_raises_invalid_input(session, db, install):
+    target_id = UUID("00000000-0000-0000-0000-000000000030")
+    session.add(Workspace(id=target_id, owner_user_id="owner", name="업무"))
+    session.flush()
+    inst_id = install(agent="forge")
+    agent = ForgeAgent(
+        todoist=FakeTool("todo.create_task"),
+        calendar=FakeTool("calendar.create_event"),
+        discord=FakeTool("discord.post_message"),
+        llm=FakeLLM(answer(other_globe=1)),
+        db=db,
+    )
+    ctx = PlatformContext(
+        workspace_id="",
+        installation_id=str(inst_id),
+        config=ForgeConfig(),
+        handoff_targets=lambda: [HandoffTarget(id=str(target_id), name="업무")],
+        handoff=lambda tid, payload: Handoff(accepted_id="x", run_failed=False),
+    )
+    sub_id = agent.accept(ctx, {"text": TEXT})
+    from globee.agents.forge.store import extract
+
+    extract(str(inst_id), sub_id, agent.llm, db, ctx.handoff_targets)
+    qs = agent.questions(ctx)
+    agent.accept(ctx, {"question": qs[0].id, "answer": "업무"})
+
+    with pytest.raises(InvalidInput) as error:
+        agent.accept(ctx, {"text": TEXT})
+    assert "이미 다른 방으로 넘긴 글이에요" in str(error.value)
