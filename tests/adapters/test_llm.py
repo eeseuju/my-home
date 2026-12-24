@@ -464,6 +464,24 @@ def test_make_strict_schema_removes_null_default():
     assert set(strict["required"]) == {"area", "default"}
 
 
+class Comment(BaseModel):
+    text: str
+    replies: list["Comment"]
+
+
+def test_make_strict_schema_expands_top_level_ref():
+    raw = Comment.model_json_schema()
+    assert "$ref" in raw  # 자기를 품는 모델은 맨 위가 참조다
+
+    strict = _make_strict_schema(raw)
+
+    assert strict["type"] == "object"
+    assert strict["required"] == ["text", "replies"]
+    assert strict["additionalProperties"] is False
+    assert strict["properties"]["replies"]["items"] == {"$ref": "#/$defs/Comment"}
+    assert strict["$defs"]["Comment"]["additionalProperties"] is False
+
+
 def test_status_failed_fails_immediately_without_retry(caplog):
     session = FakeSession(
         [

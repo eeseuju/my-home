@@ -73,6 +73,9 @@ def _make_strict_schema(node: Any) -> Any:
         return [_make_strict_schema(item) for item in node]
     if not isinstance(node, dict):
         return node
+    if "$ref" in node and "$defs" in node:  # 맨 위가 참조뿐이면 그 정의를 펼친다
+        name = node["$ref"].removeprefix("#/$defs/")
+        node = {**node["$defs"][name], "$defs": node["$defs"]}
     if "$ref" in node:
         return {"$ref": node["$ref"]}
     # OpenAI SDK처럼 기본값 null은 뺀다. 값이 없으면 어차피 모델이 null을 보낸다
