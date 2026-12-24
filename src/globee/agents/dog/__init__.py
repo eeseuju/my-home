@@ -28,12 +28,13 @@ from globee.agents.dog.asking import (
 from globee.agents.dog.market import market_view
 from globee.agents.dog.models import DogAsk, DogCheck, DogListing
 from globee.agents.dog.rules import (
-    CAUTION,
     CLEAR,
     HISTORY,
     SEOUL,
     UNKNOWN,
+    building_use,
     check_info,
+    combine,
     comparables,
     dong_address,
     hide_phones,
@@ -77,11 +78,15 @@ INSTRUCTIONS = """전세 매물 글에서 값을 읽는다. 위험한지는 판�
 
 ASKING = "알려 주실 것이 있어요"  # 알림으로 나가므로 고정 문구만 쓴다
 _NOT_ASKED = "지금 묻는 질문이 아니에요"
-# shortcut: 건물 용도(U12)를 확인하지 않는다. U12가 생기면 _LOWERED와 _without_clear를
-# 지우고, _NOTICE에서는 건물 용도 문장만 뺀다
-_NOTICE = (
-    "건물 용도는 확인하지 않았어요. 실거래가로 추정한 참고용이며 법률 판단이 아니에요"
-)
+_USE_NOTES = {
+    "ok": "건물 주용도는 주택이에요. 이 호의 용도는 확인하지 않았어요.",
+    "mixed": "주용도는 주택이지만 기타용도에 다른 용도가 섞여 있어요. "
+    "이 호가 서류상 주택인지 확인하세요.",
+    "officetel": "업무시설(오피스텔)이에요. 주거용인지 확인하세요.",
+    "nonhousing": "건물 주용도가 주택이 아니에요. 서류상 상가 등일 수 있어요.",
+    "unknown": "건물 용도를 확인하지 못했어요.",
+}
+_NOTICE = "실거래가로 추정한 참고용이며 법률 판단이 아니에요"
 _LOWERED = "전세가율로는 특이 신호가 없지만 🟢 대신 🟡로 낮췄어요."
 _THIS_ATTEMPT = (  # 매물의 이번 시도로 만든 실행
     Run.installation_id == DogListing.installation_id,
@@ -280,8 +285,36 @@ class DogAgent:
     def business_key(self, item: dict) -> str:
         return item["business_key"]
 
-    def _price(self, ctx: PlatformContext, business_key: str, info: dict) -> dict:
-        """추정 시세(만원)와 근거. 못 구하면 이유만. 조회 장애는 예외로 FAILED가 된다."""
+    def _verdict(self, ctx: PlatformContext, business_key: str, info: dict) -> dict:
+        """건물 용도와 시세 근거. 조회 장애는 예외로 FAILED가 된다."""
+        public, lot = None, None
+        ledger: list[dict] = []
+        if split_address(info["address"]):
+            public = self.public()
+            lot = pick_lot(info["address"], *public.search_address(info["address"]))
+        if public and lot:  # 대장은 여기서 한 번만 부른다
+            ledger = public.buildings(
+                lot["admCd"][:5],
+                lot["admCd"][5:],
+                lot["mtYn"] == "1",
+                int(lot["lnbrMnnm"]),
+                int(lot["lnbrSlno"]),
+            )
+        price = self._price(ctx, business_key, info, public, lot, ledger)
+        return price | {"use": building_use(ledger)}
+
+    def _price(
+        self,
+        ctx: PlatformContext,
+        business_key: str,
+        info: dict,
+        public: PublicData | None,
+        lot: dict | None,
+        ledger: list[dict],
+    ) -> dict:
+        """추정 시세(만원)와 근거. 못 구하면 이유만."""
+        if unknown := info.get("unknown"):
+            return {"reason": UNKNOWN_REASONS[unknown]}
         house_type, area = info["house_type"], info["area_m2"]
         if house_type not in TRADE_APIS:
             return {"reason": "아파트, 연립·다세대, 오피스텔만 시세를 구해요."}
@@ -289,10 +322,9 @@ class DogAgent:
             return {"reason": "글에서 전용면적을 찾지 못했어요."}
         if split_address(info["address"]) is None:
             return {"reason": "주소에 번지나 건물번호가 없어요."}
-        public = self.public()
-        lot = pick_lot(info["address"], *public.search_address(info["address"]))
         if lot is None:
             return {"reason": "주소를 한 곳으로 정하지 못했어요."}
+        assert public is not None  # lot이 있으면 주소를 검색한 것이다
         lawd_cd = lot["admCd"][:5]
         main, sub = int(lot["lnbrMnnm"]), int(lot["lnbrSlno"])
         mountain = lot["mtYn"] == "1"
@@ -318,8 +350,7 @@ class DogAgent:
         units, scope = comparables(trades, day, house_type, dong, jibun, area, None)
         # 건축연도는 동 단계에서만 쓴다. 같은 지번으로 구해지면 대장을 부르지 않는다
         if scope is None and house_type == "연립다세대":
-            found = public.buildings(lawd_cd, lot["admCd"][5:], mountain, main, sub)
-            years = {b["built"] for b in found if b["main"] and b["built"]}
+            years = {b["built"] for b in ledger if b["main"] and b["built"]}
             if len(years) != 1:
                 return {"reason": "건축물대장에서 건축연도를 확인하지 못했어요."}
             units, scope = comparables(
@@ -417,11 +448,7 @@ class DogAgent:
             if start <= datetime.now(SEOUL):
                 raise RejectedError("방문 시각이 이미 지났습니다")
             info = state["info"]
-            verdict: dict
-            if unknown := info.get("unknown"):
-                verdict = {"reason": UNKNOWN_REASONS[unknown]}
-            else:
-                verdict = self._price(ctx, state["item"]["business_key"], info)
+            verdict = self._verdict(ctx, state["item"]["business_key"], info)
             grade, ratio = UNKNOWN, None
             if "price" in verdict:
                 grade, ratio, low, high, reason = judge_ratio(
@@ -432,7 +459,7 @@ class DogAgent:
                     caution=config.caution_ratio_pct,
                 )
                 verdict |= {"low": low, "high": high, "reason": reason}
-                grade, verdict = _without_clear(grade, verdict)
+            grade, verdict = _shown(grade, verdict)
             end = start + timedelta(minutes=config.visit_minutes)
             try:
                 overlap = bool(self.calendar().busy(start, end))
@@ -467,7 +494,7 @@ class DogAgent:
             if datetime.fromisoformat(state["start"]) <= datetime.now(SEOUL):
                 raise RejectedError("방문 시각이 이미 지났습니다")
             place = dong_address(state["info"]["address"])
-            grade, _ = _without_clear(state["grade"], state.get("verdict") or {})
+            grade, _ = _shown(state["grade"], state.get("verdict") or {})
             event = {
                 "title": f"[전세] {grade} {place} 집보기",
                 "start": state["start"],
@@ -520,7 +547,7 @@ class DogAgent:
         if "house_type" in typed:
             read += f" · 집 종류 {HOUSE_LABELS[info['house_type']]}(직접 입력)"
         # 이 칸이 생기기 전에 승인을 기다리던 실행에는 값이 없다
-        grade, verdict = _without_clear(state["grade"], state.get("verdict") or {})
+        grade, verdict = _shown(state["grade"], state.get("verdict") or {})
         # 못 구한 이유는 둘째 줄에, 🟡인 이유는 셋째 줄에 적는다
         note = verdict.get("reason") if "price" in verdict else None
         basis = _basis(verdict, state["ratio"])
@@ -529,7 +556,7 @@ class DogAgent:
             summary=[
                 read,
                 basis,
-                (f"{note} " if note else "") + _NOTICE,
+                " ".join(filter(None, (note, _use_note(verdict), _NOTICE))),
             ],
             planned=planned,
             approve_label="그래도 보러 간다",
@@ -562,11 +589,16 @@ class DogAgent:
         return {action.name: action}
 
 
-def _without_clear(grade: str, verdict: dict) -> tuple[str, dict]:
-    """🟢을 🟡로 낮춘다. 🟢으로 저장된 옛 실행과 기록도 여기를 지난다."""
-    if grade != CLEAR:
-        return grade, verdict
-    return CAUTION, {**verdict, "reason": _LOWERED}
+def _shown(grade: str, verdict: dict) -> tuple[str, dict]:
+    """용도까지 합친 등급. 용도 결과가 없는 옛 실행과 기록도 여기를 지난다."""
+    use = verdict.get("use", "unknown")
+    if grade == CLEAR and use == "unknown":
+        verdict = {**verdict, "reason": _LOWERED}
+    return combine(grade, use), verdict
+
+
+def _use_note(verdict: dict) -> str:
+    return _USE_NOTES[verdict.get("use", "unknown")]
 
 
 def _basis(verdict: dict, ratio: float | None) -> str:
@@ -584,7 +616,7 @@ def _basis(verdict: dict, ratio: float | None) -> str:
 
 def _record(check: DogCheck) -> Record:
     info = check.info
-    grade, verdict = _without_clear(check.grade, check.verdict)
+    grade, verdict = _shown(check.grade, check.verdict)
     place = dong_address(info["address"])
     if "price" in verdict:
         summary = f"전세가율 {check.ratio}% (참고용)"
@@ -594,6 +626,7 @@ def _record(check: DogCheck) -> Record:
     else:
         summary = "전세가율을 계산하지 못했어요 (참고용)"
         items = [_basis(verdict, None)]
+    items.append(_use_note(verdict))
     if typed := info.get("typed"):
         items.append("직접 입력: " + ", ".join(FIELD_LABELS[name] for name in typed))
     return Record(

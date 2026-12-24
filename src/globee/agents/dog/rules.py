@@ -400,6 +400,58 @@ def judge_ratio(
     return CLEAR, *shown, None
 
 
+_HOUSING = (
+    "단독주택",
+    "공동주택",
+    "다가구주택",
+    "다중주택",
+    "다세대주택",
+    "연립주택",
+    "아파트",
+)
+# 주택 건물의 기타용도에 있어도 되는 말, 숫자, 구분 기호. 다 지우고 글자가 남으면
+# 다른 용도가 섞인 것으로 본다. 긴 말을 앞에 둔다
+_HOME_PART = re.compile(
+    r"도시형생활주택|도시형|단지형|원룸|다가구용|다가구|다세대|다중|단독|공동|연립|아파트"
+    r"|주택|주거|세대|가구|주차장|주차|필로티|계단실|계단|승강기|옥탑|대피소"
+    r"|부대복리시설|부대시설|복리시설|경비실|관리실|지하|지상|층|및"
+    r"|[\d\s,/·ㆍ()\[\]{}+&:._~-]"
+)
+
+
+def _one_use(purpose: str, etc: str) -> str:
+    purpose = "".join(purpose.split())
+    if not purpose:
+        return "unknown"
+    if purpose in _HOUSING:
+        return "mixed" if _HOME_PART.sub("", etc) else "ok"
+    if purpose == "업무시설" and "오피스텔" in etc:
+        return "officetel"
+    return "nonhousing"
+
+
+def building_use(buildings: list[dict]) -> str:
+    """대장의 주건축물 용도. ok, mixed, officetel, nonhousing, unknown 중 하나.
+
+    동마다 용도가 다르면 어느 동인지 알 수 없어 unknown이다.
+    """
+    uses = {_one_use(b["purpose"], b["etc"]) for b in buildings if b["main"]}
+    if uses == {"ok", "mixed"}:
+        return "mixed"
+    return uses.pop() if len(uses) == 1 else "unknown"
+
+
+def combine(price_grade: str, use: str) -> str:
+    """전세가율 등급과 용도를 합친다. 용도를 모르면 🟢이 될 수 없다."""
+    if price_grade == DANGER or use == "nonhousing":
+        return DANGER
+    if price_grade == CAUTION or use in ("mixed", "officetel"):
+        return CAUTION
+    if use == "unknown" and price_grade == CLEAR:
+        return CAUTION  # 규칙대로면 ⚪이지만 계산한 전세가율을 살린다
+    return price_grade
+
+
 def visit_time(now: datetime, wanted: datetime | None) -> datetime:
     """방문 시각을 안 적었으면 24시간 뒤에 오는 첫 토요일 11시."""
     if wanted:

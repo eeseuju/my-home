@@ -173,3 +173,14 @@ def test_rents_keep_lot_for_comparison():
             "kind": "갱신",
         }
     ]
+
+
+def test_buildings_keep_use():
+    item = (
+        "<item><useAprDay>20160315</useAprDay><mainAtchGbCd>0</mainAtchGbCd>"
+        "<mainPurpsCdNm>공동주택</mainPurpsCdNm><etcPurps>다세대주택</etcPurps></item>"
+    )
+    data, _ = public(page(item, 1))
+    assert data.buildings("11110", "10100", False, 1, 0) == [
+        {"built": 2016, "main": True, "purpose": "공동주택", "etc": "다세대주택"}
+    ]

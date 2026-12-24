@@ -522,14 +522,15 @@ def test_same_dong_is_never_clear(runner, public, installation):
     assert card["summary"][2].startswith("같은 동 시세라")
 
 
-def test_house_that_cannot_be_priced_calls_nothing(
+def test_house_that_cannot_be_priced_still_checks_use(
     runner, openai, public, installation
 ):
     openai.answer = {**INFO, "house_type": "단독다가구", "area_m2": None}
     _, card = _card(runner, installation, "OO동 123-4 OO빌라 다가구, 전세 2억 9천")
     assert card["title"].startswith("⚪")
     assert "아파트, 연립" in card["summary"][1]
-    assert public.calls == []
+    assert "주용도는 주택" in card["summary"][2]
+    assert [name for name, _ in public.calls] == ["addrLinkApi.do", "getBrTitleInfo"]
 
 
 @pytest.mark.parametrize(
@@ -559,21 +560,47 @@ def test_dong_step_without_one_built_year_is_unknown(
     assert "건축연도" in card["summary"][1]
 
 
-def test_same_lot_does_not_need_ledger(runner, public, installation):
-    public.ledger_broken = public.response("", 503)
-    _, card = _card(runner, installation)
-    assert card["title"].startswith("🔴")
-    assert "getBrTitleInfo" not in [name for name, _ in public.calls]
-
-
-def test_dong_step_needs_ledger(session, runner, public, installation):
-    public.trades = [public.trade(31000, jibun="9")] * 3
+@pytest.mark.parametrize("jibun", ["123-4", "9"])  # 같은 지번, 동으로 넓히기
+def test_ledger_outage_fails(session, runner, public, installation, jibun):
+    public.trades = [public.trade(31000, jibun=jibun)] * 3
     public.ledger_broken = public.response("", 503)
     runner.submit(installation, {"text": TEXT})
     [run_id] = runner.run_pending(installation)
 
     assert get_run(session, run_id).status == S.FAILED
     assert [name for name, _ in public.calls].count("getBrTitleInfo") == 3
+    assert _checks(session) == []
+
+
+def test_ledger_second_page_outage_fails(
+    session, monkeypatch, runner, public, installation
+):
+    get, pages = public.get, []
+
+    def second_page_down(url, params, timeout):
+        if not url.endswith("getBrTitleInfo"):
+            return get(url, params=params, timeout=timeout)
+        pages.append(params["pageNo"])
+        if params["pageNo"] == 2:
+            return public.response("", 503)
+        first = get(url, params=params, timeout=timeout)
+        more = first.text.replace("<totalCount>1<", "<totalCount>2<")
+        return public.response(more)
+
+    monkeypatch.setattr(public, "get", second_page_down)
+    runner.submit(installation, {"text": TEXT})
+    [run_id] = runner.run_pending(installation)
+
+    assert get_run(session, run_id).status == S.FAILED
+    assert pages == [1, 2, 2, 2]
+    assert _checks(session) == []
+
+
+@pytest.mark.parametrize("jibun", ["123-4", "9"])
+def test_ledger_is_read_once(runner, public, installation, jibun):
+    public.trades = [public.trade(31000, jibun=jibun)] * 3
+    _card(runner, installation)
+    assert [name for name, _ in public.calls].count("getBrTitleInfo") == 1
 
 
 def test_months_are_saved_and_old_ones_read_again(
@@ -630,7 +657,16 @@ def test_paused_before_price_was_added(runner, calendar, installation):
     assert "계산하지 못했어요" in event["description"]
 
 
-NOTICE = "건물 용도는 확인하지 않았어요"
+UNCHECKED = "건물 용도를 확인하지 못했어요"
+# 보증금 2억 9천에 견주는 매매가: 🔴, 🟡, 🟢, ⚪(거래 없음)
+PRICES = {"🔴": 31000, "🟡": 38000, "🟢": 60000, "⚪": None}
+USES = {
+    "ok": [("공동주택", "다세대주택")],
+    "mixed": [("공동주택", "다세대주택, 제2종근린생활시설")],
+    "officetel": [("업무시설", "오피스텔")],
+    "nonhousing": [("제2종근린생활시설", "사무소")],
+    "unknown": [],  # 대장 0건
+}
 
 
 def _record_of(runner, installation):
@@ -639,43 +675,93 @@ def _record_of(runner, installation):
 
 
 @pytest.mark.parametrize(
-    ("price", "jibun", "grade"),
-    [(31000, "123-4", "🔴"), (60000, "123-4", "🟡"), (31000, "999", "⚪")],
+    ("use", "grades"),  # 시세가 🔴 🟡 🟢 ⚪일 때의 종합 등급
+    [
+        ("ok", "🔴🟡🟢⚪"),
+        ("mixed", "🔴🟡🟡🟡"),
+        ("officetel", "🔴🟡🟡🟡"),
+        ("nonhousing", "🔴🔴🔴🔴"),
+        ("unknown", "🔴🟡🟡⚪"),
+    ],
 )
-def test_every_card_and_record_says_use_is_unchecked(
-    runner, public, calendar, installation, price, jibun, grade
+@pytest.mark.parametrize("column", range(4))
+def test_price_and_use_make_one_grade(
+    runner, public, calendar, installation, use, grades, column
 ):
-    public.trades = [public.trade(price, jibun=jibun)]
+    price = list(PRICES.values())[column]
+    public.trades = [public.trade(price)] if price else []
+    public.purposes = USES[use]
     run_id, card = _card(runner, installation)
     record = _record_of(runner, installation)
 
-    assert card["title"].startswith(grade) and record.status.startswith(grade)
-    assert str(card).count(NOTICE) == 1 and str(record).count(NOTICE) == 1
-    lowered = price == 60000
-    assert ("🟢 대신 🟡" in card["summary"][2]) is lowered
-    assert ("🟢 대신 🟡" in str(record.items)) is lowered
+    assert card["title"].startswith(grades[column])
+    assert record.status.startswith(grades[column])
+    for shown in (str(card), str(record)):
+        assert shown.count(UNCHECKED) == (use == "unknown")
+        assert shown.count("법률 판단이 아니에요") == 1
+        assert ("🟢 대신 🟡" in shown) is (use == "unknown" and column == 2)
 
     assert runner.decide(run_id, approved=True, by="user-1") == S.SUCCEEDED
     [event] = calendar.events.values()
-    assert NOTICE in event["description"]
+    assert grades[column] in event["title"]
+    assert card["summary"][2] in event["description"]
     assert "123-4" not in event["title"] + event["description"] + str(record)
 
 
-def test_paused_as_clear_before_lowering(
-    session, monkeypatch, runner, public, calendar, installation
+def test_ledger_text_is_not_kept(session, runner, public, calendar, installation):
+    public.purposes = [("공동주택", "햇살상가 123-4 010-1234-5678")]
+    run_id, card = _card(runner, installation)
+    record = _record_of(runner, installation)
+    runner.decide(run_id, approved=True, by="user-1")
+
+    [check] = _checks(session)
+    [event] = calendar.events.values()
+    shown = str([card, record, event, check.verdict]).encode() + _kept(runner)
+    for secret in ("햇살상가", "010-1234-5678"):
+        assert secret.encode() not in shown
+
+
+@pytest.mark.parametrize("unknown", ["area_m2", "house_type"])
+def test_use_is_checked_even_if_answer_is_unknown(
+    runner, openai, public, installation, unknown
+):
+    public.purposes = USES["nonhousing"]
+    text = "OO동 123-4 투룸 전세 2억 9천"
+    missing = {"area_m2": None} if unknown == "area_m2" else {"house_type": "모름"}
+    _ask(runner, installation, openai, text, **missing)
+    while runner.questions(installation):
+        _reply(runner, installation, "모르겠어요")
+    [run_id] = runner.run_pending(installation)
+
+    assert runner.card(run_id)["title"].startswith("🔴")
+
+
+@pytest.mark.parametrize("use", ["ok", "nonhousing"])
+def test_paused_before_use_was_checked(
+    monkeypatch, runner, public, calendar, installation, use
 ):
     public.trades = [public.trade(60000)]
-    with monkeypatch.context() as m:  # 낮추기 전 코드로 멈춘 실행
-        m.setattr("globee.agents.dog._without_clear", lambda g, v: (g, v))
+    public.purposes = USES[use]
+    check = DogAgent._verdict
+
+    def old_verdict(*args):
+        verdict = check(*args)
+        del verdict["use"]
+        return verdict
+
+    with monkeypatch.context() as m:  # 용도를 보기 전 코드로 멈춘 실행
+        m.setattr(DogAgent, "_verdict", old_verdict)
+        m.setattr("globee.agents.dog._shown", lambda g, v: (g, v))
+        m.setattr("globee.agents.dog._use_note", lambda v: "")
         run_id, card = _card(runner, installation)
     assert card["title"].startswith("🟢")
 
     record = _record_of(runner, installation)
-    assert record.status.startswith("🟡") and "🟢 대신 🟡" in str(record.items)
+    assert record.status.startswith("🟡") and UNCHECKED in str(record.items)
     assert runner.decide(run_id, approved=True, by="user-1") == S.SUCCEEDED
     [event] = calendar.events.values()
     assert event["title"] == "[전세] 🟡 주의 OO동 집보기"
-    assert NOTICE in event["description"]
+    assert UNCHECKED in event["description"] and "🟢 대신 🟡" in event["description"]
 
 
 def _checks(session):
@@ -687,7 +773,7 @@ def _checks(session):
     [
         (31000, "123-4", "🔴", 93.5),
         (38000, "123-4", "🟡", 76.3),
-        (60000, "123-4", "🟡", 48.3),
+        (60000, "123-4", "🟢", 48.3),
         (31000, "999", "⚪", None),
     ],
 )
@@ -883,7 +969,9 @@ def test_dont_know_ends_as_unknown(
 
     card = runner.card(run_id)
     assert card["title"].startswith("⚪") and reason in card["summary"][1]
-    assert public.calls == []
+    # 번지를 모르면 아무것도 부르지 않고, 알면 주소와 대장만 본다
+    looked = [] if "번지를" in reason else ["addrLinkApi.do", "getBrTitleInfo"]
+    assert [name for name, _ in public.calls] == looked
 
 
 def test_unknown_deposit_is_not_checked(session, runner, openai, installation):

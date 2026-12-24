@@ -134,7 +134,7 @@ class PublicData:
     def buildings(
         self, lawd_cd: str, bjdong_cd: str, mountain: bool, bun: int, ji: int
     ) -> list[dict]:
-        """건축물대장 표제부의 (사용승인 연도, 주건축물 여부)."""
+        """건축물대장 표제부의 (사용승인 연도, 주건축물 여부, 주용도, 기타용도)."""
         items = self._items(
             "BldRgstHubService/getBrTitleInfo",
             {
@@ -151,6 +151,8 @@ class PublicData:
                 if (day := i.get("useAprDay", ""))[:4].isdigit()
                 else None,
                 "main": i.get("mainAtchGbCd", "0") == "0",
+                "purpose": i.get("mainPurpsCdNm", ""),
+                "etc": i.get("etcPurps", ""),
             }
             for i in items
         ]
