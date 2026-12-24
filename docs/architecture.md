@@ -16,7 +16,7 @@
 | --- | --- | --- |
 | core 모듈 | `contract`, `states`, `errors`, `runner`, `store`, `db`, `log` | `registry`, `approvals`, `auth`, `compensation`, `outbox`, `audit`, `scheduler`, `api` 추가 |
 | `PlatformContext` | `workspace_id`, `installation_id`, `config`, `request_approval`, `execute` | `audit`, `notify` 추가 |
-| 실행 중 오류 | 자동으로 되돌리지 않고 `MANUAL_REQUIRED`로 사람에게 넘김 | `COMPENSATING`에서 역순으로 되돌리기 |
+| 멈춘 실행 정리 | `Runner.close_stale()`만 있고 부르는 곳이 없음 | 스케줄러가 주기적으로 부름 |
 | 승인 만료 | 24시간이 지난 뒤 결정을 보내면 `EXPIRED`. 아무도 결정하지 않으면 `WAITING_APPROVAL`에 그대로 남음 | 24시간 뒤 스스로 `EXPIRED` |
 | 캘린더 어댑터 | `adapters/google_calendar.py` 한 파일 | `adapters/calendar/`(`port.py`, `google.py`) |
 | 등록된 에이전트 | `dog` 하나 (`AGENTS = [DogAgent()]`) | `dog`, `workout`, `fridge`, `reviver`, `forge` |
@@ -338,8 +338,9 @@ erDiagram
 | 읽기 실패 | 2회 재시도 후 `FAILED` |
 | timeout 값 | 읽기 10초, 쓰기 15초로 시작한다 (임시값) |
 | 쓰기 timeout | 실패로 단정하지 않는다. `find_existing`으로 확인한다. 중복 방지 키나 직접 정한 ID가 있는 도구는 같은 내용으로 1회만 다시 보낼 수 있다. 그래도 알 수 없으면 `MANUAL_REQUIRED` |
-| 최종 확인 | 모든 Step 뒤에 전부 `verify`한다. 하나라도 "없음"이면 보상을 시작하고, 확인할 수 없으면 `MANUAL_REQUIRED` |
-| 보상 | 도구가 4xx로 분명히 거절했으면 "반영 안 됨"으로 확정한다. 그 밖에는 실패한 Step이 실제로 반영됐는지 먼저 확인하고, 만든 순서의 역순으로 `undo` → `verify`. 하나가 실패해도 나머지는 계속 되돌린다. 하나라도 남으면 `MANUAL_REQUIRED`와 남은 외부 ID 기록 |
+| 최종 확인 | 모든 Step 뒤에 전부 `verify`한다. 하나라도 "없음"이거나 확인할 수 없으면 되돌리지 않고 `MANUAL_REQUIRED` |
+| 보상 | 실패한 Step이 만들어지지 않은 것이 확실할 때만 되돌린다: `do`가 `RejectedError`를 냈거나 `do`를 부르기 전에 실패한 경우. 만든 순서의 역순으로 `undo` → `verify`. 하나가 실패해도 나머지는 계속 되돌린다. 모두 없어진 것을 확인하면 `COMPENSATED`, 아니면 `MANUAL_REQUIRED`. 결과를 모르면 아무것도 지우지 않고 `MANUAL_REQUIRED` |
+| 멈춘 실행 | 마지막 변경이 10분보다 오래되면 `EXECUTING`·`COMPENSATING`은 `MANUAL_REQUIRED`, `RECEIVED`·`VALIDATED`·`PLANNED`는 `FAILED`. 이어서 실행하지 않는다 |
 | LLM | `gpt-6-luna`, 실행 1건당 최대 3회(재시도 포함). 출력은 스키마로 검증. 모델 이름은 `.env` |
 | 감사로그 | 추가만 하고 고치지 않는다. 비밀값, 주소 원문, 민감한 글은 남기지 않는다 |
 | 입력 본문 | trigger로 받은 글은 에이전트 테이블에만 저장한다. 서버 로그, 감사로그, 오류 응답에 남기지 않는다 |

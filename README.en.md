@@ -123,7 +123,8 @@ Everyday chores are scattered across many apps. Checking a single jeonse listing
 | Jeonse Fraud Detector first graph (sample listing → verdict → approval → calendar event) | 🚧 First integration |
 | Workout Agent | 🚧 Design done, not implemented |
 | Fridge Keeper | ⏳ Planned |
-| core: compensation, notifications (outbox), scheduler, automatic approval expiry, login (Keycloak) | ⏳ Planned |
+| core: automatic undo (in reverse order after a mid-run rejection), stale-run cleanup function | ✅ Done (calling the cleanup periodically comes with the scheduler) |
+| core: notifications (outbox), scheduler, automatic approval expiry, login (Keycloak) | ⏳ Planned |
 | Web (3D globe, approval inbox, dashboard) | ⏳ Planned (only previous-concept prototype screens exist) |
 | T1–T8 scenario tests | ⏳ Planned |
 
@@ -372,7 +373,8 @@ Results, marked as real calls or injected errors, will be recorded in `tests/sce
 - [ ] core
     - [x] Contract, state transitions, error types
     - [x] Minimal runner, wait for approval and resume
-    - [ ] Compensation runner, notifications (outbox), audit log export
+    - [x] Compensation runner
+    - [ ] Notifications (outbox), audit log export
     - [ ] Scheduler, automatic approval expiry
     - [x] Web API, per-globe permissions (test token)
     - [ ] Login (Keycloak)

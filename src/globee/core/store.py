@@ -57,13 +57,18 @@ def set_status(
     new: RunStatus,
     actor: str = "core",
     error: str | None = None,
+    idle: timedelta | None = None,
 ) -> None:
-    """지금 상태가 now일 때만 new로 바꾸고, 감사로그를 함께 남긴다."""
+    """지금 상태가 now일 때만 new로 바꾸고, 감사로그를 함께 남긴다.
+
+    idle을 주면 마지막 변경이 그보다 오래됐을 때만 바꾼다.
+    """
     check_transition(now, new)
+    query = update(Run).where(Run.id == run_id, Run.status == now)
+    if idle is not None:
+        query = query.where(Run.updated_at < func.now() - idle)
     changed = session.scalar(
-        update(Run)
-        .where(Run.id == run_id, Run.status == now)
-        .values(
+        query.values(
             status=new,
             errors=Run.errors.op("||")(_jsonb([error] if error else [])),
             updated_at=func.now(),
@@ -93,6 +98,30 @@ def save_external_id(
         )
         .execution_options(synchronize_session=False)
     )
+
+
+def find_idle_runs(
+    session: Session, statuses: list[RunStatus], idle: timedelta
+) -> list[tuple[UUID, str]]:
+    """(실행 ID, 상태). 마지막 변경이 idle보다 오래된 것."""
+    rows = session.execute(
+        select(Run.id, Run.status).where(
+            Run.status.in_(statuses), Run.updated_at < func.now() - idle
+        )
+    )
+    return [(run_id, status) for run_id, status in rows]
+
+
+def record_undo(session: Session, run_id: UUID, detail: dict) -> None:
+    """되돌린 결과를 남긴다. 되돌리는 중인 실행이 멈춘 것으로 보이지 않게 시각도 바꾼다."""
+    session.add(Audit(run_id=run_id, event="undo", actor="core", detail=detail))
+    session.execute(
+        update(Run)
+        .where(Run.id == run_id, Run.status == RunStatus.COMPENSATING)
+        .values(updated_at=func.now())
+        .execution_options(synchronize_session=False)
+    )
+    session.flush()
 
 
 def open_approval(session: Session, run_id: UUID) -> None:

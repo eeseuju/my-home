@@ -2,8 +2,9 @@
 
 import logging
 from collections.abc import Callable
-from contextlib import AbstractContextManager
-from dataclasses import asdict, replace
+from contextlib import AbstractContextManager, contextmanager
+from dataclasses import asdict, dataclass, field, replace
+from datetime import timedelta
 from uuid import UUID
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -12,15 +13,17 @@ from langgraph.types import Command, interrupt
 from sqlalchemy.orm import Session
 
 from globee.core import store
-from globee.core.contract import Agent, ApprovalCard, PlatformContext, Step
+from globee.core.contract import Action, Agent, ApprovalCard, PlatformContext, Step
 from globee.core.db import transaction
 from globee.core.errors import InvalidInput, RejectedError, ResultUnknownError
 from globee.core.log import current_run
 from globee.core.models import Run
-from globee.core.states import RunStatus
+from globee.core.states import InvalidTransition, RunStatus
 
 log = logging.getLogger(__name__)
 S = RunStatus
+# 마지막 변경이 이보다 오래된 실행은 도중에 꺼진 것으로 본다
+STALE = timedelta(minutes=10)
 
 
 class AlreadyDecided(Exception):
@@ -29,6 +32,25 @@ class AlreadyDecided(Exception):
 
 class ResumeUnavailable(Exception):
     """멈춘 지점이 없어 이어 갈 수 없다. 거절은 할 수 있다."""
+
+
+@dataclass
+class _Journal:
+    """승인 뒤 한 번의 재개에서 만든 것. ctx.execute를 여러 번 불러도 이어서 적는다."""
+
+    made: dict[str, tuple[Action, str]] = field(default_factory=dict)  # 만든 순서
+    clean: Exception | None = None  # 이 오류가 난 Step은 안 만들어진 것이 확실하다
+    unsure: bool = False  # 만들었는지 모르는 것이 있다
+
+
+@contextmanager
+def _before_write(journal: _Journal):
+    """이 안에서 난 오류는 아직 쓰기 전이라 만든 것이 없다."""
+    try:
+        yield
+    except Exception as error:
+        journal.clean = error
+        raise
 
 
 def _request_approval(card: ApprovalCard) -> str | None:
@@ -78,7 +100,8 @@ class Runner:
         run = self._waiting_run(run_id)
         if approved:  # 거절은 에이전트가 꺼져 있어도 할 수 있다
             agent, ctx = self._load(run.installation_id)
-            graph, config = self._graph(agent, ctx, run_id)
+            journal = _Journal()
+            graph, config = self._graph(agent, ctx, run_id, journal)
             card = self._waiting_card(run_id, graph, config)
             if choice not in (card["choices"] or [None]):
                 raise InvalidInput("고를 수 없는 값입니다")
@@ -103,7 +126,36 @@ class Runner:
 
         if new != S.EXECUTING:
             return new  # 그래프를 이어서 돌리지 않으므로 외부는 바뀌지 않는다
-        return self._resume(agent, graph, config, run_id, choice)
+        return self._resume(agent, graph, config, run_id, choice, journal)
+
+    def close_stale(self) -> list[UUID]:
+        """도중에 꺼져 멈춘 실행을 끝낸다. 이어서 실행하지는 않는다. 바꾼 실행의 ID를 돌려준다."""
+        to = {
+            S.RECEIVED: S.FAILED,
+            S.VALIDATED: S.FAILED,
+            S.PLANNED: S.FAILED,
+            S.EXECUTING: S.MANUAL_REQUIRED,  # 만든 것이 있을 수 있다
+            S.COMPENSATING: S.MANUAL_REQUIRED,
+        }
+        with self.db() as session:
+            found = store.find_idle_runs(session, list(to), STALE)
+        closed = []
+        for run_id, now in found:
+            try:
+                with self.db() as session:
+                    # 그 사이 다른 서버가 손댔으면 바꾸지 않는다
+                    store.set_status(
+                        session,
+                        run_id,
+                        S(now),
+                        to[S(now)],
+                        error="Interrupted",
+                        idle=STALE,
+                    )
+            except InvalidTransition:
+                continue
+            closed.append(run_id)
+        return closed
 
     def _waiting_run(self, run_id: UUID) -> Run:
         with self.db() as session:
@@ -134,11 +186,18 @@ class Runner:
         )
         return agent, ctx
 
-    def _graph(self, agent: Agent, ctx: PlatformContext, run_id: UUID):
+    def _graph(
+        self,
+        agent: Agent,
+        ctx: PlatformContext,
+        run_id: UUID,
+        journal: _Journal | None = None,
+    ):
+        journal = journal or _Journal()
         run_ctx = replace(
             ctx,
             request_approval=_request_approval,
-            execute=lambda steps: self._execute(agent, ctx, run_id, steps),
+            execute=lambda steps: self._execute(agent, ctx, run_id, steps, journal),
         )
         graph = agent.build_graph(run_ctx).compile(checkpointer=self.checkpointer)
         return graph, {"configurable": {"thread_id": f"{agent.name}:{run_id}"}}
@@ -166,34 +225,106 @@ class Runner:
         finally:
             current_run.reset(token)
 
-        with self.db() as session:
-            if "__interrupt__" in state:
-                store.set_status(session, run_id, S.VALIDATED, S.PLANNED)
-                store.set_status(session, run_id, S.PLANNED, S.WAITING_APPROVAL)
-                store.open_approval(session, run_id)
-            else:
-                store.set_status(session, run_id, S.VALIDATED, S.SKIPPED)
+        try:
+            with self.db() as session:
+                if "__interrupt__" in state:
+                    store.set_status(session, run_id, S.VALIDATED, S.PLANNED)
+                    store.set_status(session, run_id, S.PLANNED, S.WAITING_APPROVAL)
+                    store.open_approval(session, run_id)
+                else:
+                    store.set_status(session, run_id, S.VALIDATED, S.SKIPPED)
+        except InvalidTransition:  # 너무 오래 걸려 그 사이 close_stale이 끝냈다
+            log.error("이미 끝난 실행입니다")
         return run_id
 
     def _resume(
-        self, agent: Agent, graph, config: dict, run_id: UUID, choice: str | None
+        self,
+        agent: Agent,
+        graph,
+        config: dict,
+        run_id: UUID,
+        choice: str | None,
+        journal: _Journal,
     ) -> RunStatus:
         token = current_run.set(f"{agent.name}:{run_id}")
         try:
-            state = graph.invoke(Command(resume={"choice": choice}), config)
-            if "__interrupt__" in state:
-                raise RuntimeError("승인은 한 번만 요청할 수 있습니다")
-        except Exception as error:
-            # shortcut: 자동으로 되돌리지 않고 사람에게 넘긴다. 향후에 보상을 붙인다
-            with self.db() as session:
-                run = store.get_run(session, run_id)
-            made = run is None or run.external_ids  # 모르면 만든 것으로 본다
-            nothing_made = isinstance(error, RejectedError) and not made
-            new = S.FAILED if nothing_made else S.MANUAL_REQUIRED
-            return self._finish(run_id, S.EXECUTING, new, error)
+            try:
+                state = graph.invoke(Command(resume={"choice": choice}), config)
+                if "__interrupt__" in state:
+                    raise RuntimeError("승인은 한 번만 요청할 수 있습니다")
+            except Exception as error:
+                return self._fail(run_id, journal, error)
+            return self._finish(run_id, S.EXECUTING, S.SUCCEEDED)
         finally:
             current_run.reset(token)
-        return self._finish(run_id, S.EXECUTING, S.SUCCEEDED)
+
+    def _fail(self, run_id: UUID, journal: _Journal, error: Exception) -> RunStatus:
+        """실패한 실행을 FAILED, 되돌리기, MANUAL_REQUIRED 중 하나로 보낸다."""
+        with self.db() as session:
+            run = store.get_run(session, run_id)
+        stored = set(run.external_ids) if run else set()
+        # 저장하지 못한 ID가 있으면 사람이 찾을 수 있게 다시 저장해 본다
+        try:
+            with self.db() as session:
+                for key, (_, external_id) in journal.made.items():
+                    store.save_external_id(session, run_id, key, external_id)
+        except Exception as failed:
+            log.error("만든 ID 저장 실패 (%s)", type(failed).__name__)
+
+        # 적혀 있는데 지울 방법을 모르는 것이 있으면 되돌렸다고 할 수 없다
+        known = run is not None and not journal.unsure and stored <= set(journal.made)
+        if known and not journal.made:
+            if error is journal.clean or isinstance(error, RejectedError):
+                return self._finish(run_id, S.EXECUTING, S.FAILED, error)
+        elif known and error is journal.clean:
+            return self._compensate(run_id, journal, error)
+        return self._finish(run_id, S.EXECUTING, S.MANUAL_REQUIRED, error)
+
+    def _compensate(
+        self, run_id: UUID, journal: _Journal, error: Exception
+    ) -> RunStatus:
+        """만든 것을 거꾸로 지운다. 전부 없어진 것을 확인해야 COMPENSATED다."""
+        status = self._finish(run_id, S.EXECUTING, S.COMPENSATING, error)
+        if status != S.COMPENSATING:  # 다른 곳에서 먼저 끝냈다
+            return status
+
+        left = False
+        for action, external_id in reversed(list(journal.made.values())):
+            try:
+                with self.db() as session:
+                    run = store.get_run(session, run_id)
+            except Exception as failed:  # 확인하지 못해도 나머지는 지운다
+                log.error("상태 확인 실패 (%s)", type(failed).__name__)
+            else:
+                # 그 사이 close_stale이 사람에게 넘겼으면 더 지우지 않는다
+                if run is not None and run.status != S.COMPENSATING:
+                    return S(run.status)
+            failure = None
+            try:
+                action.undo(external_id)
+            except Exception as failed:
+                failure = type(failed).__name__
+            try:
+                gone = not action.verify(external_id)
+            except Exception as failed:
+                gone, failure = False, failure or type(failed).__name__
+            left = left or not gone
+            if not gone:
+                log.error("되돌리기 실패: %s (%s)", action.name, failure)
+            detail = {
+                "action": action.name,
+                "external_id": external_id,
+                "undone": gone,
+                "error": failure,
+            }
+            try:
+                with self.db() as session:
+                    store.record_undo(session, run_id, detail)
+            except Exception as failed:  # 기록에 실패해도 나머지는 지운다
+                log.error("되돌리기 기록 실패 (%s)", type(failed).__name__)
+
+        new = S.MANUAL_REQUIRED if left else S.COMPENSATED
+        return self._finish(run_id, S.COMPENSATING, new)
 
     def _finish(
         self,
@@ -202,36 +333,71 @@ class Runner:
         new: RunStatus,
         error: Exception | None = None,
     ) -> RunStatus:
+        """상태를 바꾼다. 그 사이 다른 곳에서 바꿨으면 지금 상태를 돌려준다."""
         # 오류 메시지에는 사용자가 쓴 글이 섞일 수 있어 종류만 남긴다
         name = type(error).__name__ if error else None
         if name:
             log.error("실행 실패: %s -> %s (%s)", now, new, name)
-        with self.db() as session:
-            store.set_status(session, run_id, now, new, error=name)
+        try:
+            with self.db() as session:
+                store.set_status(session, run_id, now, new, error=name)
+        except InvalidTransition:
+            with self.db() as session:
+                run = store.get_run(session, run_id)
+            if run is None:
+                raise
+            log.error("이미 다른 곳에서 바꾼 실행입니다: %s", run.status)
+            return S(run.status)
         return new
 
-    def _execute(
-        self, agent: Agent, ctx: PlatformContext, run_id: UUID, steps: list[Step]
-    ) -> dict[str, str]:
+    def _must_be_executing(self, run_id: UUID) -> None:
         with self.db() as session:
             run = store.get_run(session, run_id)
-            if run is None or run.status != S.EXECUTING:
-                raise PermissionError("승인되지 않은 실행입니다")
+        if run is None or run.status != S.EXECUTING:
+            raise PermissionError("승인되지 않았거나 이미 끝난 실행입니다")
 
-        # 쓰기 전에 전부 확인한다. 허용되지 않은 Action이면 여기서 KeyError로 멈춘다
-        actions = agent.actions(ctx)
-        plan = {
-            f"{step.action}:{step.item}": (actions[step.action], step) for step in steps
-        }
-        if len(plan) != len(steps):
-            raise ValueError("같은 Action을 여러 번 하려면 item을 다르게 적어야 합니다")
+    def _execute(
+        self,
+        agent: Agent,
+        ctx: PlatformContext,
+        run_id: UUID,
+        steps: list[Step],
+        journal: _Journal,
+    ) -> dict[str, str]:
+        with _before_write(journal):
+            self._must_be_executing(run_id)
+
+            # 쓰기 전에 전부 확인한다. 허용되지 않은 Action이면 여기서 KeyError로 멈춘다
+            actions = agent.actions(ctx)
+            plan = {
+                f"{step.action}:{step.item}": (actions[step.action], step)
+                for step in steps
+            }
+            if len(plan) != len(steps):
+                raise ValueError(
+                    "같은 Action을 여러 번 하려면 item을 다르게 적어야 합니다"
+                )
 
         made = {}
         for key, (action, step) in plan.items():
             marker = f"{run_id}:{step.item}" if step.item else str(run_id)
-            made[key] = action.find_existing(marker) or action.do(step.input, marker)
+            with _before_write(journal):
+                external_id = action.find_existing(marker)
+                # 그 사이 close_stale이 사람에게 넘겼으면 더 만들지 않는다
+                self._must_be_executing(run_id)
+            if not external_id:
+                try:
+                    external_id = action.do(step.input, marker)
+                except RejectedError as error:  # 분명한 거절은 안 만들어진 것이다
+                    journal.clean = error
+                    raise
+                except Exception:
+                    journal.unsure = True
+                    raise
+            made[key] = external_id
+            journal.made[key] = (action, external_id)  # 저장이 실패해도 놓치지 않는다
             with self.db() as session:
-                store.save_external_id(session, run_id, key, made[key])
+                store.save_external_id(session, run_id, key, external_id)
 
         for key, (action, _) in plan.items():
             if not action.verify(made[key]):
