@@ -126,6 +126,14 @@ class Agent(Protocol):
     # 보여 주면 안 되는 값(번지, 원문 등)은 에이전트가 빼고 준다
     # 선택: `retry_saved_item = True`면 다시 실행할 때 collect가 그 일을 안 돌려줘도
     # 지난번 대상으로 돌린다. 옛 대상으로 돌려도 되는 에이전트만 켠다. 기본은 안 함
+    # 선택: 봇의 `/쓰기`로 글을 받으려면 `write_payload: dict`를 적는다.
+    # accept에는 {**write_payload, "text": 적은 글}이 들어온다
+    # 선택: `runs_after_answer = True`면 봇에서 누가 답할 때마다 이어서 실행한다.
+    # 다른 에이전트가 ctx.send로 맡긴 일을 받는 에이전트만 켠다
+    # 선택: 승인 카드에 채팅방에 남으면 안 되는 값이 있으면 `chat_card(card) -> dict`를
+    # 적는다. 봇만 부른다. 받은 dict는 바꾸지 말고 새로 만들어 돌려준다
+    # 선택: `typed_answers = True`면 봇이 모든 질문에 직접 적는 버튼을 붙인다
+    # 선택: `has_overview = False`면 봇의 `/현황` 목록에 넣지 않는다
 
     def accept(self, ctx: PlatformContext, payload: dict) -> str:
         """입력을 검증해 저장하고 접수 ID를 돌려준다. 잘못되면 InvalidInput."""

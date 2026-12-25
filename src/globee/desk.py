@@ -14,13 +14,12 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from globee.core import store
-from globee.core.contract import Question
+from globee.core.contract import Agent, Question
 from globee.core.db import transaction
 from globee.core.errors import InvalidInput
 from globee.core.models import AgentInstallation, BotPrompt
 from globee.core.runner import AlreadyDecided, ResumeUnavailable, Runner
 from globee.core.states import RunStatus, is_final
-from globee.install import FAIRIES
 
 log = logging.getLogger(__name__)
 
@@ -63,17 +62,17 @@ class Desk:
                     AgentInstallation.enabled,
                 )
             )
-            # 같은 글로브의 다른 에이전트(탐지견 등)의 승인은 여기서 받지 않는다
-            return {agent: id_ for agent, id_ in rows if agent in FAIRIES}
+            # 이 코드에 없는 에이전트는 맡지 않는다. outbox.py가 웹훅에서 빼는 기준과 같다
+            return {agent: id_ for agent, id_ in rows if agent in self.runner.agents}
 
     # ---------- 올릴 것 ----------
 
     def pending(self) -> list[Prompt]:
         """아직 올리지 않은 것. 올린 뒤 mark_posted를 불러야 다시 나오지 않는다."""
-        for installation in self.installations().values():
+        for name, installation in self.installations().items():
             try:
-                self._gather(installation)
-            except Exception as error:  # 한 요정의 고장이 다른 요정을 막지 않게
+                self._gather(installation, self.runner.agents[name])
+            except Exception as error:  # 한 에이전트의 고장이 다른 에이전트를 막지 않게
                 log.error("질문을 모으지 못했습니다 (%s)", type(error).__name__)
         with self.db() as session:
             rows = session.scalars(
@@ -101,13 +100,16 @@ class Desk:
                 update(BotPrompt).where(BotPrompt.id == prompt_id).values(posted=True)
             )
 
-    def _gather(self, installation: UUID) -> None:
+    def _gather(self, installation: UUID, agent: Agent) -> None:
         with self.db() as session:
             waiting = store.waiting_runs(session, installation)
         for run_id in waiting:
             if self._has(f"run:{run_id}"):
                 continue
             card = self.runner.card(run_id)
+            # 채팅방에 남으면 안 되는 값은 에이전트가 뺀다. 웹이 보는 카드는 그대로다
+            if hide := getattr(agent, "chat_card", None):
+                card = hide(card)
             answers = card["choices"] or [None]
             buttons = [
                 {"label": c or card["approve_label"], "approved": True, "choice": c}
@@ -127,7 +129,7 @@ class Desk:
             self._save(
                 installation,
                 f"ask:{installation}:{question.id}",
-                _question_payload(question),
+                _question_payload(question, getattr(agent, "typed_answers", False)),
             )
         self._close_old(installation, questions)
 
@@ -199,6 +201,9 @@ class Desk:
             if not 0 <= button < len(prompt.buttons):
                 return "없는 버튼이에요"
             chosen = prompt.buttons[button]
+        answer = chosen.get("answer") if chosen else "picked"
+        if chosen and "answer" in chosen and answer is None:  # 적은 글이 곧 답
+            answer, fields = (fields or {}).get("answer", ""), {}
         try:
             if "run_id" in payload:
                 if chosen is None:
@@ -215,7 +220,7 @@ class Desk:
                     installation,
                     {
                         "question": payload["question"],
-                        "answer": chosen["answer"] if chosen else "picked",
+                        "answer": answer,
                         "fields": fields or {},
                         "picks": picks or [],
                     },
@@ -227,19 +232,21 @@ class Desk:
             return "멈춘 곳을 찾지 못해 이어서 할 수 없어요"
         except InvalidInput as error:
             return f"⚠️ {error}"
-        # 답한 요정의 다음 일과, 캘린더 요정에게 맡긴 일만 이어서 한다.
+        # 답한 에이전트의 다음 일과, 맡긴 일을 받는 에이전트만 이어서 한다.
         # 질문의 답은 submit이 이미 실행까지 했다. 또 돌리면 실패한 일을 곧바로 다시 한다
         if "run_id" in payload:
             self.work(installation)
-        if (calendar := self.installations().get("calendar")) != installation:
-            self.work(calendar)
+        for name, other in self.installations().items():
+            takes = getattr(self.runner.agents[name], "runs_after_answer", False)
+            if takes and other != installation:
+                self.work(other)
         return said
 
     def submit(self, agent: str, payload: dict) -> str:
         """명령어로 들어온 요청을 접수하고 바로 실행한다."""
         installation = self.installations().get(agent)
         if installation is None:
-            return "설치되지 않은 요정이에요"
+            return "설치되지 않은 에이전트예요"
         try:
             self.runner.submit(installation, payload)
         except InvalidInput as error:
@@ -249,8 +256,23 @@ class Desk:
     def overview(self, agent: str) -> list[str]:
         installation = self.installations().get(agent)
         if installation is None:
-            return ["설치되지 않은 요정이에요"]
-        return self.runner.overview(installation)
+            return ["설치되지 않은 에이전트예요"]
+        return self.runner.overview(installation) or ["보여 줄 것이 없어요"]
+
+    def write(self, agent: str, text: str) -> str:
+        """입력 창에 적은 글을 그 에이전트가 받는 모양으로 접수한다."""
+        extra = getattr(self.runner.agents.get(agent), "write_payload", None)
+        if extra is None:
+            return "글을 받지 않는 에이전트예요"
+        return self.submit(agent, {**extra, "text": text})
+
+    def records(self, agent: str | None = None) -> list[str]:
+        """최근 기록 10개. 웹의 기록 화면과 같은 것을 읽는다."""
+        found, failed = self.runner.records(self.workspace_id, agent)
+        lines = [f"[{r['status']}] {r['title']} — {r['summary']}" for r in found[:10]]
+        if failed:
+            lines.append("⚠️ 읽지 못한 기록이 있어요")
+        return lines or ["아직 기록이 없어요"]
 
     def work(self, installation: UUID | None) -> None:
         """새로 생긴 일을 시작한다. 실패해도 이미 받은 답은 그대로다."""
@@ -270,18 +292,23 @@ def _insert(session: Session, installation: UUID, key: str, payload: dict) -> No
     )
 
 
-def _question_payload(question: Question) -> dict:
+def _question_payload(question: Question, typed: bool) -> dict:
     buttons: list[dict] = [
         {"label": label, "answer": value} for value, label in question.options.items()
     ]
-    if question.fields:
+    fields = question.fields
+    if fields:
         buttons.insert(0, {"label": "적기", "answer": "written", "form": True})
+    # 적은 글이 곧 답인 버튼. 고를 것이 없으면 이것이 있어야 답할 수 있다
+    elif typed or not (buttons or question.picks):
+        buttons.append({"label": "직접 적기", "answer": None, "form": True})
+        fields = {"answer": "답"}
     return {
         "title": question.title,
         "lines": question.lines,
         "question": question.id,
         "buttons": buttons,
-        "fields": question.fields,
+        "fields": fields,
         "picks": question.picks,
     }
 

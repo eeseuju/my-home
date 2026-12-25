@@ -18,6 +18,7 @@ from discord import app_commands
 from discord.ext import tasks
 
 from globee.agents import AGENTS
+from globee.core.contract import Asks
 from globee.core.db import open_checkpointer
 from globee.core.log import setup_logging
 from globee.core.runner import Runner
@@ -27,12 +28,8 @@ from globee.install import install
 log = logging.getLogger(__name__)
 MAX_IMAGE = 8 * 1024 * 1024
 BUTTON = re.compile(r"globee:(b|p|m):([0-9a-f-]{36}):(\d+)")  # 버튼, 고르기, 입력 창
+WRITE = re.compile(r"globee:w:([a-z0-9_-]+)")  # /쓰기 입력 창
 NOBODY = discord.AllowedMentions.none()
-FAIRIES = [
-    app_commands.Choice(name="정리 요정", value="organizer"),
-    app_commands.Choice(name="냉장고 요정", value="fridge"),
-    app_commands.Choice(name="캘린더 요정", value="calendar"),
-]
 LEVELS = [
     app_commands.Choice(name="충분해요", value="enough"),
     app_commands.Choice(name="조금 남았어요", value="low"),
@@ -78,6 +75,20 @@ def make_modal(prompt: Prompt, button: int) -> discord.ui.Modal:
         modal.add_item(
             discord.ui.TextInput(label=label[:45], custom_id=name, max_length=200)
         )
+    return modal
+
+
+def make_write_modal(agent: str, title: str) -> discord.ui.Modal:
+    """입력 창으로 받은 글은 채팅방에 남지 않는다."""
+    modal = discord.ui.Modal(title=title[:45], custom_id=f"globee:w:{agent}")
+    modal.add_item(
+        discord.ui.TextInput(
+            label="내용",
+            custom_id="text",
+            style=discord.TextStyle.paragraph,
+            max_length=4000,
+        )
+    )
     return modal
 
 
@@ -143,9 +154,41 @@ class Bot(discord.Client):
         except Exception as error:  # 한 번 실패해도 다음 차례에 다시 한다
             log.error("카드를 올리지 못했습니다 (%s)", type(error).__name__)
 
+    async def tell(self, interaction: discord.Interaction, text: str) -> None:
+        """본인에게만 답한다. 못 보내도 일은 이미 끝났으니 다음 처리를 이어 간다."""
+        try:
+            await interaction.followup.send(
+                text[:1900], ephemeral=True, allowed_mentions=NOBODY
+            )
+        except Exception as error:
+            log.error("답을 보내지 못했습니다 (%s)", type(error).__name__)
+
+    async def run_command(self, interaction: discord.Interaction, work, *args) -> None:
+        if not self.allowed(interaction):
+            await interaction.response.send_message(
+                "이 명령을 쓸 권한이 없어요", ephemeral=True
+            )
+            return
+        if not interaction.response.is_done():  # 사진을 읽느라 먼저 했을 수 있다
+            await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            said = await self.call(work, *args)
+        except Exception as error:
+            log.error("명령 실패 (%s)", type(error).__name__)
+            said = "지금은 할 수 없어요. 잠시 뒤 다시 해 주세요"
+        await self.tell(
+            interaction, "\n".join(said) if isinstance(said, list) else said
+        )
+        await self.post_now()
+
     async def on_interaction(self, interaction: discord.Interaction) -> None:
         data: dict = dict(interaction.data or {})
-        found = BUTTON.fullmatch(str(data.get("custom_id", "")))
+        custom_id = str(data.get("custom_id", ""))
+        if written := WRITE.fullmatch(custom_id):
+            text = read_fields(data).get("text", "")
+            await self.run_command(interaction, self.desk.write, written[1], text)
+            return
+        found = BUTTON.fullmatch(custom_id)
         if not found:
             return  # 명령어는 tree가 처리한다
         if not self.allowed(interaction):
@@ -183,7 +226,7 @@ class Bot(discord.Client):
         except Exception as error:  # 승인은 이미 처리됐을 수 있어 버튼을 남긴다
             log.error("답 처리 실패 (%s)", type(error).__name__)
             said = "⚠️ 처리됐는지 확인하지 못했어요. 카드나 /현황을 확인해 주세요"
-        await interaction.followup.send(said, ephemeral=True, allowed_mentions=NOBODY)
+        await self.tell(interaction, said)
         if not said.startswith("⚠️") and interaction.message is not None:
             try:  # 답한 카드의 버튼을 지운다. 못 지워도 답은 한 번만 받는다
                 await interaction.message.edit(view=None)
@@ -193,24 +236,12 @@ class Bot(discord.Client):
 
 
 def add_commands(bot: Bot) -> None:
-    async def run(interaction: discord.Interaction, work, *args) -> None:
-        if not bot.allowed(interaction):
-            await interaction.response.send_message(
-                "이 명령을 쓸 권한이 없어요", ephemeral=True
-            )
-            return
-        if not interaction.response.is_done():  # 사진을 읽느라 먼저 했을 수 있다
-            await interaction.response.defer(ephemeral=True, thinking=True)
-        try:
-            said = await bot.call(work, *args)
-        except Exception as error:
-            log.error("명령 실패 (%s)", type(error).__name__)
-            said = "지금은 할 수 없어요. 잠시 뒤 다시 해 주세요"
-        text = "\n".join(said) if isinstance(said, list) else said
-        await interaction.followup.send(
-            text[:1900], ephemeral=True, allowed_mentions=NOBODY
-        )
-        await bot.post_now()
+    run = bot.run_command
+    agents = bot.desk.runner.agents.values()
+
+    def choices(wanted) -> list[app_commands.Choice[str]]:
+        found = [a for a in agents if wanted(a)]
+        return [app_commands.Choice(name=a.title, value=a.name) for a in found]
 
     @bot.tree.command(name="정리", description="10일 뒤 일정을 지금 확인해요")
     async def scan(interaction: discord.Interaction) -> None:
@@ -265,11 +296,38 @@ def add_commands(bot: Bot) -> None:
         await run(interaction, bot.desk.submit, "fridge", payload)
 
     @bot.tree.command(name="현황", description="요정이 알고 있는 것을 보여줘요")
-    @app_commands.choices(요정=FAIRIES)
+    @app_commands.choices(
+        요정=choices(lambda a: isinstance(a, Asks) and getattr(a, "has_overview", True))
+    )
     async def overview(
         interaction: discord.Interaction, 요정: app_commands.Choice[str]
     ) -> None:
         await run(interaction, bot.desk.overview, 요정.value)
+
+    @bot.tree.command(name="쓰기", description="입력 창으로 글을 보내요")
+    @app_commands.choices(
+        에이전트=choices(lambda a: getattr(a, "write_payload", None) is not None)
+    )
+    async def write(
+        interaction: discord.Interaction, 에이전트: app_commands.Choice[str]
+    ) -> None:
+        if not bot.allowed(interaction):
+            await interaction.response.send_message(
+                "이 명령을 쓸 권한이 없어요", ephemeral=True
+            )
+            return
+        await interaction.response.send_modal(
+            make_write_modal(에이전트.value, 에이전트.name)
+        )
+
+    @bot.tree.command(name="기록", description="최근 기록을 본인에게만 보여줘요")
+    @app_commands.choices(에이전트=choices(lambda a: True))
+    async def records(
+        interaction: discord.Interaction,
+        에이전트: app_commands.Choice[str] | None = None,
+    ) -> None:
+        only = 에이전트.value if 에이전트 else None
+        await run(interaction, bot.desk.records, only)
 
 
 def main() -> None:

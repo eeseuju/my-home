@@ -20,7 +20,7 @@
 | 승인 만료 | 24시간이 지난 승인 대기를 스케줄러가 5분마다 `EXPIRED`로 바꿈 | 같음 |
 | 캘린더 어댑터 | `adapters/google_calendar.py` 한 파일 | `adapters/calendar/`(`port.py`, `google.py`) |
 | 등록된 에이전트 | `dog`, `calendar`, `organizer`, `fridge` | `dog`, `workout`, `fridge`, `reviver`, `forge` |
-| 방해 금지 | `AgentConfig`를 물려받은 설정(`dog`)은 `quiet_hours`, 세 요정은 기본 23:00~08:00. 알림(웹훅)은 API 서버가 1분마다 보냄. 봇 토큰이 있으면 세 요정의 승인 요청과, 봇 카드가 있는 실행의 결과는 웹훅으로 보내지 않음 | 에이전트별 `quiet_hours` (운동은 23:00~06:30) |
+| 방해 금지 | `AgentConfig`를 물려받은 설정(`dog`)은 `quiet_hours`, 세 요정은 기본 23:00~08:00. 알림(웹훅)은 API 서버가 1분마다 보냄. 봇 토큰이 있으면 봇 글로브에 설치된 모든 에이전트의 승인 요청과, 봇 카드가 있는 실행의 결과는 웹훅으로 보내지 않음 | 에이전트별 `quiet_hours` (운동은 23:00~06:30) |
 | 날씨 | 없음 | `adapters/open_meteo.py`, `core/weather.py`, `GET /workspaces/{ws}/weather` |
 
 ---
