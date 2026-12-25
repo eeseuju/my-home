@@ -20,6 +20,7 @@ from globee.adapters.google_calendar import GoogleCalendar, open_calendar
 from globee.adapters.llm import OpenAILLM, open_llm
 from globee.agents.calendar.models import CalendarRequest
 from globee.agents.calendar.schema import (
+    PART_TIMES,
     READ_EVENT,
     SEOUL,
     RequestIn,
@@ -187,7 +188,9 @@ class CalendarAgent:
             )
             if not event.is_event:
                 raise NotAnEvent("일정으로 읽을 수 없는 글입니다")
-            clock = event.start_time or ctx.config.default_start
+            clock = event.start_time or PART_TIMES.get(
+                event.part_of_day or "", ctx.config.default_start
+            )
             start = datetime.fromisoformat(f"{event.date} {clock}")
             start = start.replace(tzinfo=SEOUL)
             return {
