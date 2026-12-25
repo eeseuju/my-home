@@ -34,7 +34,13 @@ from globee.agents.organizer.schema import (
     Picks,
 )
 from globee.core import store as core_store
-from globee.core.contract import Action, ApprovalCard, PlatformContext, Question
+from globee.core.contract import (
+    Action,
+    AgentConfig,
+    ApprovalCard,
+    PlatformContext,
+    Question,
+)
 from globee.core.db import transaction
 from globee.core.errors import InvalidInput, LookupUnavailable, RejectedError
 from globee.core.states import RunStatus
@@ -51,7 +57,7 @@ FIRST = {  # 첫 질문의 버튼 -> 저장할 답
 STOP = {"stop": "이번엔 그만할래요"}
 
 
-class OrganizerConfig(BaseModel):
+class OrganizerConfig(AgentConfig):
     lead_days: int = Field(default=10, ge=1, le=60)  # 며칠 뒤를 미리 볼지
     catch_up_days: int = Field(default=3, ge=0, le=7)  # 서버가 꺼졌던 날을 따라잡는다
     interest_tab: str = Field(default="", max_length=100)  # 비우면 .env의 탭 이름

@@ -182,14 +182,19 @@ def claim_notice(session: Session, notice_id: UUID, tries: int) -> Outbox | None
     )
 
 
-def get_notice_target(session: Session, run_id: UUID) -> tuple[str, str, dict]:
-    """(실행 상태, 에이전트 이름, 설치 설정)."""
-    status, agent, config = session.execute(
-        select(Run.status, AgentInstallation.agent, AgentInstallation.config)
+def get_notice_target(session: Session, run_id: UUID) -> tuple[str, str, dict, bool]:
+    """(실행 상태, 에이전트 이름, 설치 설정, 켜져 있는지)."""
+    status, agent, config, enabled = session.execute(
+        select(
+            Run.status,
+            AgentInstallation.agent,
+            AgentInstallation.config,
+            AgentInstallation.enabled,
+        )
         .join(AgentInstallation, AgentInstallation.id == Run.installation_id)
         .where(Run.id == run_id)
     ).one()
-    return status, agent, config
+    return status, agent, config, enabled
 
 
 def has_bot_card(session: Session, run_id: UUID) -> bool:
