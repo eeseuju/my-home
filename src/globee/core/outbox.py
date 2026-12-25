@@ -14,23 +14,14 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
-from globee.core import store
-from globee.core.contract import Agent, AgentConfig
+from globee.core import store, words
+from globee.core.contract import ASKING, Agent, AgentConfig
 from globee.core.errors import RetryableError
 from globee.core.states import RunStatus as S
 
 log = logging.getLogger(__name__)
 SEOUL = ZoneInfo("Asia/Seoul")
 MAX_TRIES = 3
-LINES = {
-    S.WAITING_APPROVAL: "승인을 기다려요. 24시간 안에 결정해 주세요.",
-    S.SUCCEEDED: "승인한 일을 마쳤어요.",
-    S.SKIPPED: "이번에는 진행하지 않았어요.",
-    S.FAILED: "처리하지 못했어요.",
-    S.EXPIRED: "승인 시간이 지나 진행하지 않았어요.",
-    S.COMPENSATED: "도중에 실패해서 만든 것을 모두 되돌렸어요.",
-    S.MANUAL_REQUIRED: "⚠️ 자동으로 끝내지 못했어요. 직접 확인해 주세요.",
-}
 
 # (에이전트 이름, 글). 못 보내면 예외, 잠깐 안 받는 것이면 RetryableError
 Send = Callable[[str, str], object]
@@ -95,7 +86,7 @@ def _send_one(
         # 봇이 맡은 것은 두 번 보내지 않는다. 승인 요청은 봇이 카드를 올리고,
         # 결과는 카드가 있을 때만 봇이 올린다. 카드 전에 끝난 실행은 여기서 알린다
         # 꺼진 것은 봇이 보지 않으니 여기서 알린다
-        if (
+        covered = (
             enabled
             and bot_agents  # 비어 있으면 봇을 안 쓴다
             and name in agents  # 봇은 그 글로브의 등록된 에이전트를 모두 맡는다
@@ -105,7 +96,9 @@ def _send_one(
                 notice.kind == "approval_request"
                 or store.has_bot_card(session, notice.run_id)
             )
-        ):
+        )
+        dead = covered and not store.bot_alive(session, globe)
+        if covered and not dead:
             session.delete(notice)
             return
         agent = agents.get(name)
@@ -115,18 +108,23 @@ def _send_one(
         notices = getattr(agent, "notices", None)
         line = notices.get(event) if isinstance(notices, dict) else None
         if not isinstance(line, str):  # 안 적었거나 잘못 적었으면 기본 문구
-            line = LINES[event]
+            line = words.NOTICE[event]
         if not line.strip():
             if event != S.MANUAL_REQUIRED:  # 사람이 꼭 확인해야 해서 끌 수 없다
                 session.delete(notice)  # 에이전트가 끈 알림. 쌓아 두지 않는다
                 return
-            line = LINES[event]
-        if _is_quiet(_quiet_hours(agent, config), now):
+            line = words.NOTICE[event]
+        if is_quiet(agent, config, now):
             return
 
         text = f"[{agent.title}] {line}"
-        if reason := notice.payload.get("skip_reason"):
-            text += f" 이유: {reason}"
+        reason = notice.payload.get("skip_reason")
+        if reason == ASKING:
+            text = f"[{agent.title}] {words.ASKED}"
+        elif reason:
+            text += words.REASON + str(reason)
+        if dead:
+            text += words.BOT_OFF
         if notice.kind == "approval_request" and _is_url(base_url):
             text += f"\n{base_url.rstrip('/')}/approvals/{notice.run_id}"
 
@@ -147,6 +145,11 @@ def _send_one(
                 )
         else:
             notice.status = "sent"
+
+
+def is_quiet(agent: Agent, config: dict, now: time) -> bool:
+    """이 에이전트의 방해 금지 시간인지. 웹훅과 봇이 같이 쓴다."""
+    return _is_quiet(_quiet_hours(agent, config), now)
 
 
 def _quiet_hours(agent: Agent, config: dict) -> str:

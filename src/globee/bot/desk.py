@@ -7,19 +7,21 @@ import logging
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
+from datetime import time
 from uuid import UUID
 
 from pydantic import BaseModel
-from sqlalchemy import or_, select, update
+from sqlalchemy import or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from globee.adapters.llm import OpenAILLM, open_llm
-from globee.core import store
+from globee.core import store, words
 from globee.core.contract import Agent, Question
 from globee.core.db import transaction
 from globee.core.errors import InvalidInput
 from globee.core.models import AgentInstallation, BotPrompt
+from globee.core.outbox import is_quiet
 from globee.core.runner import (
     AlreadyDecided,
     ResumeUnavailable,
@@ -29,15 +31,6 @@ from globee.core.runner import (
 from globee.core.states import RunStatus, is_final
 
 log = logging.getLogger(__name__)
-
-RESULT = {
-    RunStatus.SUCCEEDED: "✅ 끝났어요",
-    RunStatus.REJECTED: "🙅 하지 않았어요. 바뀐 것은 없어요",
-    RunStatus.EXPIRED: "⌛ 24시간이 지나 닫았어요. 바뀐 것은 없어요",
-    RunStatus.FAILED: "❌ 하지 못했어요. 바뀐 것은 없어요",
-    RunStatus.COMPENSATED: "↩️ 중간에 실패해서 원래대로 되돌렸어요",
-    RunStatus.MANUAL_REQUIRED: "🆘 직접 확인이 필요해요. docs/runbook.md를 봐 주세요",
-}
 
 
 PICK_JOB = """사용자가 적은 글이 아래 일 중 무엇을 시키는 말인지 번호로 고른다.
@@ -61,6 +54,7 @@ class Prompt:
     buttons: list[dict] = field(default_factory=list)  # {"label", ...답}
     fields: dict[str, str] = field(default_factory=dict)  # 누르면 뜨는 입력 칸
     picks: list[str] = field(default_factory=list)  # 여러 개 고르기
+    message: int | None = None  # 새로 올리지 않고 고칠 Discord 글
 
 
 class Desk:
@@ -87,16 +81,23 @@ class Desk:
 
     # ---------- 올릴 것 ----------
 
-    def pending(self) -> list[Prompt]:
-        """아직 올리지 않은 것. 올린 뒤 mark_posted를 불러야 다시 나오지 않는다."""
+    def beat(self) -> None:
+        with self.db() as session:
+            store.beat_bot(session, self.workspace_id)
+
+    def pending(self, now: time | None = None) -> list[Prompt]:
+        """아직 올리지 않은 것. 올린 뒤 mark_posted를 불러야 다시 나오지 않는다.
+
+        now를 주면 방해 금지 시간인 요정의 새 글은 남겨 둔다. 글 고치기는 소리가 안 난다.
+        """
         for name, installation in self.installations().items():
             try:
                 self._gather(installation, self.runner.agents[name])
             except Exception as error:  # 한 에이전트의 고장이 다른 에이전트를 막지 않게
                 log.error("질문을 모으지 못했습니다 (%s)", type(error).__name__)
         with self.db() as session:
-            rows = session.scalars(
-                select(BotPrompt)
+            rows = session.execute(
+                select(BotPrompt, AgentInstallation.agent, AgentInstallation.config)
                 .join(
                     AgentInstallation, AgentInstallation.id == BotPrompt.installation_id
                 )
@@ -112,13 +113,22 @@ class Desk:
                 )
                 .order_by(BotPrompt.created_at)
             )
-            return [_prompt(row) for row in rows]
+            return [
+                _prompt(row)
+                for row, name, config in rows
+                if now is None
+                or "message" in row.payload
+                or name not in self.runner.agents
+                or not is_quiet(self.runner.agents[name], config, now)
+            ]
 
-    def mark_posted(self, prompt_id: UUID) -> None:
+    def mark_posted(self, prompt_id: UUID, message: int | None = None) -> None:
         with self.db() as session:
-            session.execute(
-                update(BotPrompt).where(BotPrompt.id == prompt_id).values(posted=True)
-            )
+            row = session.get(BotPrompt, prompt_id)
+            assert row is not None
+            row.posted = True
+            if message is not None:
+                row.payload = {**row.payload, "message": message}
 
     def _gather(self, installation: UUID, agent: Agent) -> None:
         with self.db() as session:
@@ -183,8 +193,14 @@ class Desk:
                     # 닫기와 결과 적기를 같이 저장한다. 웹훅은 카드가 있으면 안 보낸다
                     row.status = "closed"
                     status = RunStatus(run.status)
-                    text = RESULT.get(status, str(status))
+                    text = words.RESULT.get(status, str(status))
                     result = {"title": row.payload["title"], "lines": [text]}
+                    # 올린 카드가 있으면 그 글을 고친다. 직접 확인할 일은 새 글로 알린다
+                    card = row.payload.get("message")
+                    if card and status != RunStatus.MANUAL_REQUIRED:
+                        kept = row.payload["lines"]
+                        result["lines"] += [x for x in kept if not x.startswith("▶")]
+                        result["message"] = card
                     _insert(session, installation, f"result:{run.id}", result)
 
     # ---------- 답 받기 ----------
@@ -211,7 +227,7 @@ class Desk:
         """누른 답을 전달하고 사용자에게 보여 줄 글을 돌려준다. by는 봇이 확인한 사람이다."""
         prompt = self.prompt(prompt_id)
         if prompt is None:
-            return "이미 끝난 카드예요"
+            return words.CLOSED
         with self.db() as session:
             row = session.get(BotPrompt, prompt_id)
             assert row is not None
@@ -219,7 +235,7 @@ class Desk:
         chosen = None
         if button is not None:
             if not 0 <= button < len(prompt.buttons):
-                return "없는 버튼이에요"
+                return words.NO_BUTTON
             chosen = prompt.buttons[button]
         answer = chosen.get("answer") if chosen else "picked"
         if chosen and "answer" in chosen and answer is None:  # 적은 글이 곧 답
@@ -227,14 +243,14 @@ class Desk:
         try:
             if "run_id" in payload:
                 if chosen is None:
-                    return "없는 버튼이에요"
+                    return words.NO_BUTTON
                 status = self.runner.decide(
                     UUID(payload["run_id"]),
                     approved=chosen["approved"],
                     by=by,
                     choice=chosen.get("choice"),
                 )
-                said = RESULT.get(status, str(status))
+                said = words.RESULT.get(status, str(status))
             else:
                 self.runner.submit(
                     installation,
@@ -245,11 +261,11 @@ class Desk:
                         "picks": picks or [],
                     },
                 )
-                said = "답을 받았어요"
+                said = words.ANSWERED
         except AlreadyDecided:
-            return "이미 답한 카드예요"
+            return words.DECIDED
         except ResumeUnavailable:
-            return "멈춘 곳을 찾지 못해 이어서 할 수 없어요"
+            return words.CANNOT_RESUME
         except InvalidInput as error:
             return f"⚠️ {error}"
         # 답한 에이전트의 다음 일과, 맡긴 일을 받는 에이전트만 이어서 한다.
@@ -266,24 +282,24 @@ class Desk:
         """명령어로 들어온 요청을 접수하고 바로 실행한다."""
         installation = self.installations().get(agent)
         if installation is None:
-            return "설치되지 않은 에이전트예요"
+            return words.NOT_INSTALLED
         try:
             self.runner.submit(installation, payload)
         except InvalidInput as error:
             return f"⚠️ {error}"
-        return "접수했어요. 잠시 뒤 카드가 올라와요"
+        return words.ACCEPTED
 
     def overview(self, agent: str) -> list[str]:
         installation = self.installations().get(agent)
         if installation is None:
-            return ["설치되지 않은 에이전트예요"]
-        return self.runner.overview(installation) or ["보여 줄 것이 없어요"]
+            return [words.NOT_INSTALLED]
+        return self.runner.overview(installation) or [words.NOTHING]
 
     def write(self, agent: str, text: str, fields: dict[str, str] | None = None) -> str:
         """입력 창에 적은 글을 그 에이전트가 받는 모양으로 접수한다."""
         extra = getattr(self.runner.agents.get(agent), "write_payload", None)
         if extra is None:
-            return "글을 받지 않는 에이전트예요"
+            return words.NO_WRITING
         command = getattr(self.runner.agents[agent], "write_command", {})
         filled = {  # 에이전트가 적은 칸만, 비운 것은 빼고 넘긴다
             key: value.strip()
@@ -296,7 +312,7 @@ class Desk:
         """동네 실거래 요약. 탐지견의 view를 읽기만 하고 판정에는 쓰지 않는다."""
         installation = self.installations().get("dog")
         if installation is None:
-            return ["설치되지 않은 에이전트예요"]
+            return [words.NOT_INSTALLED]
         try:
             found = self.runner.view(
                 installation, {"dong": dong, "house_type": house_type}
@@ -304,9 +320,9 @@ class Desk:
         except InvalidInput as error:
             return [f"⚠️ {error}"]
         except ViewUnavailable:
-            return ["지금은 실거래를 조회할 수 없어요. 잠시 뒤 다시 해 주세요"]
+            return [words.NO_MARKET]
         if found["status"] == "choose":
-            return [found["message"], *found["candidates"][:20], "다시 /시세"]
+            return [found["message"], *found["candidates"][:20], words.MARKET_AGAIN]
         lines = [f"**{found['dong']} {found['house_type']}** ({found['period']})"]
         sides = (("매매", found["sale"]), ("전세(새 계약)", found["jeonse"]))
         for label, side in sides:
@@ -319,7 +335,7 @@ class Desk:
                     f" {row['amount']:,}만원"
                 )
         if not found["sale"]["count"] and not found["jeonse"]["count"]:
-            lines.append("이 기간에 신고된 거래가 없어요")
+            lines.append(words.NO_TRADES)
         lines.append(f"전세가율: {found['ratio_text']}")
         lines.append("※ 이미 신고된 거래로 낸 참고 값이에요. 매물 판정에는 쓰지 않아요")
         return lines
@@ -344,7 +360,7 @@ class Desk:
 
         pick = self.llm().extract(f"{PICK_JOB}\n{menu}", text, Pick, check=in_menu)
         if pick.several:
-            return "한 번에 하나만 말해 주세요"
+            return words.ONE_AT_A_TIME
         if pick.job == 0:
             return None
         name, what, payload = jobs[pick.job - 1]
@@ -354,15 +370,15 @@ class Desk:
         )
         if said.startswith("⚠️"):
             return said
-        return f"'{what}'(으)로 {said}"
+        return f"{said} ({what})"
 
     def records(self, agent: str | None = None) -> list[str]:
         """최근 기록 10개. 웹의 기록 화면과 같은 것을 읽는다."""
         found, failed = self.runner.records(self.workspace_id, agent)
         lines = [f"[{r['status']}] {r['title']} — {r['summary']}" for r in found[:10]]
         if failed:
-            lines.append("⚠️ 읽지 못한 기록이 있어요")
-        return lines or ["아직 기록이 없어요"]
+            lines.append(words.UNREADABLE)
+        return lines or [words.NO_RECORDS]
 
     def work(self, installation: UUID | None) -> None:
         """새로 생긴 일을 시작한다. 실패해도 이미 받은 답은 그대로다."""
@@ -412,4 +428,5 @@ def _prompt(row: BotPrompt) -> Prompt:
         p.get("buttons", []),
         p.get("fields", {}),
         p.get("picks", []),
+        p.get("message"),
     )

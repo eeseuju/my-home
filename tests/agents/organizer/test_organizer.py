@@ -65,7 +65,7 @@ def test_friend_meal_ends_in_the_calendar(world):
     ask = world.card()
     assert "적어 주세요" in world.press(ask, "적기", fields={"area": "을지로"})
     assert world.press(ask, "적기", fields={"area": "을지로", "budget": "3만"}) == (
-        "답을 받았어요"
+        "💌 답 받았어요!"
     )
 
     offer = world.card()
@@ -187,7 +187,7 @@ def test_same_question_cannot_be_answered_twice(world):
     world.press(ask, "적기", fields={"note": "한강 피크닉"})
     assert world.press(ask, "적기", fields={"note": "영화"}) in (
         "⚠️ 이미 지나간 질문이에요",
-        "이미 끝난 카드예요",
+        "🔒 이미 끝난 카드예요",
     )
     world.press(world.card(), "캘린더에 넣기")
     assert world.calendar.items["meet"].title == "민지 만나기 · 한강 피크닉"
