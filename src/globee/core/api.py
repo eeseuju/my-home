@@ -4,7 +4,7 @@ import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Request
@@ -21,7 +21,7 @@ from sqlalchemy.exc import DataError
 from globee.core import store
 from globee.core.auth import CheckToken, LoginUnavailable
 from globee.core.errors import InvalidInput
-from globee.core.models import AgentInstallation, Run
+from globee.core.models import AgentInstallation, Memo, Run
 from globee.core.runner import (
     AlreadyDecided,
     NotRetryable,
@@ -36,6 +36,8 @@ from globee.core.scheduler import create_scheduler
 from globee.core.states import RunStatus
 
 log = logging.getLogger(__name__)
+MAX_MEMOS = 60  # 화면이 한 판에 보여 주는 수
+Scope = Literal["team", "mine"]  # 팀 메모, 나의 메모
 
 
 class ApiError(Exception):
@@ -68,6 +70,22 @@ class AgentChange(BaseModel):
 
     enabled: StrictBool | None = None
     config: dict = Field(default_factory=dict)  # 바꿀 칸만
+
+
+class NewMemo(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+    ]
+    color: Literal["yel", "pink", "mint", "sky"] = "yel"
+    scope: Scope = "team"
+
+
+def _show_memo(memo: Memo) -> dict:
+    """화면이 쓰는 모양. at은 밀리초다."""
+    at = int(memo.created_at.timestamp() * 1000)
+    return {"id": memo.id, "text": memo.text, "color": memo.color, "at": at}
 
 
 def _sent_token(login_url: str | None) -> Callable[..., object]:
@@ -230,6 +248,37 @@ def create_app(
         with runner.db() as session:
             check_globe(session, ws, me)
             return store.list_runs(session, ws, status, agent)
+
+    @app.get("/workspaces/{ws}/counts")
+    def counts(ws: UUID, me: User) -> dict[str, int]:
+        with runner.db() as session:
+            check_globe(session, ws, me)
+            return store.count_records(session, ws)
+
+    @app.get("/workspaces/{ws}/memos")
+    def memos(ws: UUID, me: User, scope: Scope = "team") -> list[dict]:
+        with runner.db() as session:
+            check_globe(session, ws, me)
+            return [_show_memo(m) for m in store.list_memos(session, ws, scope)]
+
+    @app.post("/workspaces/{ws}/memos", status_code=201)
+    def add_memo(ws: UUID, body: NewMemo, me: User) -> dict:
+        with runner.db() as session:
+            check_globe(session, ws, me)
+            memo = store.add_memo(
+                session, ws, body.scope, body.text, body.color, MAX_MEMOS
+            )
+            if memo is None:
+                message = "메모가 너무 많아요. 오래된 메모를 떼고 다시 붙여 주세요"
+                raise ApiError(409, "MEMO_FULL", message)
+            return _show_memo(memo)
+
+    @app.delete("/workspaces/{ws}/memos/{memo_id}", status_code=204)
+    def delete_memo(ws: UUID, memo_id: UUID, me: User) -> None:
+        with runner.db() as session:
+            check_globe(session, ws, me)
+            if not store.delete_memo(session, ws, memo_id):
+                raise ApiError(404, "NOT_FOUND", "없는 메모예요")
 
     @app.get("/workspaces/{ws}/records")
     def records(ws: UUID, me: User, agent: str | None = None) -> dict:

@@ -12,6 +12,7 @@ from globee.core.models import (
     Approval,
     Audit,
     BotPrompt,
+    Memo,
     Outbox,
     Run,
     Workspace,
@@ -416,6 +417,69 @@ def add_installation(
         .values(workspace_id=workspace_id, agent=agent, config=config)
         .on_conflict_do_nothing(index_elements=["workspace_id", "agent"])
     )
+
+
+def count_records(session: Session, workspace_id: UUID) -> dict[str, int]:
+    """이 글로브의 실행과, 그 실행에 딸린 줄의 수."""
+    mine = (
+        select(Run.id)
+        .join(AgentInstallation, AgentInstallation.id == Run.installation_id)
+        .where(AgentInstallation.workspace_id == workspace_id)
+    )
+    columns = {
+        "runs": Run.id,
+        "approvals": Approval.run_id,
+        "outbox": Outbox.run_id,
+        "audit": Audit.run_id,
+    }
+    return {
+        name: session.scalar(
+            select(func.count()).select_from(column.class_).where(column.in_(mine))
+        )
+        or 0
+        for name, column in columns.items()
+    }
+
+
+def list_memos(session: Session, workspace_id: UUID, scope: str) -> list[Memo]:
+    """최신순."""
+    found = session.scalars(
+        select(Memo)
+        .where(Memo.workspace_id == workspace_id, Memo.scope == scope)
+        .order_by(Memo.created_at.desc(), Memo.id)
+    )
+    return list(found)
+
+
+def add_memo(
+    session: Session,
+    workspace_id: UUID,
+    scope: str,
+    text: str,
+    color: str,
+    limit: int,
+) -> Memo | None:
+    """limit개가 이미 있으면 None."""
+    # 동시에 붙여도 상한을 넘지 않게 글로브 줄을 잠그고 센다
+    session.execute(
+        select(Workspace.id).where(Workspace.id == workspace_id).with_for_update()
+    )
+    if len(list_memos(session, workspace_id, scope)) >= limit:
+        return None
+    memo = Memo(workspace_id=workspace_id, scope=scope, text=text, color=color)
+    session.add(memo)
+    session.flush()
+    return memo
+
+
+def delete_memo(session: Session, workspace_id: UUID, memo_id: UUID) -> bool:
+    """이 글로브의 메모만 지운다."""
+    memo = session.get(Memo, memo_id)
+    if memo is None or memo.workspace_id != workspace_id:
+        return False
+    session.delete(memo)
+    session.flush()
+    return True
 
 
 def get_globe(session: Session, workspace_id: UUID) -> Workspace | None:

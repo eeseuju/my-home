@@ -381,6 +381,10 @@ A Keycloak that has already been started does not import the realm file again. W
 | `GET /workspaces/{ws}/agents/{name}/questions` | The agent's current questions (answer via trigger) |
 | `GET /workspaces/{ws}/agents/{name}/view` | Read-only view provided by the agent |
 | `GET /workspaces/{ws}/runs` | Runs, filterable by status and agent |
+| `GET /workspaces/{ws}/counts` | Row counts of `runs`, `approvals`, `outbox` and `audit` for this globe |
+| `GET /workspaces/{ws}/memos?scope=` | Memos (`team` or `mine`), newest first |
+| `POST /workspaces/{ws}/memos` | Add a memo (`text` up to 200 characters, `color`, `scope`), up to 60 per scope |
+| `DELETE /workspaces/{ws}/memos/{memo_id}` | Remove a memo |
 | `GET /workspaces/{ws}/records` | Record cards from all agents, newest first |
 | `GET /runs/{run_id}` | Run details and audit log |
 | `POST /runs/{run_id}/retry` | Run a failed, rolled back or expired run again (needs a new approval) |

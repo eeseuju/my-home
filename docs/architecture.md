@@ -379,6 +379,10 @@ erDiagram
 | `GET /workspaces/{ws}/agents/{name}/questions` | 에이전트가 지금 묻는 질문과 고를 것. 답은 `trigger`로 | 글로브 주인 |
 | `GET /workspaces/{ws}/agents/{name}/view` | 에이전트가 열어 주는 읽기 전용 화면. 실행을 만들지 않는다 | 글로브 주인 |
 | `GET /workspaces/{ws}/runs` | 실행 목록, 에이전트·상태로 거르기 | 글로브 주인 |
+| `GET /workspaces/{ws}/counts` | `runs`·`approvals`·`outbox`·`audit` 줄 수. 이 글로브 것만 | 글로브 주인 |
+| `GET /workspaces/{ws}/memos` | 메모판(`?scope=team`, `mine`). 내용은 로그·감사로그·추적에 남기지 않는다 | 글로브 주인 |
+| `POST /workspaces/{ws}/memos` | 메모 붙이기. 200자, 종류마다 60개까지 | 글로브 주인 |
+| `DELETE /workspaces/{ws}/memos/{memo_id}` | 메모 떼기 | 글로브 주인 |
 | `GET /workspaces/{ws}/records` | 에이전트들의 기록 카드를 최신순으로. `?agent=`로 거르기 | 글로브 주인 |
 | `GET /runs/{run_id}` | 실행 상세와 감사로그 요약 | 글로브 주인 |
 | `POST /runs/{run_id}/retry` | `FAILED`·`COMPENSATED`·`EXPIRED` 실행을 새 attempt로 다시 실행. 에이전트가 `collect`로 그 일을 다시 주지 않으면 409(`retry_saved_item`을 켠 `dog`, `forge`만 지난번 대상으로 실행) | 글로브 주인 |
