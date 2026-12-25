@@ -17,7 +17,12 @@ from sqlalchemy.orm import sessionmaker
 
 from globee.adapters.discord import Discord, open_discord
 from globee.core.db import migrate
-from globee.core.errors import LookupUnavailable, RejectedError, ResultUnknownError
+from globee.core.errors import (
+    LookupUnavailable,
+    RejectedError,
+    ResultUnknownError,
+    RetryableError,
+)
 from globee.core.models import AgentInstallation, MessagePost, Run, Workspace
 
 URL = "https://discord.com/api/webhooks/123/SECRET-TOKEN"
@@ -376,3 +381,32 @@ def test_webhook_is_read_by_name(monkeypatch):
     monkeypatch.setenv("DISCORD_WEBHOOK_DOG", URL)
 
     assert open_discord("dog").url == URL
+
+
+@pytest.mark.parametrize(
+    "result, error",
+    [
+        (200, None),
+        (404, RejectedError),
+        (429, RetryableError),
+        (500, ResultUnknownError),
+    ],
+)
+def test_notify_mutes_mentions_and_hides_url(monkeypatch, result, error):
+    seen = {}
+
+    def request(method, url, **kwargs):
+        seen.update(kwargs["json"])
+        return answer(result)
+
+    session = Session()
+    monkeypatch.setattr(session, "request", request)
+    discord = Discord(session, URL)  # DB를 쓰지 않는다
+
+    if error is None:
+        discord.notify("@everyone 알림")
+    else:
+        with pytest.raises(error) as raised:
+            discord.notify("@everyone 알림")
+        assert "SECRET" not in str(raised.value)
+    assert seen["allowed_mentions"] == {"parse": []}

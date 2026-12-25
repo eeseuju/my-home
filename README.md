@@ -125,7 +125,8 @@
 | 냉장고지킴이 | ⏳ 예정 |
 | core: 자동 되돌리기 (중간에 거절되면 역순으로), 멈춘 실행 정리 함수 | ✅ 완료 |
 | core: 스케줄러 (정기 실행, 승인 자동 만료, 멈춘 실행 정리) | ✅ 완료 (API 서버가 켜져 있을 때 동작) |
-| core: 알림(outbox), 로그인(Keycloak) | ⏳ 예정 |
+| core: 알림(outbox → Discord, 방해 금지, 3번까지 재시도) | ✅ 완료 (API 서버가 켜져 있을 때 동작) |
+| core: 로그인(Keycloak) | ⏳ 예정 |
 | 웹 (3D 글로브, 승인함, 종합 대시보드) | ⏳ 예정 (이전 컨셉 프로토타입 화면만 있음) |
 | T1~T8 시나리오 시험 | ⏳ 예정 |
 
@@ -377,7 +378,8 @@ DB 테스트는 실행할 때마다 임시 schema를 만들고 끝나면 전부 
     - [x] 계약, 상태 전이, 오류 종류
     - [x] 최소 실행기, 승인 대기·재개
     - [x] 보상 실행기
-    - [ ] 알림(outbox), 감사로그 내보내기
+    - [x] 알림(outbox)
+    - [ ] 감사로그 내보내기
     - [x] 스케줄러, 승인 자동 만료
     - [x] 웹용 API, 글로브별 권한 (시험용 토큰)
     - [ ] 로그인(Keycloak)
@@ -396,7 +398,7 @@ DB 테스트는 실행할 때마다 임시 schema를 만들고 끝나면 전부 
 
 ```text
 ├── src/globee/
-│   ├── core/          # 계약, 상태, 실행기, 저장소, DB·모델(SQLAlchemy), API, 로그, 스케줄러 (이후 알림)
+│   ├── core/          # 계약, 상태, 실행기, 저장소, DB·모델(SQLAlchemy), API, 로그, 스케줄러, 알림
 │   ├── agents/        # 에이전트 코드. 각자 자기 폴더만 (dog/, 이후 workout/, fridge/ ...)
 │   ├── adapters/      # 외부 도구 연결 (google_calendar.py, llm.py, todoist.py, discord.py ...)
 │   ├── main.py        # API 서버 (uvicorn globee.main:app)

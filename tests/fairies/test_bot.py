@@ -1,14 +1,18 @@
 """봇이 누른 사람과 장소를 확인하는지. Discord에는 접속하지 않는다."""
 
 import asyncio
+from datetime import datetime
 from types import SimpleNamespace
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from globee.bot import Bot, make_modal, make_text, make_view, read_fields
+from globee.core.errors import RejectedError
+from globee.core.models import Outbox
 from globee.desk import Prompt
-from globee.install import FAIRIES, install
+from globee.install import FAIRIES, bot_agents, install
 
 
 class FakeDesk:
@@ -207,3 +211,58 @@ def test_install_twice_makes_one(session):
 
     assert install(db) == install(db)
     assert session.query(AgentInstallation).count() == len(FAIRIES)
+
+
+@pytest.mark.parametrize(
+    ("token", "expected"),
+    [("abc", FAIRIES), ("", ()), (None, ()), ("your-bot-token", ())],
+)
+def test_bot_agents_only_when_set_up(monkeypatch, token, expected):
+    monkeypatch.delenv("DISCORD_BOT_TOKEN", raising=False)
+    if token is not None:
+        monkeypatch.setenv("DISCORD_BOT_TOKEN", token)
+    assert bot_agents() == expected
+
+
+NIGHT = datetime(2027, 1, 1, 23, 30, tzinfo=ZoneInfo("Asia/Seoul"))
+NOON = NIGHT.replace(hour=12)
+
+
+def webhook(world, bots):
+    sent: list[str] = []
+    world.runner.send = lambda agent, text: sent.append(text)
+    world.runner.bot_agents = bots
+    return sent
+
+
+def approve_dinner(world, sent, now):
+    world.desk.submit("fridge", {"cook": True})
+    card = world.card()
+    world.runner.send_notifications(now)  # 승인 요청
+    world.press(card, "안 들러요")
+    world.session.flush()
+    world.runner.send_notifications(now)  # 결과
+    world.session.flush()
+    return sent
+
+
+def test_webhook_skips_what_the_bot_shows(world):
+    sent = webhook(world, FAIRIES)
+    assert approve_dinner(world, sent, NIGHT) == []  # 방해 금지여도 바로 지운다
+    assert world.session.query(Outbox).count() == 0
+
+
+@pytest.mark.parametrize("bots", [(), ("calendar",)])
+def test_webhook_sends_all_for_agents_without_bot(world, bots):
+    sent = approve_dinner(world, webhook(world, bots), NOON)
+    # 마지막은 이어지는 레시피 카드의 승인 요청이다
+    assert [("승인을 기다려요" in text) for text in sent] == [True, False, True]
+
+
+def test_failure_before_the_card_goes_to_webhook(world):
+    sent = webhook(world, FAIRIES)
+    world.llm.answers["Receipt"] = RejectedError
+    world.desk.submit("fridge", {"text": "계란"})
+    world.session.flush()
+    world.runner.send_notifications(NOON)
+    assert sent == ["[냉장고 요정] 처리하지 못했어요."]

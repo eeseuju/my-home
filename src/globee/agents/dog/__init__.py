@@ -27,7 +27,13 @@ from globee.agents.dog.rules import (
     visit_time,
 )
 from globee.agents.dog.schema import ListingInfo
-from globee.core.contract import Action, ApprovalCard, PlatformContext, Step
+from globee.core.contract import (
+    Action,
+    AgentConfig,
+    ApprovalCard,
+    PlatformContext,
+    Step,
+)
 from globee.core.db import transaction
 from globee.core.errors import InvalidInput, LookupUnavailable, RejectedError
 from globee.core.models import Run
@@ -52,7 +58,7 @@ _THIS_ATTEMPT = (  # 매물의 이번 시도로 만든 실행
 )
 
 
-class DogConfig(BaseModel):
+class DogConfig(AgentConfig):
     danger_ratio_pct: int = Field(default=80, ge=60, le=80)  # 더 엄격하게만
     caution_ratio_pct: int = Field(default=70, ge=50, le=70)
     min_comparables: int = Field(default=3, ge=3, le=10)

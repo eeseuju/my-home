@@ -133,16 +133,11 @@ class Desk:
 
     def _save(self, installation: UUID, key: str, payload: dict) -> None:
         with self.db() as session:
-            session.execute(
-                insert(BotPrompt)
-                .values(installation_id=installation, key=key, payload=payload)
-                .on_conflict_do_nothing(index_elements=["key"])
-            )
+            _insert(session, installation, key, payload)
 
     def _close_old(self, installation: UUID, questions: list[Question]) -> None:
         """끝난 실행은 결과를 한 번 알리고, 지나간 질문은 닫는다."""
         asking = {f"ask:{installation}:{q.id}" for q in questions}
-        results = []
         with self.db() as session:
             rows = session.scalars(
                 select(BotPrompt).where(
@@ -158,13 +153,12 @@ class Desk:
                     continue
                 run = store.get_run(session, UUID(row.payload["run_id"]))
                 if run is not None and is_final(RunStatus(run.status)):
+                    # 닫기와 결과 적기를 같이 저장한다. 웹훅은 카드가 있으면 안 보낸다
                     row.status = "closed"
-                    results.append((run.id, run.status, row.payload["title"]))
-        for run_id, status, title in results:
-            text = RESULT.get(RunStatus(status), str(status))
-            self._save(
-                installation, f"result:{run_id}", {"title": title, "lines": [text]}
-            )
+                    status = RunStatus(run.status)
+                    text = RESULT.get(status, str(status))
+                    result = {"title": row.payload["title"], "lines": [text]}
+                    _insert(session, installation, f"result:{run.id}", result)
 
     # ---------- 답 받기 ----------
 
@@ -261,6 +255,14 @@ class Desk:
             self.runner.run_pending(installation)
         except Exception as error:
             log.error("이어서 실행하지 못했습니다 (%s)", type(error).__name__)
+
+
+def _insert(session: Session, installation: UUID, key: str, payload: dict) -> None:
+    session.execute(
+        insert(BotPrompt)
+        .values(installation_id=installation, key=key, payload=payload)
+        .on_conflict_do_nothing(index_elements=["key"])
+    )
 
 
 def _question_payload(question: Question) -> dict:
