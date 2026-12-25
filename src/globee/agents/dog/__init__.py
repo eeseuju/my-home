@@ -158,6 +158,11 @@ class DogAgent:
     # 대상에는 키와 방문 시각뿐이고 글은 다시 읽는다. 글이 없으면 카드 전에 실패한다
     retry_saved_item = True
     write_payload: dict = {}  # 매물 글
+    write_command = {
+        "name": "매물",
+        "description": "전월세 매물 글을 입력 창으로 검사해요",
+        "fields": {"visit_at": "방문 시각(선택) 예: 2027-01-05 14:00"},
+    }
     chat_jobs = {"붙여 넣은 전월세 매물 글 검사하기": {"text": None}}
     typed_answers = True  # 질문의 답은 고르지 않고 적어도 된다
     has_overview = False  # 현황 글이 없어 `/현황`에 넣지 않는다

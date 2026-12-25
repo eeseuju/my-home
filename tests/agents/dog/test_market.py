@@ -9,8 +9,11 @@ import pytest
 from globee.agents.dog import DogAgent, DogConfig
 from globee.agents.dog.__main__ import main, show
 from globee.agents.dog.market import find_dongs
+from globee.bot.desk import Desk
 from globee.core.contract import PlatformContext
 from globee.core.errors import InvalidInput, RetryableError
+from globee.core.models import AgentInstallation, Workspace
+from globee.core.runner import Runner
 
 CTX = PlatformContext("", "", DogConfig())
 
@@ -248,3 +251,43 @@ def test_cli_lookup_trouble_hides_the_error(monkeypatch):
         main(["천호동", "빌라"])
 
     assert stopped.value.code == "지금은 조회하지 못했어요. (RetryableError)"
+
+
+@pytest.fixture
+def command(session, public):
+    """봇의 /시세가 부르는 창구."""
+
+    def db():
+        return nullcontext(session)
+
+    globe = Workspace(owner_user_id="user-1", name="집")
+    session.add(globe)
+    session.flush()
+    session.add(AgentInstallation(workspace_id=globe.id, agent="dog"))
+    session.flush()
+    agent = DogAgent(db=db, public=public.data)
+    desk = Desk(Runner([agent], db=db), globe.id, db=db)
+    return lambda dong="천호동": "\n".join(desk.market(dong, "빌라"))
+
+
+def test_command_shows_summary_without_lot(command, public):
+    lots(public, 10)
+    said = command()
+    assert "서울특별시 강동구 천호동 빌라" in said
+    assert "매매 10건" in said and "35,000만원" in said
+    assert "전세가율: 약 70%" in said and "판정에는 쓰지 않아요" in said
+    assert "9-1" not in said and len(said) < 1900
+
+
+def test_command_says_when_there_is_nothing_or_no_dong(command, public):
+    public.trades = public.rents = []
+    assert "이 기간에 신고된 거래가 없어요" in command()
+    assert command("없는동").startswith("⚠️")
+
+
+def test_command_says_when_lookup_fails(command, public, monkeypatch):
+    def fail(*args, **kwargs):
+        raise RetryableError("공공데이터 오류")
+
+    monkeypatch.setattr("globee.adapters.public_data.PublicData.trades", fail)
+    assert command().startswith("지금은 실거래를 조회할 수 없어요")

@@ -323,7 +323,7 @@ It sorts out a venting post and makes a to-do "tax bill". The automated tests us
 
 `.env` needs `FORGE_ENCRYPTION_KEY`, `FORGE_HMAC_KEY` (see `.env.example` for how to create them), `LLM_API_KEY`, `LLM_MODEL`, `TODOIST_TOKEN`, `GOOGLE_SERVICE_ACCOUNT_FILE`, `GOOGLE_CALENDAR_ID` and either the Discord bot (`DISCORD_BOT_TOKEN`, `DISCORD_CHANNEL_ID`) or `DISCORD_WEBHOOK_FORGE`. Install it with `PUT /workspaces/{ws}/agents/forge`, then send `{"text": "what happened today"}` to `POST /workspaces/{ws}/agents/forge/trigger`. Read the results at `GET /workspaces/{ws}/agents/forge/view`. Chat cards show only the number of blocks and the times; see the task titles on the web.
 
-- The text you submit is deleted within 24 hours. If the server was off, it is deleted when the server starts. Nothing is deleted while the forge is turned off.
+- The text you submit is deleted within 24 hours. If the server was off, it is deleted when the server starts. It is deleted even while the forge is turned off.
 - Results are deleted after 7 days (`report_days`). Results kept as a diary stay until you delete them.
 - To keep, unkeep or delete, send `{"report": "<report id>", "action": "keep"}` (`unkeep`, `delete`) to the same `trigger`. Reject a bill that is waiting for approval before deleting it.
 - Deleting removes the text, the result and the checkpoint data of its finished runs. Calendar events, Todoist tasks, run records and audit logs remain. Runs in `MANUAL_REQUIRED` also keep their data.
@@ -356,7 +356,9 @@ Start the Discord bot (questions and approval buttons) with `uv run --env-file .
 
 With `DISCORD_BOT_TOKEN` and `DISCORD_CHANNEL_ID` set, notices and posts made after approval (event cards, recipes, forge bills) also appear in that channel under the bot's name, and no webhook URL is needed. Give the bot **View Channel, Send Messages and Read Message History** there; without history it cannot verify what it posted. If either value is missing, webhooks are used as before. The API server sends the notices; cards and buttons appear only while the bot is running.
 
-In the `DISCORD_CHANNEL_ID` channel you can also ask in plain words without `@` (add an event, note a receipt, pick dinner, check a listing). Turn on Bot → **Message Content Intent** in the Discord developer portal; without it the bot starts with only this feature off. Only messages from `DISCORD_APPROVER_ID` are read. **Every message you write in that channel is sent to OpenAI to pick the task, so do not write diaries or other private notes there.** Use `/쓰기` for long listings and `/영수증` for receipt photos.
+The bot's `/매물` (listing; visit time optional) and `/일기` (diary) open an input box right away, so the text does not stay in the channel. `/시세` shows recent reported trades for a neighborhood and housing type to you only, and is not used to judge listings. The Jeonse Scam Detector runs only while the API server is on. The forge is installed in the bot's globe only when `FORGE_ENCRYPTION_KEY` is set.
+
+In the `DISCORD_CHANNEL_ID` channel you can also ask in plain words without `@` (add an event, note a receipt, pick dinner, check a listing). Turn on Bot → **Message Content Intent** in the Discord developer portal; without it the bot starts with only this feature off. Only messages from the people in `DISCORD_APPROVER_ID` are read. During development you may list several IDs separated by commas; everyone listed sees and approves the same data (the owner's events, to-dos and records). **Every message you write in that channel is sent to OpenAI to pick the task, so do not write diaries or other private notes there.** Use `/쓰기` for long listings and `/영수증` for receipt photos.
 
 ```sh
 uv run --env-file .env uvicorn globee.main:app

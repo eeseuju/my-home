@@ -90,6 +90,12 @@ class ForgeAgent:
     # 대상에는 접수 번호뿐이다. 지운 글은 다시 읽지 못해 되살아나지 않는다
     retry_saved_item = True
     has_overview = False  # 현황 글이 없어 `/현황`에 넣지 않는다
+    write_payload: dict = {}  # 일기. 입력 창으로만 받는다(채팅에 말로는 받지 않는다)
+    write_command = {
+        "name": "일기",
+        "description": "오늘 있었던 일을 입력 창으로 적어요",
+        "fields": {},
+    }
     config_model: type[BaseModel] = ForgeConfig
     notices: dict[RunStatus, str] = {
         RunStatus.WAITING_APPROVAL: "확인할 고지서가 있어요. 웹에서 봐 주세요.",
@@ -129,8 +135,12 @@ class ForgeAgent:
         """core는 questions와 overview가 둘 다 있어야 질문을 읽는다(Asks)."""
         return []
 
-    def collect(self, ctx: PlatformContext) -> list[dict]:
+    def cleanup(self, ctx: PlatformContext) -> None:
+        """기한 지난 원문과 정리를 지운다. 꺼 두어도 24시간 약속은 지킨다."""
         store.purge(ctx.installation_id, db=self.db)
+
+    def collect(self, ctx: PlatformContext) -> list[dict]:
+        self.cleanup(ctx)
         return store.pending(ctx.installation_id, db=self.db)
 
     def business_key(self, item: dict) -> str:

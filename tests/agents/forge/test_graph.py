@@ -587,3 +587,50 @@ def test_bot_card_hides_titles_and_diary(session, db, install):
     )
     for private in ("목차 세 줄 적기", "핑계 비중", RAW_MARKER, REPORT_MARKER):
         assert private not in saved
+
+
+def diary_globe(session, db, install):
+    runner, agent, saver, tools = make_runner(db)
+    inst_id = install(agent="forge")
+    workspace = session.get_one(AgentInstallation, inst_id).workspace_id
+    return Desk(runner, workspace, db=db), runner, inst_id
+
+
+def test_diary_command_leaves_no_text_in_the_channel(session, db, install, caplog):
+    caplog.set_level(logging.DEBUG)
+    desk, runner, inst_id = diary_globe(session, db, install)
+
+    said = [desk.write("forge", TEXT)]
+    [card] = desk.pending()
+    desk.mark_posted(card.id)
+    said.append(desk.answer(card.id, 0, "discord:1"))
+    posted = [card, *desk.pending()]
+
+    shown = json.dumps(
+        [said, [asdict(p) for p in posted]], default=str, ensure_ascii=False
+    )
+    shown += json.dumps(
+        [row.payload for row in session.scalars(select(BotPrompt))],
+        ensure_ascii=False,
+    )
+    assert "고지서" in shown and len(posted) == 2
+    for secret in (RAW_MARKER, REPORT_MARKER, "목차 세 줄 적기"):
+        assert secret not in shown and secret not in caplog.text
+
+
+def test_turned_off_forge_still_deletes_old_text(session, db, install):
+    desk, runner, inst_id = diary_globe(session, db, install)
+    runner.submit(inst_id, {"text": TEXT})
+    runner.configure(inst_id, {}, False)
+    session.execute(
+        update(ForgeSubmission).values(
+            created_at=func.now() - timedelta(hours=RAW_HOURS + 1),
+            raw_text_enc=b"old",
+        )
+    )
+    before = session.query(Run).count()
+
+    runner.run_scheduled("forge")
+
+    assert session.scalar(select(ForgeSubmission.raw_text_enc)) is None
+    assert session.query(Run).count() == before  # 지우기만 하고 실행하지 않는다
