@@ -64,7 +64,7 @@ class FridgeState(TypedDict, total=False):
 class FridgeAgent:
     name = "fridge"
     title = "냉장고 요정"
-    schedule: str | None = "0 18 * * *"
+    schedule: str | None = "0 * * * *"  # 매시간. 저녁 시각은 evening_hour가 정한다
     run_on_accept = True
     config_model: type[BaseModel] = FridgeConfig
 

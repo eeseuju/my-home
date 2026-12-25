@@ -1,6 +1,8 @@
 """정리 요정이 묻고, 추천하고, 캘린더 요정에게 맡기는 전체 흐름."""
 
+import re
 from datetime import date, datetime, timedelta
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -112,7 +114,11 @@ def test_gift_is_marked_only_after_it_is_ready(world):
     world.press(world.card(), "1. 핸드크림")
 
     buy = world.card()
-    assert "search.shopping.naver.com" in " ".join(buy.lines)
+    hosts = {
+        urlsplit(url).hostname
+        for url in re.findall(r"https?://[^\s)>\]]+", " ".join(buy.lines))
+    }
+    assert "search.shopping.naver.com" in hosts
     assert world.calendar.items["bday"].title == "엄마 생일"
     world.press(buy, "선물 준비 완료")
     world.press(world.card(), "캘린더에 넣기")
