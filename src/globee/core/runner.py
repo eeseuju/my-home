@@ -39,7 +39,7 @@ from globee.core.errors import (
 )
 from globee.core.log import current_run
 from globee.core.models import Run
-from globee.core.states import InvalidTransition, RunStatus
+from globee.core.states import InvalidTransition, RunStatus, is_final
 from globee.core.toolcalls import (
     collect_calls,
     count_retries,
@@ -55,6 +55,8 @@ STALE = timedelta(minutes=10)
 LOCK_TIMEOUT = "5s"
 # 사용자가 다시 실행할 수 있는 상태. 외부에 남은 것이 없는 것이 확실하다
 RETRYABLE = {S.FAILED, S.COMPENSATED, S.EXPIRED}
+# 끝난 실행의 멈춘 지점(글에서 나온 값이 남는다)을 지우기까지. retry가 읽는다
+CHECKPOINT_TTL = timedelta(days=7)
 MAX_RECORDS = 50  # 에이전트마다 보여 주는 기록 카드 수
 _RECORDS = TypeAdapter(list[Record])
 
@@ -481,6 +483,23 @@ class Runner:
                 continue
             closed.append(run_id)
         return closed
+
+    def purge_checkpoints(self) -> list[UUID]:
+        """끝난 지 오래된 실행의 멈춘 지점을 지운다. 실행 기록과 감사로그는 남는다."""
+        final = [status for status in S if is_final(status)]
+        with self.db() as session:
+            found = store.find_old_checkpoints(session, final, CHECKPOINT_TTL)
+        purged = []
+        for run_id, agent in found:
+            try:
+                self.checkpointer.delete_thread(f"{agent}:{run_id}")
+                with self.db() as session:
+                    store.record_tool(session, run_id, {}, "checkpoint_deleted")
+            except Exception as error:
+                log.error("멈춘 지점 삭제 실패: %s (%s)", run_id, type(error).__name__)
+                continue
+            purged.append(run_id)
+        return purged
 
     def _waiting_run(self, run_id: UUID) -> Run:
         with self.db() as session:

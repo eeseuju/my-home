@@ -217,6 +217,25 @@ def find_idle_runs(
     return [(run_id, status) for run_id, status in rows]
 
 
+def find_old_checkpoints(
+    session: Session, statuses: list[RunStatus], age: timedelta
+) -> list[tuple[UUID, str]]:
+    """(실행 ID, 에이전트). 끝난 지 age가 지났고 멈춘 지점을 아직 지우지 않은 것."""
+    deleted = select(Audit.id).where(
+        Audit.run_id == Run.id, Audit.event == "checkpoint_deleted"
+    )
+    rows = session.execute(
+        select(Run.id, AgentInstallation.agent)
+        .join(AgentInstallation, AgentInstallation.id == Run.installation_id)
+        .where(
+            Run.status.in_(statuses),
+            Run.updated_at < func.now() - age,  # 끝난 뒤에는 바뀌지 않는다
+            ~deleted.exists(),
+        )
+    )
+    return [(run_id, agent) for run_id, agent in rows]
+
+
 def record_undo(session: Session, run_id: UUID, detail: dict) -> None:
     """되돌린 결과를 남긴다. 되돌리는 중인 실행이 멈춘 것으로 보이지 않게 시각도 바꾼다."""
     session.add(Audit(run_id=run_id, event="undo", actor="core", detail=detail))
