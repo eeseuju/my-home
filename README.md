@@ -128,7 +128,7 @@
 | core: 로그인 토큰 검사 (Keycloak) | ✅ 완료 (`KEYCLOAK_ISSUER`가 있을 때 동작) |
 | core: 알림(outbox → Discord, 방해 금지, 3번까지 재시도) | ✅ 완료 (API 서버가 켜져 있을 때 동작) |
 | 웹 (3D 글로브, 승인함, 종합 대시보드) | ⏳ 예정 (이전 컨셉 프로토타입 화면만 있음) |
-| T1~T8 시나리오 시험 | ⏳ 예정 |
+| T1~T8 시나리오 시험 | 🚧 전세사기탐지만 자동 시험 (외부 서비스는 가짜). 실제 서비스 증빙 전 |
 
 <a id="built-with"></a>
 ### 사용 기술
@@ -259,13 +259,20 @@ flowchart LR
    ```sh
    cp .env.example .env
    ```
-   데모와 API 서버에 꼭 필요한 값은 아래 네 개입니다.
+   API 서버를 켜기만 할 때는 `DATABASE_URL`, `API_TEST_TOKEN`이 있으면 됩니다. 전세사기탐지를 데모나 서버에서 끝까지 돌리려면 아래 값을 모두 진짜 값으로 바꿔야 합니다. 빠지면 그 실행이 `FAILED`로 끝날 수 있습니다. Discord 값은 알림을 받을 때만 필요합니다.
    ```env
    DATABASE_URL=your-neon-url
    GOOGLE_SERVICE_ACCOUNT_FILE=./secrets/sa.json
    GOOGLE_CALENDAR_ID=xxxx@group.calendar.google.com
    API_TEST_TOKEN=your-test-token   # API 서버를 켤 때만. 32자 이상
+   LLM_API_KEY=your-llm-key
+   LLM_MODEL=gpt-6-luna
+   DATA_GO_KR_SERVICE_KEY=your-decoded-key
+   JUSO_CONFM_KEY=your-juso-key
+   TODOIST_TOKEN=your-token
    ```
+   `DATABASE_URL`은 `postgresql://사용자:비밀번호@호스트:5432/DB이름` 모양입니다. 서비스 계정 키 파일은 `secrets/` 폴더를 만들어 `sa.json`으로 둡니다(git에 올라가지 않습니다).
+
    `API_TEST_TOKEN`은 아래 명령으로 만듭니다.
    ```sh
    uv run python -c "import secrets; print(secrets.token_urlsafe(32))"
@@ -292,7 +299,7 @@ flowchart LR
 uv run --env-file .env python -m globee.demo "매물 글"
 ```
 
-1. 글을 접수하고 실행을 만듭니다. LLM이 주소와 보증금을 읽습니다(`.env`에 `LLM_API_KEY`, `LLM_MODEL` 필요). 월세 글이면 `SKIPPED`로 끝납니다. 보증금, 번지, 집 종류, 전용면적이 모자라면 터미널에서 하나씩 묻고("모르겠어요" 가능), 답을 넣어 다시 검사합니다. 이 변경 뒤에는 `python -m globee.core.db`로 테이블을 먼저 만듭니다. 주소에 번지가 있으면 실거래가로 전세가율을 추정하고(`.env`에 `DATA_GO_KR_SERVICE_KEY`, `JUSO_CONFM_KEY` 필요, 처음 조회하는 구는 1분쯤 걸림), 근거가 부족하면 ⚪로 둡니다. 건축물대장 표제부로 건물 용도도 확인합니다. 주택이 아니면 🔴, 다른 용도가 섞였거나 업무시설(오피스텔)이면 🟡이고, 용도를 모르면 🟢 대신 🟡로 보여 줍니다. 호별 용도는 확인하지 않습니다.
+1. 글을 접수하고 실행을 만듭니다. LLM이 주소와 보증금을 읽습니다(`.env`에 `LLM_API_KEY`, `LLM_MODEL` 필요). 월세 글이면 `SKIPPED`로 끝납니다. 보증금, 번지, 집 종류, 전용면적이 모자라면 터미널에서 하나씩 묻고("모르겠어요" 가능), 답을 넣어 다시 검사합니다. 이 변경 뒤에는 `uv run --env-file .env python -m globee.core.db`로 테이블을 먼저 만듭니다. 주소에 번지가 있으면 실거래가로 전세가율을 추정하고(`.env`에 `DATA_GO_KR_SERVICE_KEY`, `JUSO_CONFM_KEY` 필요, 처음 조회하는 구는 1분쯤 걸림), 근거가 부족하면 ⚪로 둡니다. 건축물대장 표제부로 건물 용도도 확인합니다. 주택이 아니면 🔴, 다른 용도가 섞였거나 업무시설(오피스텔)이면 🟡이고, 용도를 모르면 🟢 대신 🟡로 보여 줍니다. 호별 용도는 확인하지 않습니다.
 2. 승인 카드(판단 근거, 승인하면 만들어질 것)를 보여 주고 멈춥니다.
 3. `y`를 누르면 캘린더에 집보기 일정을, Todoist에 확인할 것 할 일을 만들고(`.env`에 `TODOIST_TOKEN` 필요) 다시 조회해 확인합니다. 할 일이 거절되면 일정도 지웁니다. `n`이면 아무것도 바꾸지 않습니다.
 4. 결과 상태, 만든 외부 ID, 감사로그의 상태 변화를 출력합니다.
@@ -303,7 +310,7 @@ uv run --env-file .env python -m globee.demo "매물 글"
 
 ### 동네 시세 보기
 
-동 이름과 집 종류를 넣으면 최근 12개월에 신고된 매매·새 전세 계약과, 같은 건물끼리 견준 전세가율을 보여 줍니다. `.env`에 `DATABASE_URL`, `DATA_GO_KR_SERVICE_KEY`, `JUSO_CONFM_KEY`가 필요하고, `python -m globee.core.db`로 테이블을 먼저 만듭니다. 처음 조회하는 구는 1분쯤 걸립니다.
+동 이름과 집 종류를 넣으면 최근 12개월에 신고된 매매·새 전세 계약과, 같은 건물끼리 견준 전세가율을 보여 줍니다. `.env`에 `DATABASE_URL`, `DATA_GO_KR_SERVICE_KEY`, `JUSO_CONFM_KEY`가 필요하고, `uv run --env-file .env python -m globee.core.db`로 테이블을 먼저 만듭니다. 처음 조회하는 구는 1분쯤 걸립니다.
 
 ```sh
 uv run --env-file .env python -m globee.agents.dog 천호동 빌라
@@ -316,6 +323,8 @@ uv run --env-file .env python -m globee.agents.dog 천호동 빌라
 ```sh
 uv run --env-file .env uvicorn globee.main:app
 ```
+
+끌 때는 `Ctrl+C`를 누릅니다. API로 처음 쓸 때는 `POST /workspaces`(`{"name": "우리 집"}`) → `PUT /workspaces/{ws}/agents/dog` → `POST /workspaces/{ws}/agents/dog/trigger`(`{"text": "매물 글"}`) 순서로 부릅니다.
 
 서버가 켜져 있는 동안 에이전트는 정해 둔 시각(서울 시각)에 스스로 실행되고, 5분마다 만료된 승인과 멈춘 실행을 정리합니다. **전세사기탐지는 접수 뒤 5분 안에 실행되며, 진짜 DB, 캘린더, Todoist를 씁니다.**
 
@@ -379,7 +388,7 @@ DB 테스트는 실행할 때마다 임시 schema를 만들고 끝나면 전부 
 | T7 | 첫 번째 쓰기 성공 후 두 번째 쓰기 실패 | 첫 번째를 되돌린 뒤 재조회, COMPENSATED |
 | T8 | 되돌리기도 실패 | MANUAL_REQUIRED, 남은 외부 ID와 복구 절차 기록 |
 
-결과와 실제 호출 / 오류 주입 구분은 `tests/scenarios/RESULTS.md`에 기록할 예정입니다.
+결과와 실제 호출 / 오류 주입 구분은 `tests/scenarios/RESULTS.md`에 기록할 예정입니다. 전세사기탐지의 자동 시험은 `tests/scenarios/test_dog.py`에 있고, 외부 서비스는 가짜라 실제 증빙을 대신하지 않습니다.
 
 <p align="right">(<a href="#readme-top">맨 위로</a>)</p>
 
@@ -423,7 +432,7 @@ DB 테스트는 실행할 때마다 임시 schema를 만들고 끝나면 전부 
 │   ├── main.py        # API 서버 (uvicorn globee.main:app)
 │   └── demo.py        # 터미널 데모
 ├── agents/            # 에이전트별 문서 (workout/README.md, 설계 블루프린트)
-├── tests/             # core/, adapters/, agents/{name}/, 이후 scenarios/ (T1~T8)
+├── tests/             # core/, adapters/, agents/{name}/, scenarios/ (T1~T8)
 ├── docs/              # architecture.md, 이후 problem, tool-contracts, runbook
 ├── images/            # README 스크린샷
 └── web/               # (예정) 3D 글로브, 승인함, 대시보드
