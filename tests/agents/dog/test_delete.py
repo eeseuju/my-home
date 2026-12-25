@@ -16,6 +16,7 @@ from globee.core.contract import PlatformContext
 from globee.core.db import engine, migrate
 from globee.core.errors import InvalidInput
 from globee.core.models import AgentInstallation, Run, Workspace
+from globee.core.runner import RetryUnavailable
 from globee.core.states import RunStatus as S
 from tests.agents.dog.test_dog import (
     INFO,
@@ -65,14 +66,14 @@ def test_delete_after_reject_then_same_text_is_checked_again(
     assert runs(session) == [(1, S.REJECTED), (2, S.WAITING_APPROVAL)]
 
 
-def test_deleted_listing_address_stays_in_checkpoint(runner, installation):
-    # README에 적은 한계다. 자료 지우기(f7c40a5)를 합치면 같이 고친다
+def test_delete_removes_address_from_checkpoint(runner, installation):
     listing = runner.submit(installation, {"text": TEXT})
     [run_id] = runner.run_pending(installation)
     runner.decide(run_id, approved=False, by="user-1")
+    assert "OO동 123-4".encode() in _kept(runner)
     delete(runner, installation, listing)
 
-    assert "OO동 123-4".encode() in _kept(runner)
+    assert "OO동 123-4".encode() not in _kept(runner)
 
 
 def test_delete_removes_question(session, runner, openai, installation):
@@ -93,9 +94,10 @@ def test_retrying_old_failed_run_brings_nothing_back(
     [old] = runner.run_pending(installation)
     delete(runner, installation, listing)
 
-    new = runner.retry(old)
+    with pytest.raises(RetryUnavailable):  # 지난번 대상이 지워져 다시 할 것이 없다
+        runner.retry(old)
 
-    assert new != old and session.get(Run, new).status == S.FAILED
+    assert runs(session) == [(1, S.FAILED)]
     assert left(session, DogListing) == [] and len(openai.sent) == 1
 
 

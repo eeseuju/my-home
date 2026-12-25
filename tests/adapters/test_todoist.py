@@ -177,13 +177,14 @@ def test_resent_write_is_recorded_as_one_retry(monkeypatch, server, todoist):
     monkeypatch.setattr(
         store, "record_tool", lambda _, __, detail: details.append(detail)
     )
-    server.faults = [ConnectTimeout]
+    server.faults = [ConnectTimeout, 503]  # 보내기, 있는지 읽기
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
     runner = Runner([], db=lambda: nullcontext())
 
     create = partial(todoist.create, DATA, "run-1")
     runner._call(uuid4(), "todo.create_task", "", "do", create)
 
-    assert [detail["retries"] for detail in details] == [1]
+    assert [(d["retries"], d["read_retries"]) for d in details] == [(1, 1)]
 
 
 def test_gives_up_after_second_try(server, todoist):

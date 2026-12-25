@@ -148,7 +148,16 @@ def test_only_names_and_numbers_are_saved(session, agent, start):
     agent.before = swallowed
     [row] = lookups(session, start())
 
-    assert set(row) == {"tool", "result", "calls", "failed", "retries", "ms", "errors"}
+    assert set(row) == {
+        "tool",
+        "result",
+        "calls",
+        "failed",
+        "retries",
+        "read_retries",
+        "ms",
+        "errors",
+    }
     assert SECRET not in str(row)
 
 
@@ -300,11 +309,11 @@ def test_retries_are_counted(
     agent.before = lambda state: flaky(failures)()
     run_id = start()
     [row] = nodes(session, run_id, "lookup")
-    assert row.detail["retries"] == retries
+    assert (row.detail["retries"], row.detail["read_retries"]) == (0, retries)
     assert row.detail["failed"] == (failures > 2)
 
 
-def test_retries_inside_an_action_are_counted(
+def test_reads_inside_an_action_are_not_resends_or_lookups(
     monkeypatch, session, runner, agent, start
 ):
     monkeypatch.setattr(retry, "WAITS", (0, 0))
@@ -316,7 +325,7 @@ def test_retries_inside_an_action_are_counted(
             do = action.do
 
             def retried(data, marker, do=do):
-                flaky(2)()  # 도구 안의 조회가 다시 시도한 것도 그 호출의 횟수다
+                flaky(2)()  # 읽기를 다시 한 것은 밖에 다시 보낸 것이 아니다
                 return do(data, marker)
 
             action.do = retried
@@ -326,10 +335,11 @@ def test_retries_inside_an_action_are_counted(
     run_id = start()
     runner.decide(run_id, approved=True, by="user-1")
     rows = [row.detail for row in nodes(session, run_id, "tool")]
-    assert {(row["stage"] == "do", row["retries"]) for row in rows} == {
-        (True, 2),
-        (False, 0),
-    }
+    assert {
+        (row["stage"] == "do", row["retries"], row["read_retries"]) for row in rows
+    } == {(True, 0, 2), (False, 0, 0)}
+    found = nodes(session, run_id, "lookup")
+    assert "test.flaky" not in [row.detail["tool"] for row in found]
 
 
 def test_node_names_and_retries_of_two_runs_do_not_mix(monkeypatch):
@@ -349,7 +359,7 @@ def test_node_names_and_retries_of_two_runs_do_not_mix(monkeypatch):
         graph.add_edge(node, END)
         with collect_calls() as box:
             graph.compile().invoke({})
-        return [(row["node"], row["retries"]) for row in summaries(box)]
+        return [(row["node"], row["read_retries"]) for row in summaries(box)]
 
     with ThreadPoolExecutor(2) as pool:
         first, second = pool.map(run, ["first", "second"], [1, 2])

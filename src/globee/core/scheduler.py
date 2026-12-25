@@ -46,7 +46,11 @@ def create_scheduler(runner: Runner) -> BackgroundScheduler:
                 args=[runner.run_scheduled, agent.name],
                 id=f"agent:{agent.name}",
             )
-    for job in (runner.expire_approvals, runner.close_stale):
+    for job in (
+        runner.expire_approvals,
+        runner.close_stale,
+        runner.purge_checkpoints,
+    ):
         scheduler.add_job(
             _quietly,
             IntervalTrigger(minutes=CLEANUP_MINUTES, timezone=TIMEZONE),

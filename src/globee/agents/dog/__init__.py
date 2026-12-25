@@ -256,7 +256,9 @@ class DogAgent:
                 raise InvalidInput("승인 카드를 먼저 거절해 주세요")
             if unfinished:
                 raise InvalidInput("아직 처리 중이에요. 끝난 뒤에 지워 주세요")
+            business_key = listing.business_key
             session.delete(listing)
+        ctx.forget(business_key)  # 멈춘 지점에 남은 읽은 값도 지운다
         return str(listing_id)
 
     def _answer(self, ctx: PlatformContext, payload: dict) -> str:

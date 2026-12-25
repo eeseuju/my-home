@@ -5,6 +5,14 @@ class InvalidInput(Exception):
     """사용자 입력이 잘못됐다. 접수하지 않는다."""
 
 
+class HandoffRefused(InvalidInput):
+    """다른 글로브로 넘기지 못했다. 확실히 접수되지 않았으니 원래 글을 지우지 않는다."""
+
+
+class HandoffUnknown(Exception):
+    """받는 쪽에 저장됐는지 모른다. 원래 글을 지우지 않는다. 다시 넘겨도 된다."""
+
+
 class ToolError(Exception):
     """외부 도구 오류의 부모. 아래 네 가지 중 하나로 바꿔서 던진다."""
 

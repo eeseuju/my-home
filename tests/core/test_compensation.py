@@ -449,7 +449,10 @@ def test_every_tool_call_is_recorded(session, runner, agent, start):
         ("tool.a", "a", "undo", "ok", "id-a", None),
         ("tool.a", "a", "verify_undo", "absent", "id-a", None),
     ]
-    assert all(set(row) == {*keys, "ms", "retries"} and row["ms"] >= 0 for row in rows)
+    assert all(
+        set(row) == {*keys, "ms", "retries", "read_retries"} and row["ms"] >= 0
+        for row in rows
+    )
     assert SECRET not in str(rows)
 
 

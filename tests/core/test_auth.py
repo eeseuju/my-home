@@ -144,7 +144,7 @@ def test_every_api_path_needs_login():
         for path, methods in app.openapi()["paths"].items()
         for method in methods
     ]
-    assert len(calls) == 13  # 주소를 늘리면 로그인 확인을 거는지 보고 이 수를 고친다
+    assert len(calls) == 14  # 주소를 늘리면 로그인 확인을 거는지 보고 이 수를 고친다
     for method, url in calls:
         for headers in ({}, {"Authorization": "Bearer wrong"}):
             response = client.request(method, url, json={}, headers=headers)

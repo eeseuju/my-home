@@ -16,5 +16,5 @@ def retry_read[T](read: Callable[[], T]) -> T:
             return read()
         except RetryableError:
             time.sleep(wait)
-            note_retry()
+            note_retry(read=True)
     return read()

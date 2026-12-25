@@ -95,7 +95,7 @@ def test_reads_are_counted_without_tab_or_values():
             sheet.rows("secret-tab")
 
     [row] = summaries(box)
-    assert (row["tool"], row["calls"], row["failed"], row["retries"]) == (
+    assert (row["tool"], row["calls"], row["failed"], row["read_retries"]) == (
         "sheets.rows",
         2,
         1,

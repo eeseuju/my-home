@@ -25,9 +25,11 @@ from globee.core.models import AgentInstallation, Run
 from globee.core.runner import (
     AlreadyDecided,
     NotRetryable,
+    NoView,
     ResumeUnavailable,
     RetryUnavailable,
     Runner,
+    ViewUnavailable,
     check_config,
 )
 from globee.core.scheduler import create_scheduler
@@ -211,6 +213,11 @@ def create_app(
             log.error("질문 읽기 실패: %s (%s)", row.agent, type(error).__name__)
             raise ApiError(500, "INTERNAL", "질문을 읽지 못했어요") from None
 
+    @app.get("/workspaces/{ws}/agents/{name}/view")
+    def view(ws: UUID, name: str, me: User, request: Request) -> dict:
+        installation = find_installation(ws, name, me)
+        return runner.view(installation.id, dict(request.query_params))
+
     @app.post("/workspaces/{ws}/agents/{name}/trigger", status_code=202)
     def trigger(ws: UUID, name: str, payload: dict, me: User) -> dict:
         accepted_id = runner.submit(find_installation(ws, name, me).id, payload)
@@ -321,6 +328,14 @@ def _add_error_handlers(app: FastAPI) -> None:
     def retry_unavailable(request: Request, error: RetryUnavailable):
         message = "지금은 이 일을 다시 실행할 수 없어요"
         return reply(request, 409, "RETRY_UNAVAILABLE", message)
+
+    @app.exception_handler(NoView)
+    def no_view(request: Request, error: NoView):
+        return reply(request, 404, "NOT_FOUND", "열어 볼 화면이 없는 에이전트예요")
+
+    @app.exception_handler(ViewUnavailable)
+    def view_unavailable(request: Request, error: ViewUnavailable):
+        return reply(request, 503, "VIEW_UNAVAILABLE", "지금은 볼 수 없어요")
 
     @app.exception_handler(Exception)
     def internal(request: Request, error: Exception):
