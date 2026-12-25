@@ -6,14 +6,16 @@ from datetime import datetime, timedelta
 import pytest
 from pydantic import ValidationError
 from requests import Response
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import DataError
 
 from globee.adapters.llm import OpenAILLM
 from globee.agents.dog import DogAgent, DogConfig
-from globee.agents.dog.models import DogListing
-from globee.agents.dog.rules import SEOUL
+from globee.agents.dog.models import DogCheck, DogListing, DogTradeMonth
+from globee.agents.dog.rules import SEOUL, listing_key
+from globee.core import retry
 from globee.core.contract import Action
+from globee.core.db import migrate
 from globee.core.errors import InvalidInput, LookupUnavailable
 from globee.core.models import Approval, Audit
 from globee.core.runner import Runner
@@ -89,12 +91,16 @@ def openai():
 
 
 @pytest.fixture
-def runner(session, calendar, openai):
+def runner(session, calendar, openai, public, monkeypatch):
+    monkeypatch.setattr(retry.time, "sleep", lambda seconds: None)
+
     def db():
         return nullcontext(session)
 
     llm = OpenAILLM(openai, "test-key", "test-model")
-    agent = DogAgent(calendar=lambda: calendar, db=db, llm=lambda: llm)
+    agent = DogAgent(
+        calendar=lambda: calendar, db=db, llm=lambda: llm, public=public.data
+    )
     return Runner([agent], db=db)
 
 
@@ -109,16 +115,19 @@ def test_listing_to_calendar(session, runner, calendar, installation):
     [run_id] = runner.run_pending(installation)
 
     card = runner.card(run_id)
-    assert card["title"] == "⚪ 근거 부족 · OO동 · 전세 29,000만 원"
+    assert card["title"] == "🔴 위험 · OO동 · 전세 29,000만 원"
     assert card["summary"][0] == (
         "읽은 값: 주소 OO동 123-4 · 보증금 29,000만 원 · 전용면적 49㎡ · 층 3"
     )
-    assert "계산하지 못했어요" in card["summary"][1]
+    assert card["summary"][1] == (
+        "같은 지번(같은 건물) 거래 1건의 시세 가운데 값 31,000만 원"
+        " · 전세가율 93.5% (오차 범위 80.0~112.7%)"
+    )
     assert calendar.events == {}  # 승인 전에는 아무것도 없다
 
     assert runner.decide(run_id, approved=True, by="user-1") == S.SUCCEEDED
     [event] = calendar.events.values()
-    assert event["title"] == "[전세] ⚪ 근거 부족 OO동 집보기"
+    assert event["title"] == "[전세] 🔴 위험 OO동 집보기"
     assert "123-4" not in event["title"] + event["description"]
     assert datetime.fromisoformat(event["start"]) == visit
     assert datetime.fromisoformat(event["end"]) == visit + timedelta(hours=1)
@@ -296,6 +305,41 @@ def test_loose_settings_are_refused(config):
         DogConfig(**config)
 
 
+def test_retry_button_and_sending_again_do_not_collide(
+    session, monkeypatch, runner, installation
+):
+    past = datetime(2020, 1, 1, tzinfo=SEOUL)
+    with monkeypatch.context() as m:
+        m.setattr("globee.agents.dog.visit_time", lambda now, wanted: past)
+        runner.submit(installation, {"text": TEXT})
+        [first] = runner.run_pending(installation)
+        second = runner.retry(first)  # 버튼으로 다시 했는데 또 실패
+    assert get_run(session, second).status == S.FAILED
+
+    runner.submit(installation, {"text": TEXT})
+    [third] = runner.run_pending(installation)
+    assert get_run(session, third).attempt == 3
+    assert runner.retry(first) == third  # 뒤의 실행이 있으면 새로 만들지 않는다
+
+
+def test_retry_button_takes_the_newly_sent_visit_time(
+    session, monkeypatch, runner, calendar, installation
+):
+    past = datetime(2020, 1, 1, tzinfo=SEOUL)
+    with monkeypatch.context() as m:
+        m.setattr("globee.agents.dog.visit_time", lambda now, wanted: past)
+        runner.submit(installation, {"text": TEXT})
+        [first] = runner.run_pending(installation)
+    visit = (datetime.now(SEOUL) + timedelta(days=3)).replace(microsecond=0)
+    runner.submit(installation, {"text": TEXT, "visit_at": visit.isoformat()})
+
+    second = runner.retry(first)  # 스케줄보다 버튼이 먼저
+    assert runner.run_pending(installation) == []
+    assert runner.decide(second, approved=True, by="user-1") == S.SUCCEEDED
+    [event] = calendar.events.values()
+    assert datetime.fromisoformat(event["start"]) == visit
+
+
 @pytest.mark.parametrize(
     "answer",
     [
@@ -454,12 +498,151 @@ def test_full_address_reaches_calendar_without_lot(
         "address": "서울 마포구 성산동 123-4",
         "building_name": None,
     }
-    runner.submit(installation, {"text": "서울 마포구 성산동 123-4 전세 2억 9천"})
+    runner.submit(
+        installation, {"text": "서울 마포구 성산동 123-4 빌라 전용 49㎡ 전세 2억 9천"}
+    )
     [run_id] = runner.run_pending(installation)
 
     assert runner.decide(run_id, approved=True, by="user-1") == S.SUCCEEDED
     [event] = calendar.events.values()
-    assert event["title"] == "[전세] ⚪ 근거 부족 서울 마포구 성산동 집보기"
+    assert event["title"] == "[전세] 🔴 위험 서울 마포구 성산동 집보기"
+
+
+def _card(runner, installation, text=TEXT):
+    runner.submit(installation, {"text": text})
+    [run_id] = runner.run_pending(installation)
+    return run_id, runner.card(run_id)
+
+
+def test_same_dong_is_never_clear(runner, public, installation):
+    public.trades = [public.trade(90000, jibun="9")] * 3
+    _, card = _card(runner, installation)
+    assert card["title"].startswith("🟡")
+    assert "같은 동 거래 3건" in card["summary"][1]
+    assert card["summary"][2].startswith("같은 동 시세라")
+
+
+def test_price_is_the_middle_of_unit_prices(runner, public, installation):
+    public.trades = [public.trade(p) for p in (40000, 31000, 32000)]
+    _, card = _card(runner, installation)
+    assert "가운데 값 32,000만 원" in card["summary"][1]
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"house_type": "단독다가구"}, "아파트, 연립"),
+        ({"house_type": "모름"}, "아파트, 연립"),
+        ({"area_m2": None}, "전용면적"),
+        ({"address": "OO동"}, "번지"),
+    ],
+)
+def test_not_enough_in_listing_calls_nothing(
+    runner, openai, public, installation, change, reason
+):
+    openai.answer = {**INFO, **change}
+    _, card = _card(runner, installation)
+    assert card["title"].startswith("⚪")
+    assert reason in card["summary"][1]
+    assert public.calls == []
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "reason"),
+    [
+        ("addresses", [], "한 곳으로"),
+        ("trades", [], "거래가 부족"),
+    ],
+)
+def test_not_enough_in_public_data_is_unknown(
+    runner, public, installation, field, value, reason
+):
+    setattr(public, field, value)
+    _, card = _card(runner, installation)
+    assert card["title"].startswith("⚪")
+    assert reason in card["summary"][1]
+
+
+@pytest.mark.parametrize("approved", [[], ["19900101", "20200101"]])
+def test_dong_step_without_one_built_year_is_unknown(
+    runner, public, installation, approved
+):
+    public.trades = [public.trade(31000, jibun="9")] * 3
+    public.approved = approved
+    _, card = _card(runner, installation)
+    assert card["title"].startswith("⚪")
+    assert "건축연도" in card["summary"][1]
+
+
+def test_same_lot_does_not_need_ledger(runner, public, installation):
+    public.ledger_broken = public.response("", 503)
+    _, card = _card(runner, installation)
+    assert card["title"].startswith("🔴")
+    assert "getBrTitleInfo" not in [name for name, _ in public.calls]
+
+
+def test_dong_step_needs_ledger(session, runner, public, installation):
+    public.trades = [public.trade(31000, jibun="9")] * 3
+    public.ledger_broken = public.response("", 503)
+    runner.submit(installation, {"text": TEXT})
+    [run_id] = runner.run_pending(installation)
+
+    assert get_run(session, run_id).status == S.FAILED
+    assert [name for name, _ in public.calls].count("getBrTitleInfo") == 3
+
+
+def test_months_are_saved_and_old_ones_read_again(
+    session, runner, public, installation
+):
+    def months():
+        return [ym for name, ym in public.calls if name.startswith("getRTMS")]
+
+    _card(runner, installation)
+    first = months()
+    assert len(first) == len(set(first)) == 25
+
+    public.calls.clear()
+    _card(runner, installation, TEXT + " 두 번째")
+    assert months() == []
+
+    def age(days):
+        public.calls.clear()
+        session.execute(
+            update(DogTradeMonth).values(fetched_at=func.now() - timedelta(days=days))
+        )
+
+    age(2)
+    _card(runner, installation, TEXT + " 세 번째")
+    assert months() == first[-3:]  # 최근 3개월만
+    age(8)
+    _card(runner, installation, TEXT + " 네 번째")
+    assert months() == first
+
+
+def test_public_data_outage_fails_without_leaking(
+    session, runner, public, calendar, installation, caplog
+):
+    caplog.set_level(logging.DEBUG)
+    public.broken = public.response("", 503)
+    runner.submit(installation, {"text": TEXT})
+    [run_id] = runner.run_pending(installation)
+
+    run = get_run(session, run_id)
+    assert (run.status, run.errors) == (S.FAILED, ["RetryableError"])
+    assert len(public.calls) == 3 and calendar.events == {}
+    for secret in (public.key, "123-4"):
+        assert secret not in caplog.text
+
+
+def test_paused_before_price_was_added(runner, calendar, installation):
+    run_id, _ = _card(runner, installation)
+    saved = runner.checkpointer.blobs  # 예전 코드가 저장한 상태처럼 verdict를 지운다
+    for key in [key for key in saved if key[2] == "verdict"]:
+        del saved[key]
+
+    assert runner.decide(run_id, approved=True, by="user-1") == S.SUCCEEDED
+    [event] = calendar.events.values()
+    assert "계산하지 못했어요" in event["description"]
 
 
 def test_values_not_in_listing_are_emptied(runner, installation):
@@ -469,39 +652,98 @@ def test_values_not_in_listing_are_emptied(runner, installation):
     assert "전용면적 모름 · 층 모름" in runner.card(run_id)["summary"][0]
 
 
-def test_retry_button_and_sending_again_do_not_collide(
-    session, monkeypatch, runner, installation
-):
-    past = datetime(2020, 1, 1, tzinfo=SEOUL)
-    with monkeypatch.context() as m:
-        m.setattr("globee.agents.dog.visit_time", lambda now, wanted: past)
-        runner.submit(installation, {"text": TEXT})
-        [first] = runner.run_pending(installation)
-        second = runner.retry(first)  # 버튼으로 다시 했는데 또 실패
-    assert get_run(session, second).status == S.FAILED
+def _checks(session):
+    return session.scalars(select(DogCheck).order_by(DogCheck.checked_at)).all()
 
+
+@pytest.mark.parametrize(
+    ("price", "jibun", "grade", "ratio"),
+    [
+        (31000, "123-4", "🔴", 93.5),
+        (38000, "123-4", "🟡", 76.3),
+        (60000, "123-4", "🟢", 48.3),
+        (31000, "999", "⚪", None),
+    ],
+)
+def test_check_is_saved_for_every_grade(
+    session, runner, public, installation, price, jibun, grade, ratio
+):
+    public.trades = [public.trade(price, jibun=jibun)]
+    run_id, _ = _card(runner, installation)
+
+    [check] = _checks(session)
+    assert (check.run_id, check.installation_id) == (run_id, installation)
+    assert check.listing_id == session.scalar(select(DogListing.id))
+    assert check.grade.startswith(grade) and check.ratio == ratio
+    assert check.info["address"] == "OO동 123-4"
+    if ratio is None:
+        assert "부족" in check.verdict["reason"]
+    else:
+        assert check.verdict["price"] == price and check.verdict["count"] == 1
+        assert check.verdict["low"] < ratio < check.verdict["high"]
+
+
+def test_check_stays_after_reject_without_raw_text(session, runner, installation):
+    run_id, _ = _card(runner, installation, TEXT + " 햇살 가득 010-1234-5678")
+    runner.decide(run_id, approved=False, by="user-1")
+
+    [check] = _checks(session)
+    saved = json.dumps([check.info, check.verdict], ensure_ascii=False)
+    for secret in ("햇살", "1234-5678", "OO빌라"):
+        assert secret not in saved
+
+
+def test_rerun_adds_a_row_and_same_run_keeps_one(session, runner, installation):
+    run_id, _ = _card(runner, installation)
+    # 저장한 뒤 체크포인트 전에 꺼져 노드가 다시 도는 경우
+    agent = runner.agents["dog"]
+    item = {"business_key": listing_key(TEXT), "attempt": 1}
+    agent_ctx = runner._load(installation)[1]
+    agent._save_check(
+        agent_ctx, item, grade="⚪ 근거 부족", ratio=None, info={}, verdict={}
+    )
+    [check] = _checks(session)
+    assert (check.run_id, check.grade) == (run_id, "⚪ 근거 부족")
+
+    _set_saved_start(runner, datetime(2020, 1, 1, tzinfo=SEOUL))
+    assert runner.decide(run_id, approved=True, by="user-1") == S.FAILED
+    second, _ = _card(runner, installation)
+    assert {c.run_id for c in _checks(session)} == {run_id, second}
+
+
+@pytest.mark.parametrize(
+    "change", [{"monthly_rent_manwon": 50}, {"deposit_manwon": None}]
+)
+def test_skipped_listing_has_no_check(session, runner, openai, installation, change):
+    openai.answer = {**INFO, **change}
+    runner.submit(installation, {"text": TEXT + " 월세 50"})
+    [run_id] = runner.run_pending(installation)
+
+    assert get_run(session, run_id).status == S.SKIPPED
+    assert _checks(session) == []
+
+
+def test_failed_judging_has_no_check(session, runner, public, installation):
+    public.broken = public.response("", 503)
     runner.submit(installation, {"text": TEXT})
-    [third] = runner.run_pending(installation)
-    assert get_run(session, third).attempt == 3
-    assert runner.retry(first) == third  # 뒤의 실행이 있으면 새로 만들지 않는다
+    runner.run_pending(installation)
+
+    assert _checks(session) == []
 
 
-def test_retry_button_takes_the_newly_sent_visit_time(
-    session, monkeypatch, runner, calendar, installation
-):
-    past = datetime(2020, 1, 1, tzinfo=SEOUL)
-    with monkeypatch.context() as m:
-        m.setattr("globee.agents.dog.visit_time", lambda now, wanted: past)
-        runner.submit(installation, {"text": TEXT})
-        [first] = runner.run_pending(installation)
-    visit = (datetime.now(SEOUL) + timedelta(days=3)).replace(microsecond=0)
-    runner.submit(installation, {"text": TEXT, "visit_at": visit.isoformat()})
+def test_deleting_listing_is_not_blocked(session, runner, installation):
+    _card(runner, installation)
+    session.execute(update(DogListing).values(raw_text=""))
+    session.execute(delete(DogListing))
 
-    second = runner.retry(first)  # 스케줄보다 버튼이 먼저
-    assert runner.run_pending(installation) == []
-    assert runner.decide(second, approved=True, by="user-1") == S.SUCCEEDED
-    [event] = calendar.events.values()
-    assert datetime.fromisoformat(event["start"]) == visit
+    assert _checks(session) == []
+
+
+def test_only_new_sql_is_applied_to_existing_db(session):
+    session.execute(text("drop table dog_checks"))
+    session.execute(text("delete from schema_migrations where name like '%/004_%'"))
+
+    assert migrate(session.connection()) == ["agents/dog/sql/004_dog_checks.sql"]
 
 
 def expired_run(session, runner, installation):
