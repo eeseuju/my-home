@@ -56,3 +56,17 @@ class DogCheck(Base):
     info: Mapped[dict] = mapped_column(JSONB)
     verdict: Mapped[dict] = mapped_column(JSONB)
     checked_at: Mapped[datetime] = mapped_column(server_default=NOW)
+
+
+class DogAsk(Base):
+    """모자란 값을 묻는 매물. 다시 검사할 때는 글을 다시 읽지 않고 info를 쓴다."""
+
+    __tablename__ = "dog_asks"
+
+    listing_id: Mapped[UUID] = mapped_column(
+        ForeignKey("dog_listings.id", ondelete="CASCADE"), primary_key=True
+    )
+    installation_id: Mapped[UUID] = mapped_column(ForeignKey("agent_installations.id"))
+    info: Mapped[dict] = mapped_column(JSONB)
+    step: Mapped[int] = mapped_column(server_default=text("1"))
+    field: Mapped[str | None]  # 지금 묻는 칸. 비어 있으면 더 묻지 않는다

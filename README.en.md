@@ -292,7 +292,7 @@ A terminal demo walks the Jeonse Fraud Detector from intake to approval. **It us
 uv run --env-file .env python -m globee.demo "listing text"
 ```
 
-1. It accepts the text and creates a run. An LLM reads the address and deposit (needs `LLM_API_KEY` and `LLM_MODEL` in `.env`). Listings with missing information or monthly rent end as `SKIPPED`. If the address has a lot or building number, the jeonse ratio is estimated from actual trade prices (needs `DATA_GO_KR_SERVICE_KEY` and `JUSO_CONFM_KEY` in `.env`; the first lookup of a district takes about a minute); otherwise, or with too little evidence, the verdict is ⚪.
+1. It accepts the text and creates a run. An LLM reads the address and deposit (needs `LLM_API_KEY` and `LLM_MODEL` in `.env`). Monthly-rent listings end as `SKIPPED`. If the deposit, lot number, housing type or exclusive area is missing, the terminal asks one question at a time (you can answer "모르겠어요", I don't know) and checks again with your answers. Run `python -m globee.core.db` first to create the new table. If the address has a lot or building number, the jeonse ratio is estimated from actual trade prices (needs `DATA_GO_KR_SERVICE_KEY` and `JUSO_CONFM_KEY` in `.env`; the first lookup of a district takes about a minute); otherwise, or with too little evidence, the verdict is ⚪.
 2. It shows the approval card (reasons, and what will be created on approval) and pauses.
 3. Press `y` to create a viewing event in the calendar and re-check it. Press `n` to change nothing.
 4. It prints the final status, the external IDs it created, and the status changes in the audit log.

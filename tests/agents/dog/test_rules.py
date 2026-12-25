@@ -372,14 +372,17 @@ def test_written_exclusive_area_is_kept(text, area):
     assert keep_grounded(text, ListingInfo(area_m2=area)).area_m2 == area
 
 
+@pytest.mark.parametrize("text", ["공급 84㎡ / 전용 59㎡", "84㎡ 전용 59㎡"])
+def test_supply_area_is_replaced_by_written_exclusive_area(text):
+    assert keep_grounded(text, ListingInfo(area_m2=84)).area_m2 == 59
+
+
 @pytest.mark.parametrize(
     ("text", "area"),
     [
         ("투룸 전세", 49),  # 지어낸 값
         ("공급 84㎡", 84),
         ("투룸 49㎡", 49),  # 어느 면적인지 모른다
-        ("공급 84㎡ / 전용 59㎡", 84),
-        ("84㎡ 전용 59㎡", 84),
         ("15평 원룸", 49.59),
     ],
 )
