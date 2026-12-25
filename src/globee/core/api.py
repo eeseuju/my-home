@@ -1,6 +1,7 @@
 """웹이 부르는 API. 누구인지는 auth.py가, 그 사람의 글로브인지는 여기서 확인한다."""
 
 import logging
+import os
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -39,6 +40,12 @@ from globee.core.states import RunStatus
 log = logging.getLogger(__name__)
 MAX_MEMOS = 60  # 화면이 한 판에 보여 주는 수
 Scope = Literal["team", "mine"]  # 팀 메모, 나의 메모
+
+
+def _is_admin(user: str) -> bool:
+    """ADMIN_IDS에 적힌 로그인 사용자 ID. 비어 있으면 관리자가 없다."""
+    listed = os.environ.get("ADMIN_IDS", "").split(",")
+    return user in {one.strip() for one in listed if one.strip()}
 
 
 class ApiError(Exception):
@@ -146,6 +153,34 @@ def create_app(
         return user
 
     User = Annotated[str, Depends(current_user)]
+
+    def current_admin(me: User) -> str:
+        if not _is_admin(me):
+            raise ApiError(403, "FORBIDDEN", "관리자만 볼 수 있어요")
+        return me
+
+    Admin = Annotated[str, Depends(current_admin)]
+
+    # 관리자 주소는 읽기만 한다. 글, 카드, 설정값, 키, 연결 값은 내보내지 않는다
+    @app.get("/admin/me")
+    def admin_me(me: User) -> dict[str, bool]:
+        return {"admin": _is_admin(me)}
+
+    @app.get("/admin/workspaces")
+    def admin_globes(me: Admin) -> list[dict]:
+        with runner.db() as session:
+            return store.list_all_globes(session)
+
+    @app.get("/admin/runs/counts")
+    def admin_counts(me: Admin) -> dict[str, int]:
+        with runner.db() as session:
+            found = store.count_runs_by_status(session)
+        return {status: found.get(status, 0) for status in RunStatus}
+
+    @app.get("/admin/runs/failed")
+    def admin_failed(me: Admin) -> list[dict]:
+        with runner.db() as session:
+            return store.list_failed_runs(session)
 
     def check_globe(session, ws: UUID, owner: str) -> None:
         globe = store.get_globe(session, ws)
