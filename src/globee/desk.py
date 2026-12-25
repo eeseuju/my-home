@@ -9,7 +9,7 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from uuid import UUID
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -85,6 +85,11 @@ class Desk:
                     AgentInstallation.workspace_id == self.workspace_id,
                     BotPrompt.status == "open",
                     ~BotPrompt.posted,
+                    # 꺼진 요정의 카드와 질문은 올리지 않는다. 적어 둔 결과는 올린다
+                    or_(
+                        AgentInstallation.enabled,
+                        BotPrompt.key.startswith("result:"),
+                    ),
                 )
                 .order_by(BotPrompt.created_at)
             )

@@ -85,7 +85,9 @@ class PlatformContext:
 
     workspace_id: str
     installation_id: str
-    config: Any  # config_model로 검증을 마친 값
+    # config_model로 검증을 마친 값. 승인을 기다리는 동안 바뀔 수 있으니,
+    # 승인 뒤에 쓸 값은 승인 전에 그래프 상태에 적어 둔다
+    config: Any
     # 승인 카드를 보여 주고 멈춘다. 승인되면 고른 값(choice)을 돌려준다
     request_approval: Callable[[ApprovalCard], str | None] = _not_running
     # 승인된 Step을 순서대로 실행하고 external_id를 돌려준다

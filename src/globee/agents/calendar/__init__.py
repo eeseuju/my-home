@@ -27,7 +27,14 @@ from globee.agents.calendar.schema import (
     check_event,
 )
 from globee.core import store
-from globee.core.contract import Action, ApprovalCard, PlatformContext, Question, Step
+from globee.core.contract import (
+    Action,
+    AgentConfig,
+    ApprovalCard,
+    PlatformContext,
+    Question,
+    Step,
+)
 from globee.core.db import transaction
 from globee.core.errors import InvalidInput, LookupUnavailable, RejectedError
 from globee.core.states import RunStatus
@@ -42,7 +49,7 @@ class NotAnEvent(RejectedError):
     """글을 일정으로 읽지 못했다."""
 
 
-class CalendarConfig(BaseModel):
+class CalendarConfig(AgentConfig):
     default_start: str = Field(default="10:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     look_back_days: int = Field(default=30, ge=1, le=90)  # 이보다 오래된 요청은 안 본다
 

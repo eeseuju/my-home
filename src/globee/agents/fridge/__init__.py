@@ -31,7 +31,14 @@ from globee.agents.fridge.models import FridgeMeal
 from globee.agents.fridge.rules import SEOUL
 from globee.agents.fridge.schema import READ_RECEIPT, READ_RECIPES, Receipt, RecipesOut
 from globee.core import store as core_store
-from globee.core.contract import Action, ApprovalCard, PlatformContext, Question, Step
+from globee.core.contract import (
+    Action,
+    AgentConfig,
+    ApprovalCard,
+    PlatformContext,
+    Question,
+    Step,
+)
 from globee.core.db import transaction
 from globee.core.errors import InvalidInput, LookupUnavailable, RejectedError, ToolError
 from globee.core.states import RunStatus, is_final
@@ -45,7 +52,7 @@ STOP = {"stop": "오늘은 요리 안 할래요"}
 LEVELS = {"enough": "충분", "low": "조금", "finished": "다 씀", "unsure": "모름"}
 
 
-class FridgeConfig(BaseModel):
+class FridgeConfig(AgentConfig):
     evening_hour: int = Field(default=18, ge=0, le=23)
     fresh_days: int = Field(default=7, ge=1, le=30)  # 채소·고기는 며칠 뒤 다시 묻는지
     pantry_days: int = Field(default=30, ge=7, le=90)  # 양념은 며칠 뒤 다시 묻는지

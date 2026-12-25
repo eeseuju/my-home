@@ -73,15 +73,23 @@ def _send_one(
         notice = store.claim_notice(session, notice_id, tries)
         if notice is None:  # 다른 서버가 잡았거나 이미 처리했다
             return
-        status, name, config = store.get_notice_target(session, notice.run_id)
+        status, name, config, enabled = store.get_notice_target(session, notice.run_id)
         if notice.kind == "approval_request" and status != S.WAITING_APPROVAL:
             session.delete(notice)  # 이미 결정돼서 물을 것이 없다
             return
+        # 꺼져 있으면 승인할 수 없다. 곧 만료되거나 다시 켜질 때까지 둔다
+        if notice.kind == "approval_request" and not enabled:
+            return
         # 봇이 맡은 것은 두 번 보내지 않는다. 승인 요청은 봇이 카드를 올리고,
         # 결과는 카드가 있을 때만 봇이 올린다. 카드 전에 끝난 실행은 여기서 알린다
-        if name in bot_agents and (
-            notice.kind == "approval_request"
-            or store.has_bot_card(session, notice.run_id)
+        # 꺼진 것은 봇이 보지 않으니 여기서 알린다
+        if (
+            enabled
+            and name in bot_agents
+            and (
+                notice.kind == "approval_request"
+                or store.has_bot_card(session, notice.run_id)
+            )
         ):
             session.delete(notice)
             return

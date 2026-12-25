@@ -10,6 +10,7 @@ from uuid import UUID
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command, interrupt
+from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
 
 from globee.core import outbox, store
@@ -63,6 +64,16 @@ def _before_write(journal: _Journal):
         raise
 
 
+def check_config(agent: Agent, config: dict) -> BaseModel:
+    """설정을 검사한다. 오류에는 넣은 값을 빼고 칸 이름만 알려 준다."""
+    try:
+        return agent.config_model(**config)
+    except ValidationError as error:
+        names = {str(e["loc"][0]) for e in error.errors() if e["loc"]}
+        where = ", ".join(sorted(names)) or "서로 맞지 않는 값이 있습니다"
+    raise InvalidInput(f"설정을 확인해 주세요: {where}")
+
+
 def _request_approval(card: ApprovalCard) -> str | None:
     return interrupt(asdict(card))["choice"]
 
@@ -92,6 +103,28 @@ class Runner:
         if agent.run_on_accept:
             self.run_pending(installation_id)
         return accepted_id
+
+    def configure(
+        self, installation_id: UUID, config: dict, enabled: bool | None = None
+    ) -> None:
+        """보낸 설정만 바꾸고 나머지는 그대로 둔다. 끄면 승인 대기는 정리 작업이 만료시킨다."""
+        with self.db() as session:
+            row = store.get_installation(session, installation_id, lock=True)
+            if row is None or row.agent not in self.agents:
+                raise InvalidInput("설치되지 않은 에이전트입니다")
+            if config:
+                agent = self.agents[row.agent]
+                fields = agent.config_model.model_fields
+                if not config.keys() <= fields.keys():
+                    raise InvalidInput("이 에이전트에 없는 설정입니다")
+                # 코드에서 없어진 옛 칸은 버린다. 남아 있으면 새 값을 못 바꿀 수 있다
+                kept = {key: v for key, v in row.config.items() if key in fields}
+                checked = check_config(agent, kept | config)
+                # 직접 정한 값만 저장한다. 나머지는 코드의 기본값을 따라간다
+                row.config = checked.model_dump(mode="json", exclude_unset=True)
+            if enabled is not None:
+                row.enabled = enabled
+            session.flush()
 
     def questions(self, installation_id: UUID) -> list[Question]:
         """답을 기다리는 질문. 질문하지 않는 에이전트면 비어 있다."""
@@ -263,7 +296,7 @@ class Runner:
         ctx = PlatformContext(
             workspace_id=str(row.workspace_id),
             installation_id=str(installation_id),
-            config=agent.config_model(**row.config),
+            config=check_config(agent, row.config),
             send=lambda name, payload: self._send(row.workspace_id, name, payload),
         )
         return agent, ctx

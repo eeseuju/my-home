@@ -314,8 +314,11 @@ Once the server is running, you can try the API at http://localhost:8000/docs. R
 | Path | Description |
 | --- | --- |
 | `GET /workspaces` | My globes |
+| `GET /workspaces/{ws}/agents` | Installed agents and their settings |
+| `PATCH /workspaces/{ws}/agents/{name}` | Change settings, turn on or off |
 | `POST /workspaces/{ws}/agents/{name}/trigger` | Accept user input |
-| `GET /workspaces/{ws}/runs` | Runs, filterable by status |
+| `GET /workspaces/{ws}/runs` | Runs, filterable by status and agent |
+| `GET /runs/{run_id}` | Run details and audit log |
 | `GET /approvals/{run_id}` | Approval card |
 | `POST /approvals/{run_id}/decision` | Approve or reject, with an optional `choice` |
 

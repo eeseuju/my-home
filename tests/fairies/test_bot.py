@@ -10,7 +10,7 @@ import pytest
 
 from globee.bot import Bot, make_modal, make_text, make_view, read_fields
 from globee.core.errors import RejectedError
-from globee.core.models import Outbox
+from globee.core.models import AgentInstallation, Outbox
 from globee.desk import Prompt
 from globee.install import FAIRIES, bot_agents, install
 
@@ -204,8 +204,6 @@ def test_commands_are_registered(prompt):
 def test_install_twice_makes_one(session):
     from contextlib import nullcontext
 
-    from globee.core.models import AgentInstallation
-
     def db():
         return nullcontext(session)
 
@@ -266,3 +264,49 @@ def test_failure_before_the_card_goes_to_webhook(world):
     world.session.flush()
     world.runner.send_notifications(NOON)
     assert sent == ["[냉장고 요정] 처리하지 못했어요."]
+
+
+@pytest.mark.parametrize("name", FAIRIES)
+def test_fairy_quiet_hours_can_be_changed(world, name):
+    row = world.session.get(AgentInstallation, world.ids[name])
+    row.config = {}  # 전에 저장한 설정에는 quiet_hours가 없다
+    world.runner.configure(row.id, {"quiet_hours": "01:00-02:00"})
+    assert row.config == {"quiet_hours": "01:00-02:00"}
+
+
+def turn(world, enabled):
+    world.runner.configure(world.ids["fridge"], {}, enabled)
+
+
+@pytest.mark.parametrize("bots", [(), FAIRIES])
+def test_turned_off_fairy_expiry_goes_to_webhook(world, bots):
+    sent = webhook(world, bots)
+    world.desk.submit("fridge", {"cook": True})
+    world.card()
+    turn(world, False)
+    world.runner.send_notifications(NOON)  # 승인할 수 없는 요청은 보내지 않는다
+    assert sent == []
+    assert len(world.runner.expire_approvals()) == 1
+    world.session.flush()
+    world.runner.send_notifications(NOON)
+    assert sent == ["[냉장고 요정] 승인 시간이 지나 진행하지 않았어요."]
+
+
+def test_turned_off_card_is_not_posted(world):
+    world.desk.submit("fridge", {"cook": True})
+    world.desk.pending()  # 카드를 만들었지만 아직 올리지 않았다
+    turn(world, False)
+    assert world.cards() == []
+    world.runner.expire_approvals()
+    world.session.flush()
+    turn(world, True)
+    assert [p for p in world.cards() if p.buttons] == []
+
+
+def test_saved_result_is_posted_even_if_turned_off(world):
+    world.desk.submit("fridge", {"cook": True})
+    card = world.card()
+    world.press(card, "오늘은 요리 안 할래요")
+    world.desk.pending()  # 결과를 적었지만 아직 올리지 않았다
+    turn(world, False)
+    assert [p.lines for p in world.cards()] == [["🙅 하지 않았어요. 바뀐 것은 없어요"]]
