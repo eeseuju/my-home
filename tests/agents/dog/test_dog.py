@@ -1369,3 +1369,16 @@ def test_link_with_listing_text_is_accepted_unchanged(
 
     saved = session.execute(select(DogListing.raw_text, DogListing.business_key)).one()
     assert saved == (text, listing_key(text))
+
+
+def test_card_warns_when_a_deleted_listing_was_approved_before(
+    session, runner, calendar, installation
+):
+    run_id, card = _card(runner, installation)
+    assert not any("전에 승인한" in line for line in card["planned"])
+    assert runner.decide(run_id, approved=True, by="user-1") == S.SUCCEEDED
+    listing = session.scalars(select(DogListing.id)).one()
+    runner.submit(installation, {"action": "delete", "listing": str(listing)})
+
+    _, card = _card(runner, installation)
+    assert any("전에 승인한" in line for line in card["planned"])

@@ -137,6 +137,7 @@ class DogState(TypedDict, total=False):
     item: dict  # collect가 돌려준 매물 하나. 원문은 넣지 않는다
     info: dict  # 글에서 읽은 값 (ListingInfo)
     skip_reason: str | None  # 있으면 검사하지 않고 끝낸다
+    again: bool
     grade: str
     ratio: float | None
     # 시세 근거. 못 구했으면 reason만 있다. 이 칸이 생기기 전 실행에는 없다
@@ -468,6 +469,19 @@ class DogAgent:
             "scope": scope,
         }
 
+    def _approved_before(self, ctx: PlatformContext, business_key: str) -> bool:
+        with self.db() as session:
+            found = session.scalar(
+                select(Run.id)
+                .filter_by(
+                    installation_id=UUID(ctx.installation_id),
+                    business_key=business_key,
+                    status=RunStatus.SUCCEEDED,
+                )
+                .limit(1)
+            )
+        return found is not None
+
     def _save_check(self, ctx: PlatformContext, item: dict, **result: Any) -> None:
         """이번 실행의 검사 결과를 남긴다. 노드가 다시 돌면 같은 줄을 고쳐 쓴다."""
         with self.db() as session:
@@ -579,6 +593,7 @@ class DogAgent:
                 verdict=verdict,
             )
             return {
+                "again": self._approved_before(ctx, state["item"]["business_key"]),
                 "grade": grade,
                 "ratio": ratio,
                 "verdict": verdict,
@@ -636,6 +651,10 @@ class DogAgent:
     def approval_card(self, state: DogState) -> ApprovalCard:
         start = datetime.fromisoformat(state["start"])
         planned = [f"캘린더 집보기 일정: {start:%Y-%m-%d %H:%M}"]
+        if state.get("again"):  # 매물을 지워도 그때 만든 일정과 할 일은 남는다
+            planned.append(
+                "⚠️ 전에 승인한 적이 있는 매물이에요. 승인하면 또 만들어질 수 있어요"
+            )
         if state.get("overlap"):
             planned.append("⚠️ 이 시간에 다른 일정이 있어요. 승인하면 겹쳐서 넣어요")
         elif state.get("overlap") is None:
