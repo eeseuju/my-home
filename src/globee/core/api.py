@@ -23,7 +23,7 @@ from globee.core import store
 from globee.core.affinity import MAX_SCORE
 from globee.core.auth import CheckToken, LoginUnavailable
 from globee.core.errors import InvalidInput
-from globee.core.models import AgentInstallation, Memo, Run
+from globee.core.models import AgentInstallation, Memo, Run, Workspace
 from globee.core.runner import (
     AlreadyDecided,
     NotRetryable,
@@ -39,6 +39,8 @@ from globee.core.states import RunStatus
 
 log = logging.getLogger(__name__)
 MAX_MEMOS = 60  # 화면이 한 판에 보여 주는 수
+MAX_GUEST_ENTRIES = 100  # 글로브 하나의 방명록
+MAX_PER_GUEST = 5  # 한 사람이 한 글로브에 남기는 수
 Scope = Literal["team", "mine"]  # 팀 메모, 나의 메모
 
 
@@ -88,6 +90,20 @@ class NewMemo(BaseModel):
     ]
     color: Literal["yel", "pink", "mint", "sky"] = "yel"
     scope: Scope = "team"
+
+
+class Visiting(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    visitable: StrictBool
+
+
+class NewGuestEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # 남긴 사람은 본문으로 받지 않는다
+
+    text: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+    ]
 
 
 def _show_memo(memo: Memo) -> dict:
@@ -336,6 +352,62 @@ def create_app(
         with runner.db() as session:
             check_globe(session, ws, me)
             return store.count_records(session, ws)
+
+    @app.get("/workspaces/{ws}/visiting")
+    def visiting(ws: UUID, me: User) -> dict[str, bool]:
+        with runner.db() as session:
+            check_globe(session, ws, me)
+            return {"visitable": store.is_visitable(session, ws)}
+
+    @app.put("/workspaces/{ws}/visiting")
+    def set_visiting(ws: UUID, body: Visiting, me: User) -> dict[str, bool]:
+        with runner.db() as session:
+            check_globe(session, ws, me)
+            store.set_visitable(session, ws, body.visitable)
+        return {"visitable": body.visitable}
+
+    def open_globe(session, ws: UUID) -> Workspace:
+        """방문을 받는 글로브. 없는 것과 닫은 것은 구별되지 않게 답한다."""
+        globe = store.get_globe(session, ws)
+        if globe is None or not store.is_visitable(session, ws):
+            raise ApiError(404, "NOT_FOUND", "방문할 수 없는 글로브예요")
+        return globe
+
+    # 방문자에게는 겉모습(이름, 켜 둔 요정)만 준다. 방명록도 읽지 못한다
+    @app.get("/visit/{ws}")
+    def visit(ws: UUID, me: User) -> dict:
+        with runner.db() as session:
+            globe = open_globe(session, ws)
+            rows = store.list_installations(session, ws)
+            return {
+                "name": globe.name,
+                "fairies": [row.agent for row in rows if row.enabled],
+            }
+
+    @app.post("/visit/{ws}/guestbook", status_code=201)
+    def sign_guestbook(ws: UUID, body: NewGuestEntry, me: User) -> dict:
+        with runner.db() as session:
+            if open_globe(session, ws).owner_user_id == me:
+                raise ApiError(403, "FORBIDDEN", "내 글로브에는 남기지 않아요")
+            entry = store.add_guest_entry(
+                session, ws, me, body.text, MAX_GUEST_ENTRIES, MAX_PER_GUEST
+            )
+        if entry is None:
+            raise ApiError(409, "GUESTBOOK_FULL", "방명록을 더 남길 수 없어요")
+        return {"id": entry}
+
+    @app.get("/workspaces/{ws}/guestbook")
+    def guestbook(ws: UUID, me: User) -> list[dict]:
+        with runner.db() as session:
+            check_globe(session, ws, me)
+            return store.list_guest_entries(session, ws)
+
+    @app.delete("/workspaces/{ws}/guestbook/{entry_id}", status_code=204)
+    def delete_guest_entry(ws: UUID, entry_id: UUID, me: User) -> None:
+        with runner.db() as session:
+            check_globe(session, ws, me)
+            if not store.delete_guest_entry(session, ws, entry_id):
+                raise ApiError(404, "NOT_FOUND", "없는 방명록이에요")
 
     @app.get("/workspaces/{ws}/memos")
     def memos(ws: UUID, me: User, scope: Scope = "team") -> list[dict]:
