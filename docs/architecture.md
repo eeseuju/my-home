@@ -372,7 +372,7 @@ erDiagram
 | 경로 | 설명 | 권한 |
 | --- | --- | --- |
 | `POST /workspaces` | 글로브 만들기 (`name`). 로그인한 사용자가 주인 | 로그인한 사용자 |
-| `GET /workspaces/{ws}/agents` | 글로브에 설치된 에이전트와 친밀도. 점수(0~100)는 서버가 볼 때 계산하고, 오래 쉬면 떨어진다(`forge`는 안 떨어짐) | 글로브 주인 |
+| `GET /workspaces/{ws}/agents` | 글로브에 설치된 에이전트와 친밀도. 점수(0~100)는 서버가 볼 때 계산하고, 오래 쉬면 떨어진다(`forge`는 기본이 안 떨어짐). 설정의 `affinity_` 칸으로 바꾼다. 오르는 점수는 바꾼 뒤부터, 떨어지는 값은 지난 기록에도 적용 | 글로브 주인 |
 | `PUT /workspaces/{ws}/agents/{name}` | 에이전트 설치. 이미 있으면 그대로 | 글로브 주인 |
 | `PATCH /workspaces/{ws}/agents/{name}` | 보낸 설정만 바꾸기(`config`), 켜기·끄기(`enabled`) | 글로브 주인 |
 | `POST /workspaces/{ws}/agents/{name}/trigger` | 사용자 입력 접수. 접수 ID를 돌려준다 | 글로브 주인 |

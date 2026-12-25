@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
 from sqlalchemy.exc import DataError
 
 from globee.core import store
-from globee.core.affinity import MAX_SCORE, POINTS
+from globee.core.affinity import MAX_SCORE
 from globee.core.auth import CheckToken, LoginUnavailable
 from globee.core.errors import InvalidInput
 from globee.core.models import AgentInstallation, Memo, Run
@@ -215,7 +215,8 @@ def create_app(
             store.lock_globe(session, ws)
             if runner.affinity(installation)["score"] >= MAX_SCORE:  # 헛되이 안 쓰게
                 raise ApiError(409, "AFFINITY_FULL", "친밀도가 가득 찼어요")
-            if not store.give_snack(session, ws, installation.id, POINTS):
+            points = runner.affinity_rule(installation).affinity_points
+            if not store.give_snack(session, ws, installation.id, points):
                 raise ApiError(409, "NO_SNACK", "간식이 없어요. 할 일을 하면 생겨요")
             left = store.count_snacks(session, ws)
         return {"affinity": runner.affinity(installation), "snacks": left}
