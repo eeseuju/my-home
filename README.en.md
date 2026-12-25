@@ -126,6 +126,7 @@ Everyday chores are scattered across many apps. Checking a single jeonse listing
 | core: automatic undo (in reverse order after a mid-run rejection), stale-run cleanup function | ✅ Done |
 | core: scheduler (scheduled runs, automatic approval expiry, stale-run cleanup) | ✅ Done (runs while the API server is up) |
 | core: login token check (Keycloak) | ✅ Done (active when `KEYCLOAK_ISSUER` is set) |
+| adapters: LLM usage records (Phoenix) | ✅ Done (active when `PHOENIX_COLLECTOR_ENDPOINT` is set) |
 | core: notifications (outbox → Discord, quiet hours, up to 3 tries) | ✅ Done (runs while the API server is up) |
 | Web (3D globe, approval inbox, dashboard) | ⏳ Planned (only previous-concept prototype screens exist) |
 | T1–T8 scenario tests | ⏳ Planned |
@@ -138,7 +139,7 @@ Everyday chores are scattered across many apps. Checking a single jeonse listing
 * [![FastAPI][FastAPI-badge]][FastAPI-url]
 * [![PostgreSQL][Postgres-badge]][Postgres-url] [Neon](https://neon.tech), [SQLAlchemy 2.0](https://docs.sqlalchemy.org/) (driver: psycopg)
 * [Pydantic](https://docs.pydantic.dev/): validation of settings and LLM output
-* Planned: [![React][React-badge]][React-url] [![Three.js][Three-badge]][Three-url] [React Three Fiber](https://r3f.docs.pmnd.rs/), Keycloak, Phoenix
+* Planned: [![React][React-badge]][React-url] [![Three.js][Three-badge]][Three-url] [React Three Fiber](https://r3f.docs.pmnd.rs/), Keycloak
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -307,9 +308,27 @@ Give a neighborhood (dong) and a housing type to see sales and new jeonse contra
 uv run --env-file .env python -m globee.agents.dog 천호동 빌라
 ```
 
+### Start Keycloak and Phoenix (optional)
+
+A login server (Keycloak) and an LLM usage dashboard (Phoenix) for your own machine only. The agents work without them. Start Docker first, then run:
+
+```sh
+docker compose -f infra/compose.yml up -d    # start
+docker compose -f infra/compose.yml stop     # stop; data is kept
+```
+
+With Podman, use `uvx podman-compose` instead of `docker compose`.
+
+| Screen | Address | Value for `.env` |
+| --- | --- | --- |
+| Keycloak admin (`admin` / `admin`, development only) | http://localhost:8080 | `KEYCLOAK_ISSUER=http://localhost:8080/realms/globee` |
+| Phoenix | http://localhost:6006 | `PHOENIX_COLLECTOR_ENDPOINT=http://localhost:6006` |
+
+Only the model, token counts, duration, outcome, and run ID are sent to Phoenix. Text, images, and answers are not. For now only LLM calls made by the API server are recorded, not those from the Discord bot or the terminal demo.
+
 ### API server
 
-This is the API the web UI will call. When `KEYCLOAK_ISSUER` is set, only access tokens issued by Keycloak are accepted (the test token does not work). Otherwise login uses a single test token, and whoever holds it is treated as the demo user. A sample Keycloak setup is in `infra/keycloak/globee-realm.json`. Its `demo` account has no password: after importing, set one in the Keycloak admin console under Users → `demo` → Credentials before logging in.
+This is the API the web UI will call. When `KEYCLOAK_ISSUER` is set, only access tokens issued by Keycloak are accepted (the test token does not work). Otherwise login uses a single test token, and whoever holds it is treated as the demo user. A sample Keycloak setup is in `infra/keycloak/globee-realm.json`; starting Keycloak as above imports it. Its `demo` account has no password: in the Keycloak admin console, pick the `globee` realm and set one under Users → `demo` → Credentials before logging in.
 
 For now the server has only one Calendar, Todoist, and Discord connection each, so create a login account for the owner only. Per-user connections do not exist yet.
 

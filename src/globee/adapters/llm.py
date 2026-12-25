@@ -8,10 +8,13 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
+from opentelemetry import trace
+from opentelemetry.trace import StatusCode
 from pydantic import BaseModel, ValidationError
 from requests import RequestException, Response, Session
 
 from globee.core.errors import InvalidInput, RejectedError, RetryableError
+from globee.core.log import current_run
 
 API_URL = "https://api.openai.com/v1/responses"
 MAX_ATTEMPTS = 3
@@ -196,6 +199,24 @@ class OpenAILLM:
             elapsed_ms,
             outcome,
         )
+        # Phoenix에도 같은 숫자만 남긴다. 켜지 않았으면 아무 일도 하지 않는다
+        now = time.time_ns()
+        span = trace.get_tracer("globee").start_span(
+            "llm.extract",
+            start_time=now - elapsed_ms * 1_000_000,
+            attributes={
+                "openinference.span.kind": "LLM",
+                "llm.model_name": self.model,
+                "llm.token_count.prompt": input_tokens or 0,
+                "llm.token_count.completion": output_tokens or 0,
+                "llm.token_count.total": (input_tokens or 0) + (output_tokens or 0),
+                "session.id": current_run.get(),  # 예: "dog:1a2b"
+                "globee.attempt": attempt,
+                "globee.outcome": outcome,
+            },
+        )
+        span.set_status(StatusCode.OK if outcome == "ok" else StatusCode.ERROR)
+        span.end(now)
 
     def extract(
         self,

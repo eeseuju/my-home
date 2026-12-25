@@ -126,6 +126,7 @@
 | core: 자동 되돌리기 (중간에 거절되면 역순으로), 멈춘 실행 정리 함수 | ✅ 완료 |
 | core: 스케줄러 (정기 실행, 승인 자동 만료, 멈춘 실행 정리) | ✅ 완료 (API 서버가 켜져 있을 때 동작) |
 | core: 로그인 토큰 검사 (Keycloak) | ✅ 완료 (`KEYCLOAK_ISSUER`가 있을 때 동작) |
+| adapters: LLM 사용 기록 (Phoenix) | ✅ 완료 (`PHOENIX_COLLECTOR_ENDPOINT`가 있을 때 동작) |
 | core: 알림(outbox → Discord, 방해 금지, 3번까지 재시도) | ✅ 완료 (API 서버가 켜져 있을 때 동작) |
 | 웹 (3D 글로브, 승인함, 종합 대시보드) | ⏳ 예정 (이전 컨셉 프로토타입 화면만 있음) |
 | T1~T8 시나리오 시험 | ⏳ 예정 |
@@ -138,7 +139,7 @@
 * [![FastAPI][FastAPI-badge]][FastAPI-url]
 * [![PostgreSQL][Postgres-badge]][Postgres-url] [Neon](https://neon.tech), [SQLAlchemy 2.0](https://docs.sqlalchemy.org/) (드라이버: psycopg)
 * [Pydantic](https://docs.pydantic.dev/): 설정과 LLM 출력 검증
-* 예정: [![React][React-badge]][React-url] [![Three.js][Three-badge]][Three-url] [React Three Fiber](https://r3f.docs.pmnd.rs/), Keycloak, Phoenix
+* 예정: [![React][React-badge]][React-url] [![Three.js][Three-badge]][Three-url] [React Three Fiber](https://r3f.docs.pmnd.rs/), Keycloak
 
 <p align="right">(<a href="#readme-top">맨 위로</a>)</p>
 
@@ -307,9 +308,27 @@ uv run --env-file .env python -m globee.demo "매물 글"
 uv run --env-file .env python -m globee.agents.dog 천호동 빌라
 ```
 
+### Keycloak과 Phoenix 켜기 (선택)
+
+내 컴퓨터에서만 쓰는 로그인 서버(Keycloak)와 LLM 사용 기록 화면(Phoenix)입니다. 없어도 에이전트는 동작합니다. Docker를 켠 뒤 실행합니다.
+
+```sh
+docker compose -f infra/compose.yml up -d    # 켜기
+docker compose -f infra/compose.yml stop     # 끄기. 자료는 남습니다
+```
+
+Podman을 쓰면 `docker compose` 대신 `uvx podman-compose`를 씁니다.
+
+| 화면 | 주소 | `.env`에 넣을 값 |
+| --- | --- | --- |
+| Keycloak 관리 (`admin` / `admin`, 개발용) | http://localhost:8080 | `KEYCLOAK_ISSUER=http://localhost:8080/realms/globee` |
+| Phoenix | http://localhost:6006 | `PHOENIX_COLLECTOR_ENDPOINT=http://localhost:6006` |
+
+Phoenix에는 모델, 토큰 수, 걸린 시간, 결과, 실행 번호만 보냅니다. 글, 사진, 답은 보내지 않습니다. 지금은 API 서버에서 부른 LLM만 기록하고, Discord 봇과 터미널 시연은 기록하지 않습니다.
+
 ### API 서버
 
-웹 화면이 부를 API입니다. `KEYCLOAK_ISSUER`가 있으면 Keycloak이 발급한 액세스 토큰만 받습니다(시험용 토큰은 쓸 수 없습니다). 없으면 시험용 토큰 하나로 로그인하고, 그 토큰을 가진 사람을 데모 사용자로 봅니다. Keycloak 설정 예시는 `infra/keycloak/globee-realm.json`입니다. 예시의 `demo` 계정에는 비밀번호가 없습니다. 가져온 뒤 Keycloak 관리 화면의 Users → `demo` → Credentials에서 직접 정해야 로그인할 수 있습니다.
+웹 화면이 부를 API입니다. `KEYCLOAK_ISSUER`가 있으면 Keycloak이 발급한 액세스 토큰만 받습니다(시험용 토큰은 쓸 수 없습니다). 없으면 시험용 토큰 하나로 로그인하고, 그 토큰을 가진 사람을 데모 사용자로 봅니다. Keycloak 설정 예시는 `infra/keycloak/globee-realm.json`이고, 위의 방법으로 켜면 자동으로 들어갑니다. 예시의 `demo` 계정에는 비밀번호가 없습니다. Keycloak 관리 화면에서 `globee` realm을 고르고 Users → `demo` → Credentials에서 직접 정해야 로그인할 수 있습니다.
 
 지금은 캘린더, Todoist, Discord가 서버에 하나씩만 연결되어 있어서 로그인 계정은 주인 한 명만 만듭니다. 사람마다 따로 연결하는 기능은 아직 없습니다.
 
