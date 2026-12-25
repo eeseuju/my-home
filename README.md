@@ -317,6 +317,17 @@ uv run --env-file .env python -m globee.demo "매물 글"
 uv run --env-file .env python -m globee.agents.dog 천호동 빌라
 ```
 
+### 멘탈리티제련소
+
+하소연 글을 정리해 할 일 세금 고지서를 만듭니다. 자동 시험은 가짜 외부 서비스를 쓰며, **실제 서비스로는 아직 확인하지 않았습니다.**
+
+`.env`에 `FORGE_ENCRYPTION_KEY`, `FORGE_HMAC_KEY`(만드는 법은 `.env.example`), `LLM_API_KEY`, `LLM_MODEL`, `TODOIST_TOKEN`, `GOOGLE_SERVICE_ACCOUNT_FILE`, `GOOGLE_CALENDAR_ID`, `DISCORD_WEBHOOK_FORGE`가 필요합니다. `PUT /workspaces/{ws}/agents/forge`로 설치하고, `POST /workspaces/{ws}/agents/forge/trigger`에 `{"text": "오늘 있었던 일"}`을 보냅니다. 정리 결과는 `GET /workspaces/{ws}/agents/forge/view`에서 봅니다. 채팅방 카드에는 칸 수와 시각만 나오고 할 일 제목은 웹에서 봅니다.
+
+- 넣은 원문은 24시간 안에 지웁니다. 서버가 꺼져 있었다면 켤 때 지웁니다. 제련소를 끈 동안에는 지우지 않습니다.
+- 정리 결과는 7일(`report_days`) 뒤에 지웁니다. 일기로 보관한 것은 직접 지울 때까지 남습니다.
+- 보관, 보관 풀기, 지우기는 같은 `trigger`에 `{"report": "<정리 번호>", "action": "keep"}`(`unkeep`, `delete`)를 보냅니다. 승인을 기다리는 고지서는 먼저 거절해야 지울 수 있습니다.
+- 지우면 원문, 정리 결과, 끝난 실행의 멈춘 지점 자료(checkpoint)가 지워집니다. 캘린더 일정, Todoist 할 일, 실행 기록, 감사로그는 남습니다. `MANUAL_REQUIRED` 실행의 자료도 남습니다.
+
 ### Keycloak과 Phoenix 켜기 (선택)
 
 내 컴퓨터에서만 쓰는 로그인 서버(Keycloak)와 LLM 사용 기록 화면(Phoenix)입니다. 없어도 에이전트는 동작합니다. Docker를 켠 뒤 실행합니다.
