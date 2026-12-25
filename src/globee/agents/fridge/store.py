@@ -166,15 +166,23 @@ def list_recipes(session: Session, mine: UUID) -> list[rules.Recipe]:
     """재료를 아는 레시피만."""
     found: dict[UUID, rules.Recipe] = {}
     rows = session.execute(
-        select(FridgeRecipe.id, FridgeRecipe.title, FridgeRecipeIngredient)
+        select(
+            FridgeRecipe.id,
+            FridgeRecipe.title,
+            FridgeRecipe.sheet_key,
+            FridgeRecipeIngredient,
+        )
         .join(
             FridgeRecipeIngredient, FridgeRecipeIngredient.recipe_id == FridgeRecipe.id
         )
         .where(FridgeRecipe.installation_id == mine, FridgeRecipe.complete)
         .order_by(FridgeRecipe.title, FridgeRecipeIngredient.name)
     )
-    for recipe_id, title, need in rows:
-        recipe = found.setdefault(recipe_id, rules.Recipe(str(recipe_id), title, []))
+    for recipe_id, title, key, need in rows:
+        public = key.startswith(rules.PUBLIC)
+        recipe = found.setdefault(
+            recipe_id, rules.Recipe(str(recipe_id), title, [], public)
+        )
         recipe.needs.append(rules.Need(need.name, need.quantity, need.unit))
     return list(found.values())
 

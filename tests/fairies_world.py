@@ -133,6 +133,21 @@ class FakeSheet:
         return self.table
 
 
+class FakeRecipes:
+    """공공 레시피 DB. 재료 이름 -> 레시피 목록."""
+
+    def __init__(self):
+        self.table: dict[str, list[dict]] = {}
+        self.asked: list[str] = []
+        self.broken = False
+
+    def search(self, ingredient):
+        self.asked.append(ingredient)
+        if self.broken:
+            raise LookupUnavailable
+        return self.table.get(ingredient, [])
+
+
 class FakeLLM:
     """형식마다 미리 정한 답을 준다. 답이 함수면 물어본 글을 넣어 부른다."""
 
@@ -158,6 +173,7 @@ class World:
         self.session = session
         self.calendar, self.discord = FakeCalendar(), FakeDiscord()
         self.sheet, self.llm = FakeSheet(), FakeLLM()
+        self.recipes = FakeRecipes()
         today = datetime.now(SEOUL).replace(hour=9, minute=0, second=0, microsecond=0)
         self.clock = today
         # 빈 주말 질문이 다른 시험에 섞이지 않게 주말을 채운다. 빈 주말 시험은 이것을 지운다
@@ -178,7 +194,12 @@ class World:
                 now=now,
             ),
             FridgeAgent(
-                lambda: self.sheet, self.discord, lambda: self.llm, db=db, now=now
+                lambda: self.sheet,
+                self.discord,
+                lambda: self.llm,
+                db=db,
+                now=now,
+                recipes=lambda: self.recipes,
             ),
         ]
         self.runner = Runner(agents, db=db)

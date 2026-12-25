@@ -194,6 +194,72 @@ def test_nothing_to_cook_and_stopping_lets_me_start_again(kitchen):
     assert "뭐 해 먹을까요" in kitchen.card().title
 
 
+def egg_roll(text):
+    """공공 레시피 DB의 계란말이를 읽으면 그것만, 아니면 시트 레시피를 정리한다."""
+    if "계란말이" in text:
+        return {
+            "recipes": [
+                {
+                    "number": 1,
+                    "ingredients": [need("계란", 3, "개"), need("대파")],
+                    "steps": ["부친다"],
+                }
+            ]
+        }
+    return RECIPES
+
+
+PUBLIC_EGG = {
+    "seq": "28",
+    "title": "계란말이",
+    "ingredients": "계란 3개, 대파 10g",
+    "steps": "1. 부친다",
+}
+
+
+def test_public_recipes_fill_in_after_the_sheet(kitchen):
+    kitchen.recipes.table = {"계란": [PUBLIC_EGG]}
+    kitchen.llm.answers["RecipesOut"] = egg_roll
+    fill(kitchen)
+    kitchen.desk.submit("fridge", {"cook": True})
+    kitchen.press(kitchen.card(), "안 들러요")
+    offer = kitchen.card()
+    assert offer.lines[0] == "1. 계란찜 - 있는 재료로 가능"  # 내 시트 레시피가 먼저다
+    assert offer.lines[1] == "2. 계란말이 - 있는 재료로 가능 (식품안전나라 레시피)"
+    assert "휴지" not in kitchen.recipes.asked  # 재고에 넣지 않은 것은 묻지 않는다
+
+    kitchen.press(offer, "오늘은 요리 안 할래요")
+    asked = len(kitchen.llm.asked)
+    kitchen.desk.submit("fridge", {"cook": True})
+    assert len(kitchen.llm.asked) == asked  # 이미 저장한 레시피는 다시 정리하지 않는다
+
+
+def test_public_db_down_still_offers_sheet_recipes(kitchen):
+    kitchen.recipes.broken = True
+    fill(kitchen)
+    kitchen.desk.submit("fridge", {"cook": True})
+    kitchen.press(kitchen.card(), "안 들러요")
+    assert kitchen.card().lines == ["1. 계란찜 - 있는 재료로 가능"]
+
+
+def test_names_to_search_skip_pantry_and_finished():
+    now = datetime(2026, 12, 24, tzinfo=ZoneInfo("Asia/Seoul"))
+    stock = {
+        "간장": Stock("간장", "pantry"),
+        "소금": Stock("소금", "count", 1, "개"),
+        "두부": Stock("두부", "count", 0, "모"),
+        "우유": Stock("우유", "approximate", level="finished"),
+        "대파": Stock("대파", "approximate", checked_at=now - timedelta(days=3)),
+        "계란": Stock("계란", "count", 10, "개", checked_at=now),
+    }
+    assert rules.names_to_search(stock) == ["계란", "대파"]
+
+
+def test_read_public_needs_a_number_name_and_ingredients():
+    assert rules.read_public(PUBLIC_EGG)["sheet_key"] == "public:28"
+    assert rules.read_public({**PUBLIC_EGG, "ingredients": ""}) is None
+
+
 def test_after_showing_everything_it_starts_over(kitchen):
     fill(kitchen)
     kitchen.desk.submit("fridge", {"cook": True})
@@ -310,3 +376,9 @@ def test_expired_offer_is_not_run_again(kitchen):
     assert (response.status_code, response.json()["code"]) == (409, "RETRY_UNAVAILABLE")
     assert len(kitchen.session.scalars(select(Run.id)).all()) == before
     assert [p for p in kitchen.cards() if p.buttons] == []
+
+
+def test_extra_needed_counts_what_is_not_at_home():
+    stock = {"두부": Stock("두부", "count", 1, "모")}
+    text = "두부 20g, 애느타리버섯 20g, 된장 5g, 물 300ml"
+    assert rules.extra_needed(text, stock) == 1  # 애느타리버섯
