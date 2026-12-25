@@ -8,8 +8,7 @@ from globee.core.api import create_app
 from globee.core.db import open_checkpointer
 from globee.core.log import setup_logging
 from globee.core.runner import Runner
-from globee.demo import OWNER
-from globee.install import bot_agents
+from globee.install import OWNER, bot_agents
 
 setup_logging()
 
@@ -23,6 +22,7 @@ runner = Runner(
     checkpointer=open_checkpointer(),
     send=notify,
     bot_agents=bot_agents(),
+    bot_owner=OWNER,
     approval_base_url=os.environ.get("APPROVAL_BASE_URL", ""),
 )
 app = create_app(runner, token=os.environ["API_TEST_TOKEN"], user=OWNER)

@@ -4,6 +4,7 @@ import logging
 import secrets
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from typing import Annotated
 from uuid import UUID
 
@@ -11,7 +12,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
 from sqlalchemy.exc import DataError
 
 from globee.core import store
@@ -19,7 +20,9 @@ from globee.core.errors import InvalidInput
 from globee.core.models import AgentInstallation, Run
 from globee.core.runner import (
     AlreadyDecided,
+    NotRetryable,
     ResumeUnavailable,
+    RetryUnavailable,
     Runner,
     check_config,
 )
@@ -42,6 +45,20 @@ class Decision(BaseModel):
     approved: StrictBool  # "yes"나 1은 승인으로 보지 않는다
     choice: str | None = Field(default=None, max_length=200)
     reason: str | None = Field(default=None, max_length=500)
+
+
+class NewGlobe(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # 주인은 본문으로 받지 않는다
+
+    name: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)
+    ]
+
+
+class Install(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    config: dict = Field(default_factory=dict)
 
 
 class AgentChange(BaseModel):
@@ -102,6 +119,11 @@ def create_app(runner: Runner, token: str, user: str) -> FastAPI:
         with runner.db() as session:
             return store.list_globes(session, me)
 
+    @app.post("/workspaces", status_code=201)
+    def create_globe(body: NewGlobe, me: User) -> dict:
+        with runner.db() as session:
+            return {"id": store.create_globe(session, me, body.name), "name": body.name}
+
     def find_installation(ws: UUID, name: str, owner: str) -> AgentInstallation:
         with runner.db() as session:
             check_globe(session, ws, owner)
@@ -131,11 +153,32 @@ def create_app(runner: Runner, token: str, user: str) -> FastAPI:
             check_globe(session, ws, me)
             return [show_agent(row) for row in store.list_installations(session, ws)]
 
+    @app.put("/workspaces/{ws}/agents/{name}")
+    def install_agent(
+        ws: UUID, name: str, me: User, body: Install | None = None
+    ) -> dict:
+        with runner.db() as session:
+            check_globe(session, ws, me)
+        runner.install(ws, name, body.config if body else {})
+        return show_agent(find_installation(ws, name, me))
+
     @app.patch("/workspaces/{ws}/agents/{name}")
     def change_agent(ws: UUID, name: str, body: AgentChange, me: User) -> dict:
         installation = find_installation(ws, name, me)
         runner.configure(installation.id, body.config, body.enabled)
         return show_agent(find_installation(ws, name, me))
+
+    @app.get("/workspaces/{ws}/agents/{name}/questions")
+    def questions(ws: UUID, name: str, me: User) -> list[dict]:
+        row = find_installation(ws, name, me)
+        if not row.enabled or row.agent not in runner.agents:
+            return []
+        try:
+            return [asdict(question) for question in runner.questions(row.id)]
+        except Exception as error:
+            # 오류 문구에는 질문 내용이 섞일 수 있어 종류만 남기고 밖으로 내지 않는다
+            log.error("질문 읽기 실패: %s (%s)", row.agent, type(error).__name__)
+            raise ApiError(500, "INTERNAL", "질문을 읽지 못했어요") from None
 
     @app.post("/workspaces/{ws}/agents/{name}/trigger", status_code=202)
     def trigger(ws: UUID, name: str, payload: dict, me: User) -> dict:
@@ -149,6 +192,16 @@ def create_app(runner: Runner, token: str, user: str) -> FastAPI:
         with runner.db() as session:
             check_globe(session, ws, me)
             return store.list_runs(session, ws, status, agent)
+
+    @app.get("/workspaces/{ws}/records")
+    def records(ws: UUID, me: User, agent: str | None = None) -> dict:
+        if agent is None:
+            with runner.db() as session:
+                check_globe(session, ws, me)
+        else:
+            find_installation(ws, agent, me)  # 설치되지 않은 이름이면 404
+        found, failed = runner.records(ws, agent)
+        return {"records": found, "failed": failed}
 
     @app.get("/runs/{run_id}")
     def run_detail(run_id: UUID, me: User) -> dict:
@@ -165,6 +218,13 @@ def create_app(runner: Runner, token: str, user: str) -> FastAPI:
             "updated_at": run.updated_at,
             "audit": history,
         }
+
+    @app.post("/runs/{run_id}/retry")
+    def retry(run_id: UUID, me: User) -> dict:
+        check_run(run_id, me)
+        new_id = runner.retry(run_id)
+        run, _ = check_run(new_id, me)
+        return {"run_id": new_id, "status": run.status}
 
     @app.get("/approvals/{run_id}")
     def card(run_id: UUID, me: User) -> dict:
@@ -215,6 +275,15 @@ def _add_error_handlers(app: FastAPI) -> None:
     def resume_unavailable(request: Request, error: ResumeUnavailable):
         message = "서버가 다시 켜져서 이어 갈 수 없어요. 거절만 할 수 있어요"
         return reply(request, 409, "RESUME_UNAVAILABLE", message)
+
+    @app.exception_handler(NotRetryable)
+    def not_retryable(request: Request, error: NotRetryable):
+        return reply(request, 409, "NOT_RETRYABLE", "다시 실행할 수 없는 상태예요")
+
+    @app.exception_handler(RetryUnavailable)
+    def retry_unavailable(request: Request, error: RetryUnavailable):
+        message = "지금은 이 일을 다시 실행할 수 없어요"
+        return reply(request, 409, "RETRY_UNAVAILABLE", message)
 
     @app.exception_handler(Exception)
     def internal(request: Request, error: Exception):

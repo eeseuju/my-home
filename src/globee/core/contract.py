@@ -5,7 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, field_validator
 
 _HHMM = r"([01]\d|2[0-3]):[0-5]\d"
 
@@ -75,6 +75,19 @@ class Question:
     picks: list[str] = field(default_factory=list)  # 여러 개 고를 수 있는 목록
 
 
+@dataclass
+class Record:
+    """지난 결과를 다시 보는 기록 카드."""
+
+    id: str  # 에이전트 안에서 하나뿐인 값
+    title: str
+    summary: str
+    status: str  # 짧은 표시 글자
+    at: AwareDatetime  # 시간대가 있는 datetime
+    items: list[str] = field(default_factory=list)  # 자세한 줄
+    link: str | None = None  # http나 https 주소만
+
+
 def _not_running(*args: Any) -> Any:
     raise RuntimeError("실행 중인 그래프 안에서만 쓸 수 있습니다")
 
@@ -108,6 +121,11 @@ class Agent(Protocol):
     # 선택: 알림 문구를 바꾸려면 `notices: dict[RunStatus, str]`을 적는다.
     # ""이면 그 상태는 알리지 않는다(MANUAL_REQUIRED는 끌 수 없다). 안 적은 상태는
     # core의 기본 문구를 쓴다. 개인정보 없이 코드에 적은 고정 글만 넣는다
+    # 선택: 지난 결과를 보여 주려면 `records(self, ctx) -> list[Record]`를 적는다.
+    # 읽기만 한다. 최신순으로 최대 50개를 돌려준다. 꺼진 설치에서도 부른다.
+    # 보여 주면 안 되는 값(번지, 원문 등)은 에이전트가 빼고 준다
+    # 선택: `retry_saved_item = True`면 다시 실행할 때 collect가 그 일을 안 돌려줘도
+    # 지난번 대상으로 돌린다. 옛 대상으로 돌려도 되는 에이전트만 켠다. 기본은 안 함
 
     def accept(self, ctx: PlatformContext, payload: dict) -> str:
         """입력을 검증해 저장하고 접수 ID를 돌려준다. 잘못되면 InvalidInput."""

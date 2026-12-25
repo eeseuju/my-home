@@ -11,8 +11,7 @@ from globee.core.models import AgentInstallation, Audit, Workspace
 from globee.core.runner import Runner
 from globee.core.states import RunStatus
 from globee.core.store import get_run
-
-OWNER = "demo-user"
+from globee.install import OWNER
 
 
 def demo_installation(session):

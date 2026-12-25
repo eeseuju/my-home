@@ -43,6 +43,7 @@ def send_pending(
     base_url: str,
     now: datetime | None = None,
     bot_agents: tuple[str, ...] = (),
+    bot_owner: str = "",
 ) -> None:
     """보낼 알림을 한 줄씩 보낸다. 한 줄이 실패해도 나머지는 계속한다."""
     now = (now or datetime.now(SEOUL)).astimezone(SEOUL)
@@ -51,7 +52,15 @@ def send_pending(
     for notice_id, tries in found:
         try:
             _send_one(
-                db, agents, send, base_url, now.time(), notice_id, tries, bot_agents
+                db,
+                agents,
+                send,
+                base_url,
+                now.time(),
+                notice_id,
+                tries,
+                bot_agents,
+                bot_owner,
             )
         except Exception as error:
             log.error("알림 처리 실패 (%s)", type(error).__name__)
@@ -66,6 +75,7 @@ def _send_one(
     notice_id: UUID,
     tries: int,
     bot_agents: tuple[str, ...],
+    bot_owner: str,
 ) -> None:
     # 줄을 잠근 채 보내고 결과까지 저장해서, 서버가 둘이어도 한 쪽만 보낸다.
     # 보낸 뒤 응답이나 저장을 놓치면 두 번 갈 수 있다. 빠지는 것보다 낫다
@@ -73,7 +83,9 @@ def _send_one(
         notice = store.claim_notice(session, notice_id, tries)
         if notice is None:  # 다른 서버가 잡았거나 이미 처리했다
             return
-        status, name, config, enabled = store.get_notice_target(session, notice.run_id)
+        status, name, config, enabled, globe = store.get_notice_target(
+            session, notice.run_id
+        )
         if notice.kind == "approval_request" and status != S.WAITING_APPROVAL:
             session.delete(notice)  # 이미 결정돼서 물을 것이 없다
             return
@@ -86,6 +98,8 @@ def _send_one(
         if (
             enabled
             and name in bot_agents
+            # 봇은 글로브 하나만 맡는다. 봇이 나중에 켜질 수 있어 보낼 때마다 본다
+            and globe == store.find_bot_globe(session, bot_owner, bot_agents)
             and (
                 notice.kind == "approval_request"
                 or store.has_bot_card(session, notice.run_id)

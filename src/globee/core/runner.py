@@ -7,13 +7,14 @@ from contextlib import AbstractContextManager, contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import partial
+from itertools import islice
 from typing import cast
 from uuid import UUID
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command, interrupt
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 from sqlalchemy.orm import Session
 
 from globee.core import outbox, store
@@ -24,6 +25,7 @@ from globee.core.contract import (
     Asks,
     PlatformContext,
     Question,
+    Record,
     Step,
 )
 from globee.core.db import transaction
@@ -38,6 +40,10 @@ S = RunStatus
 STALE = timedelta(minutes=10)
 # 정리 작업이 잠긴 줄을 기다리는 시간. 넘으면 그 줄은 다음 회차에 한다
 LOCK_TIMEOUT = "5s"
+# 사용자가 다시 실행할 수 있는 상태. 외부에 남은 것이 없는 것이 확실하다
+RETRYABLE = {S.FAILED, S.COMPENSATED, S.EXPIRED}
+MAX_RECORDS = 50  # 에이전트마다 보여 주는 기록 카드 수
+_RECORDS = TypeAdapter(list[Record])
 
 
 class AlreadyDecided(Exception):
@@ -46,6 +52,14 @@ class AlreadyDecided(Exception):
 
 class ResumeUnavailable(Exception):
     """멈춘 지점이 없어 이어 갈 수 없다. 거절은 할 수 있다."""
+
+
+class NotRetryable(Exception):
+    """다시 실행할 수 있는 상태가 아니다."""
+
+
+class RetryUnavailable(Exception):
+    """무엇을 실행했는지 남아 있지 않아 다시 실행할 수 없다."""
 
 
 @dataclass
@@ -77,6 +91,30 @@ def check_config(agent: Agent, config: dict) -> BaseModel:
     raise InvalidInput(f"설정을 확인해 주세요: {where}")
 
 
+def _settings(agent: Agent, current: dict, change: dict) -> dict:
+    """지금 설정에 바꿀 칸을 얹어 검사하고, 저장할 값을 돌려준다."""
+    fields = agent.config_model.model_fields
+    if not change.keys() <= fields.keys():
+        raise InvalidInput("이 에이전트에 없는 설정입니다")
+    # 코드에서 없어진 옛 칸은 버린다. 남아 있으면 새 값을 못 바꿀 수 있다
+    kept = {key: v for key, v in current.items() if key in fields}
+    checked = check_config(agent, kept | change)
+    # 직접 정한 값만 저장한다. 나머지는 코드의 기본값을 따라간다
+    return checked.model_dump(mode="json", exclude_unset=True)
+
+
+def _check_records(records: list[Record]) -> list[Record]:
+    """한 에이전트의 카드를 검사한다. 잘못된 카드가 전체 응답을 깨지 않게 여기서 멈춘다."""
+    checked = _RECORDS.validate_python([asdict(record) for record in records])
+    _RECORDS.dump_json(checked)  # JSON으로 보낼 수 없는 글자가 있으면 오류가 난다
+    for record in checked:
+        link = record.link
+        # 화면에서 누르는 주소라 javascript: 같은 것을 막는다
+        if link is not None and not link.lower().startswith(("http://", "https://")):
+            raise ValueError("link는 http나 https만 됩니다")
+    return checked
+
+
 def _request_approval(card: ApprovalCard) -> str | None:
     return interrupt(asdict(card))["choice"]
 
@@ -90,6 +128,7 @@ class Runner:
         send: outbox.Send | None = None,
         approval_base_url: str = "",
         bot_agents: tuple[str, ...] = (),
+        bot_owner: str = "",
     ) -> None:
         self.agents = {agent.name: agent for agent in agents}
         self.db = db
@@ -98,6 +137,7 @@ class Runner:
         self.send = send  # 없으면 알림은 outbox에 쌓이기만 한다
         self.approval_base_url = approval_base_url
         self.bot_agents = bot_agents  # 봇이 카드를 올리는 에이전트
+        self.bot_owner = bot_owner  # 봇이 맡는 글로브의 주인
 
     def submit(self, installation_id: UUID, payload: dict) -> str:
         """사용자 입력을 접수하고 접수 ID를 돌려준다."""
@@ -115,19 +155,50 @@ class Runner:
             row = store.get_installation(session, installation_id, lock=True)
             if row is None or row.agent not in self.agents:
                 raise InvalidInput("설치되지 않은 에이전트입니다")
-            if config:
-                agent = self.agents[row.agent]
-                fields = agent.config_model.model_fields
-                if not config.keys() <= fields.keys():
-                    raise InvalidInput("이 에이전트에 없는 설정입니다")
-                # 코드에서 없어진 옛 칸은 버린다. 남아 있으면 새 값을 못 바꿀 수 있다
-                kept = {key: v for key, v in row.config.items() if key in fields}
-                checked = check_config(agent, kept | config)
-                # 직접 정한 값만 저장한다. 나머지는 코드의 기본값을 따라간다
-                row.config = checked.model_dump(mode="json", exclude_unset=True)
+            # 켤 때도 검사한다. 꼭 필요한 설정이 빠진 채로 켜지 않는다
+            if config or enabled:
+                checked = _settings(self.agents[row.agent], row.config, config)
+                if config:
+                    row.config = checked
             if enabled is not None:
                 row.enabled = enabled
             session.flush()
+
+    def install(self, workspace_id: UUID, name: str, config: dict) -> None:
+        """글로브에 에이전트를 설치한다. 이미 있으면 아무것도 바꾸지 않는다."""
+        agent = self.agents.get(name)
+        if agent is None:
+            raise InvalidInput("등록되지 않은 에이전트입니다")
+        with self.db() as session:
+            if store.find_installation(session, workspace_id, name):
+                return
+            # 설정이 모자라면 여기서 멈춰 설치되지 않는다
+            settings = _settings(agent, {}, config)
+            store.add_installation(session, workspace_id, name, settings)
+
+    def records(
+        self, workspace_id: UUID, only: str | None = None
+    ) -> tuple[list[dict], list[str]]:
+        """(최신순 기록 카드, 읽지 못한 에이전트 이름). 꺼진 설치의 기록도 읽는다."""
+        with self.db() as session:
+            rows = store.list_installations(session, workspace_id)
+        found: list[dict] = []
+        failed: list[str] = []
+        for row in rows:
+            ask = getattr(self.agents.get(row.agent), "records", None)
+            if ask is None or only not in (None, row.agent):
+                continue
+            try:
+                _, ctx = self._load(row.id, enabled_only=False)
+                checked = _check_records(list(islice(ask(ctx), MAX_RECORDS)))
+            except Exception as error:
+                # 오류 문구에는 카드 내용이 섞일 수 있어 종류만 남긴다
+                log.error("기록 읽기 실패: %s (%s)", row.agent, type(error).__name__)
+                failed.append(row.agent)
+                continue
+            found += [{"agent": row.agent, **asdict(record)} for record in checked]
+        found.sort(key=lambda record: record["at"], reverse=True)
+        return found, failed
 
     def questions(self, installation_id: UUID) -> list[Question]:
         """답을 기다리는 질문. 질문하지 않는 에이전트면 비어 있다."""
@@ -196,6 +267,43 @@ class Runner:
             return new  # 그래프를 이어서 돌리지 않으므로 외부는 바뀌지 않는다
         return self._resume(agent, graph, config, run_id, choice, journal)
 
+    def retry(self, run_id: UUID) -> UUID:
+        """끝난 실행의 일을 다음 attempt로 다시 실행한다. 승인도 새로 받는다.
+
+        뒤에 만든 실행이 이미 있으면 새로 만들지 않고 가장 최근 것의 ID를 돌려준다.
+        """
+        with self.db() as session:
+            run = store.get_run(session, run_id)
+        if run is None:
+            raise InvalidInput("없는 실행입니다")
+        if run.status not in RETRYABLE:
+            raise NotRetryable
+        agent, ctx = self._load(run.installation_id)
+        with self.db() as session:
+            latest = store.find_latest_run(
+                session, run.installation_id, run.business_key
+            )
+        if latest and latest.id != run_id:
+            return latest.id
+        # collect가 돌려준 일을 다시 한다(탐지견의 새 방문 시각도 여기로 온다).
+        # 없으면 에이전트가 허락한 때에만 멈춘 지점의 지난번 대상을 쓴다.
+        # 끝난 일을 스스로 닫는 에이전트를 옛 대상으로 돌리면 닫은 일이 되살아난다
+        item = next(
+            (
+                found
+                for found in agent.collect(ctx)
+                if agent.business_key(found) == run.business_key
+            ),
+            None,
+        )
+        if item is None and getattr(agent, "retry_saved_item", False):
+            graph, config = self._graph(agent, ctx, run_id)
+            item = graph.get_state(config).values.get("item")
+        if item is None:
+            raise RetryUnavailable
+        # 동시에 두 번 눌러도 attempt가 같아 실행은 하나만 생긴다
+        return self._start(agent, ctx, {**item, "attempt": run.attempt + 1})
+
     def run_scheduled(self, name: str) -> None:
         """에이전트의 켜진 설치를 모두 실행한다. 하나가 실패해도 나머지는 계속한다."""
         with self.db() as session:
@@ -216,6 +324,7 @@ class Runner:
                 self.approval_base_url,
                 now,
                 self.bot_agents,
+                self.bot_owner,
             )
 
     def expire_approvals(self) -> list[UUID]:
@@ -290,10 +399,16 @@ class Runner:
             raise ResumeUnavailable
         return waiting[0].value
 
-    def _load(self, installation_id: UUID) -> tuple[Agent, PlatformContext]:
+    def _load(
+        self, installation_id: UUID, enabled_only: bool = True
+    ) -> tuple[Agent, PlatformContext]:
         with self.db() as session:
             row = store.get_installation(session, installation_id)
-        if row is None or not row.enabled or row.agent not in self.agents:
+        if (
+            row is None
+            or row.agent not in self.agents
+            or (enabled_only and not row.enabled)
+        ):
             raise InvalidInput("설치되지 않았거나 꺼진 에이전트입니다")
         agent = self.agents[row.agent]
         ctx = PlatformContext(

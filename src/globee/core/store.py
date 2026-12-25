@@ -92,6 +92,18 @@ def latest_runs(
     return {run.business_key: run for run in rows}
 
 
+def find_latest_run(
+    session: Session, installation_id: UUID, business_key: str
+) -> Run | None:
+    """같은 일의 실행 중 attempt가 가장 큰 것."""
+    return session.scalar(
+        select(Run)
+        .filter_by(installation_id=installation_id, business_key=business_key)
+        .order_by(Run.attempt.desc())
+        .limit(1)
+    )
+
+
 def get_installation(
     session: Session, installation_id: UUID, lock: bool = False
 ) -> AgentInstallation | None:
@@ -182,19 +194,22 @@ def claim_notice(session: Session, notice_id: UUID, tries: int) -> Outbox | None
     )
 
 
-def get_notice_target(session: Session, run_id: UUID) -> tuple[str, str, dict, bool]:
-    """(실행 상태, 에이전트 이름, 설치 설정, 켜져 있는지)."""
-    status, agent, config, enabled = session.execute(
+def get_notice_target(
+    session: Session, run_id: UUID
+) -> tuple[str, str, dict, bool, UUID]:
+    """(실행 상태, 에이전트 이름, 설치 설정, 켜져 있는지, 글로브 ID)."""
+    status, agent, config, enabled, workspace_id = session.execute(
         select(
             Run.status,
             AgentInstallation.agent,
             AgentInstallation.config,
             AgentInstallation.enabled,
+            AgentInstallation.workspace_id,
         )
         .join(AgentInstallation, AgentInstallation.id == Run.installation_id)
         .where(Run.id == run_id)
     ).one()
-    return status, agent, config, enabled
+    return status, agent, config, enabled, workspace_id
 
 
 def has_bot_card(session: Session, run_id: UUID) -> bool:
@@ -320,6 +335,46 @@ def list_globes(session: Session, owner: str) -> list[dict]:
         .order_by(Workspace.name)
     )
     return [dict(row) for row in rows.mappings()]
+
+
+def find_bot_globe(
+    session: Session, owner: str, agents: tuple[str, ...]
+) -> UUID | None:
+    """봇이 맡는 글로브. agents가 가장 많이 설치된 것, 같으면 ID가 앞선 것. 읽기만 한다.
+
+    글로브 ID는 무작위(gen_random_uuid)라 앞선 ID가 먼저 만든 것이 아니다.
+    """
+    # shortcut: 모두 설치된 글로브가 둘 이상이면 ID로 고른다. 봇 A단계에서 글로브를 정한다
+    return session.scalar(
+        select(Workspace.id)
+        .outerjoin(
+            AgentInstallation,
+            (AgentInstallation.workspace_id == Workspace.id)
+            & AgentInstallation.agent.in_(agents),
+        )
+        .where(Workspace.owner_user_id == owner)
+        .group_by(Workspace.id)
+        .order_by(func.count(AgentInstallation.id).desc(), Workspace.id)
+        .limit(1)
+    )
+
+
+def create_globe(session: Session, owner: str, name: str) -> UUID:
+    globe = Workspace(owner_user_id=owner, name=name)
+    session.add(globe)
+    session.flush()
+    return globe.id
+
+
+def add_installation(
+    session: Session, workspace_id: UUID, agent: str, config: dict
+) -> None:
+    """이미 설치돼 있으면 그대로 둔다."""
+    session.execute(
+        insert(AgentInstallation)
+        .values(workspace_id=workspace_id, agent=agent, config=config)
+        .on_conflict_do_nothing(index_elements=["workspace_id", "agent"])
+    )
 
 
 def get_globe(session: Session, workspace_id: UUID) -> Workspace | None:
