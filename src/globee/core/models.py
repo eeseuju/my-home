@@ -100,3 +100,18 @@ class MessagePost(Base):
     status: Mapped[str]
     message_id: Mapped[str | None]  # 보낸 뒤 채운다
     created_at: Mapped[datetime] = mapped_column(server_default=NOW)
+
+
+class BotPrompt(Base):
+    """Discord 봇이 올린 질문과 승인 카드. 같은 것을 두 번 올리거나 두 번 받지 않게 한다."""
+
+    __tablename__ = "bot_prompts"
+    __table_args__ = (CheckConstraint("status in ('open', 'closed')"),)
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=NEW_ID)
+    installation_id: Mapped[UUID] = mapped_column(ForeignKey("agent_installations.id"))
+    key: Mapped[str] = mapped_column(unique=True)  # run:<id>, result:<id>, ask:<...>
+    payload: Mapped[dict] = mapped_column(JSONB)  # 버튼과 글
+    status: Mapped[str] = mapped_column(server_default=text("'open'"))
+    posted: Mapped[bool] = mapped_column(server_default=text("false"))
+    created_at: Mapped[datetime] = mapped_column(server_default=NOW)

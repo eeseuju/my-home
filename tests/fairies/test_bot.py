@@ -1,0 +1,209 @@
+"""봇이 누른 사람과 장소를 확인하는지. Discord에는 접속하지 않는다."""
+
+import asyncio
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+from globee.bot import Bot, make_modal, make_text, make_view, read_fields
+from globee.desk import Prompt
+from globee.install import FAIRIES, install
+
+
+class FakeDesk:
+    def __init__(self, prompt):
+        self.shown, self.answers = prompt, []
+
+    def prompt(self, prompt_id):
+        return self.shown
+
+    def answer(self, *args):
+        self.answers.append(args)
+        return "답을 받았어요"
+
+    def pending(self):
+        return []
+
+
+class Replies:
+    def __init__(self):
+        self.sent, self.modals, self.defers = [], [], 0
+
+    async def send_message(self, text, **more):
+        self.sent.append(text)
+
+    async def send(self, text, **more):
+        self.sent.append(text)
+
+    async def send_modal(self, modal):
+        self.modals.append(modal)
+
+    async def defer(self, **more):
+        self.defers += 1
+
+    def is_done(self):
+        return self.defers > 0
+
+
+def click(custom_id, user=7, guild=1, channel=2, **data):
+    replies = Replies()
+    return SimpleNamespace(
+        data={"custom_id": custom_id, **data},
+        user=SimpleNamespace(id=user),
+        guild_id=guild,
+        channel_id=channel,
+        response=replies,
+        followup=replies,
+        message=None,
+    )
+
+
+@pytest.fixture
+def prompt():
+    return Prompt(
+        uuid4(),
+        "제목",
+        ["줄"],
+        [{"label": "적기", "form": True}, {"label": "그만", "answer": "stop"}],
+        {"note": "계획"},
+        ["대파", "계란"],
+    )
+
+
+def send(prompt, *clicks):
+    async def go():
+        desk = FakeDesk(prompt)
+        bot = Bot(desk, 1, 2, 7)
+        for one in clicks:
+            await bot.on_interaction(one)
+        return desk
+
+    return asyncio.run(go())
+
+
+@pytest.mark.parametrize("who", [{"user": 8}, {"guild": 9}, {"channel": 9}])
+def test_t5b_stranger_cannot_answer(prompt, who):
+    one = click(f"globee:b:{prompt.id}:1", **who)
+    assert send(prompt, one).answers == []
+    assert one.response.sent == ["이 카드에 답할 권한이 없어요"]
+
+
+def test_button_modal_and_picks(prompt):
+    form = click(f"globee:b:{prompt.id}:0")
+    desk = send(
+        prompt,
+        form,
+        click(f"globee:b:{prompt.id}:1"),
+        click(f"globee:p:{prompt.id}:0", values=["1", "99", "x"]),
+        click(
+            f"globee:m:{prompt.id}:0",
+            components=[{"components": [{"custom_id": "note", "value": "피크닉"}]}],
+        ),
+        click("someone-else:1"),
+    )
+    assert len(form.response.modals) == 1
+    assert [a[1:] for a in desk.answers] == [
+        (1, "discord:7", {}, []),
+        (None, "discord:7", {}, ["계란"]),
+        (0, "discord:7", {"note": "피크닉"}, []),
+    ]
+
+
+def upload(user=7, size=10, broken=False):
+    """/영수증에 사진을 붙인 것처럼 부른다. (답, 내려받을 때의 defer 횟수, 접수한 것)"""
+    one = click("", user=user)
+    seen, submitted = [], []
+
+    async def read():
+        seen.append(one.response.defers)
+        if broken:
+            raise OSError("사진 주소")
+        return b"image"
+
+    async def go():
+        desk = FakeDesk(None)
+        desk.submit = lambda *args: submitted.append(args) or "받았어요"
+        bot = Bot(desk, 1, 2, 7)
+        photo = SimpleNamespace(size=size, read=read, content_type="image/png")
+        await bot.tree.get_command("영수증").callback(one, photo, None)
+
+    asyncio.run(go())
+    return one.response, seen, submitted
+
+
+def test_receipt_defers_once_before_download():
+    replies, seen, submitted = upload()
+    assert seen == [1] and replies.defers == 1
+    assert len(submitted) == 1 and replies.sent == ["받았어요"]
+
+
+def test_receipt_download_error_is_told():
+    replies, _, submitted = upload(broken=True)
+    assert submitted == []
+    assert replies.sent == ["사진을 읽지 못했어요. 다시 올려 주세요"]
+
+
+@pytest.mark.parametrize("who", [{"user": 8}, {"size": 9 * 1024 * 1024}])
+def test_receipt_refused_without_download(who):
+    replies, seen, submitted = upload(**who)
+    assert seen == [] and submitted == [] and replies.defers == 0
+    assert len(replies.sent) == 1
+
+
+def test_answer_error_keeps_buttons_and_post_error_stays_inside(prompt, caplog):
+    edits = []
+
+    async def edit(**more):
+        edits.append(more)
+
+    def fail(*args):
+        raise RuntimeError("비밀 내용")
+
+    async def go():
+        desk = FakeDesk(prompt)
+        desk.answer = desk.pending = fail
+        one = click(f"globee:b:{prompt.id}:1")
+        one.message = SimpleNamespace(edit=edit)
+        await Bot(desk, 1, 2, 7).on_interaction(one)
+        return one.response.sent
+
+    [said] = asyncio.run(go())
+    assert "확인하지 못했어요" in said and edits == []
+    assert "RuntimeError" in caplog.text and "비밀 내용" not in caplog.text + said
+
+
+def test_view_modal_and_text_fit_discord_limits(prompt):
+    async def go():
+        prompt.lines = ["가" * 3000]
+        prompt.picks = [str(n) for n in range(40)]
+        view = make_view(prompt)
+        assert len(view.children) == 3 and view.is_persistent()
+        assert len(make_modal(prompt, 0).children) == 1
+        assert len(make_text(prompt)) <= 2000
+
+    asyncio.run(go())
+
+
+def test_read_fields_new_label_shape():
+    data = {"components": [{"component": {"custom_id": "a", "value": "1"}}]}
+    assert read_fields(data) == {"a": "1"}
+
+
+def test_commands_are_registered(prompt):
+    async def go():
+        return {c.name for c in Bot(FakeDesk(prompt), 1, 2, 7).tree.get_commands()}
+
+    assert asyncio.run(go()) == {"정리", "일정", "저녁", "영수증", "재고", "현황"}
+
+
+def test_install_twice_makes_one(session):
+    from contextlib import nullcontext
+
+    from globee.core.models import AgentInstallation
+
+    def db():
+        return nullcontext(session)
+
+    assert install(db) == install(db)
+    assert session.query(AgentInstallation).count() == len(FAIRIES)

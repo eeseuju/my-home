@@ -48,6 +48,7 @@ class Event:
     start: datetime
     end: datetime  # 종일 일정은 마지막 날의 다음 날 0시
     all_day: bool
+    busy: bool = True  # "한가함"이거나 거절한 초대면 False
 
 
 def event_id(marker: str) -> str:
@@ -71,6 +72,14 @@ class GoogleCalendar:
         try:
             event = response.json()
             return None if event["status"] == "cancelled" else event
+        except (KeyError, TypeError, ValueError):
+            raise LookupUnavailable("일정을 읽을 수 없습니다") from None
+
+    def event(self, external_id: str) -> Event | None:
+        """일정 하나. 없거나 지워졌으면 None."""
+        found = self._get_by_id(external_id)
+        try:
+            return None if found is None else _event(found)
         except (KeyError, TypeError, ValueError):
             raise LookupUnavailable("일정을 읽을 수 없습니다") from None
 
@@ -224,13 +233,15 @@ class GoogleCalendar:
         # 한 실행이 같은 일정을 두 번 고치면 처음 옛 값을 잃는다
         if before.get(MARKER, "").split(":")[0] == marker.split(":")[0]:
             raise RejectedError("한 실행에서 같은 일정은 한 번만 고칩니다")
-        if "recurrence" in event or "dateTime" not in event["start"]:
-            raise RejectedError("종일 일정과 반복 일정 전체는 고치지 않습니다")
+        if "recurrence" in event:
+            raise RejectedError("반복 일정 전체는 고치지 않습니다")
         old_title = event.get("summary", "")
         if len(old_title) > MAX_VALUE:
             raise RejectedError("옛 제목이 너무 길어 보관할 수 없습니다")
 
         moved = (start, end) != (_time(event["start"]), _time(event["end"]))
+        if moved and "dateTime" not in event["start"]:
+            raise RejectedError("종일 일정은 제목만 고칩니다")
         if moved and not data.get("allow_overlap"):
             self._refuse_overlap(start, end, target)
 
@@ -238,7 +249,8 @@ class GoogleCalendar:
         if MARKER in before:  # 되돌릴 때 앞 실행의 표식도 돌려놓는다
             saved[f"{OLD}marker"] = before[MARKER]
         for key, moment in (("start", start), ("end", end)):
-            saved[f"{OLD}{key}"] = event[key]["dateTime"]
+            # 종일 일정은 날짜만 있다. 되돌릴 때 글자 모양으로 구분한다
+            saved[f"{OLD}{key}"] = event[key].get("dateTime") or event[key]["date"]
             saved[f"{OLD}{key}_zone"] = event[key].get("timeZone", "")
             saved[f"{NEW}{key}"] = moment.isoformat()
         body = {**event, "summary": title}
@@ -270,14 +282,16 @@ class GoogleCalendar:
         if private[MARKER] != marker:
             raise RejectedError("다른 실행이 고친 일정이라 덮어쓰지 않습니다")
         try:
+            all_day = "T" not in private[f"{OLD}start"]
+            kind = "date" if all_day else "dateTime"
             changed = event.get("summary", "") != private.get(f"{NEW}title", "") or any(
-                "dateTime" not in event[key]
+                kind not in event[key]
                 or _time(event[key]) != datetime.fromisoformat(private[f"{NEW}{key}"])
                 for key in ("start", "end")
             )
             body = {**event, "summary": private.get(f"{OLD}title", "")}
             for key in ("start", "end"):
-                body[key] = {"dateTime": private[f"{OLD}{key}"]}
+                body[key] = {kind: private[f"{OLD}{key}"]}
                 if zone := private.get(f"{OLD}{key}_zone"):
                     body[key]["timeZone"] = zone
         except (KeyError, ValueError):  # 종일 일정으로 바꿨거나 보관한 값이 없다
@@ -404,6 +418,7 @@ def _event(item: dict) -> Event:
         start=_time(item["start"]),
         end=_time(item["end"]),
         all_day="date" in item["start"],
+        busy=_is_busy(item),
     )
 
 
