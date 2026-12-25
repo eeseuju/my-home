@@ -795,6 +795,7 @@ def test_heartbeat_goes_on_while_posting_is_stuck(prompt):
         desk.pending = lambda *args: stuck.wait(5) and []
         bot = Bot(desk, 1, 2, 7)
         bot.wait_until_ready = bot.tree.sync = nothing
+        bot.is_ready = lambda: True
         bot.heartbeat.change_interval(seconds=0.01)
         await bot.setup_hook()
         for _ in range(200):
@@ -808,3 +809,25 @@ def test_heartbeat_goes_on_while_posting_is_stuck(prompt):
         return seen
 
     assert asyncio.run(go()) >= 3
+
+
+def test_heartbeat_only_while_connected(prompt):
+    beats = []
+
+    async def go():
+        desk = FakeDesk(prompt)
+        desk.beat = lambda: beats.append(1)
+        bot = Bot(desk, 1, 2, 7)
+        await bot.heartbeat()  # 아직 접속 전
+        bot.is_ready = lambda: True
+        await bot.on_disconnect()
+        await bot.heartbeat()
+        await bot.on_resumed()
+        bot.is_closed = lambda: True
+        await bot.heartbeat()
+        assert beats == []
+        bot.is_closed = lambda: False
+        await bot.heartbeat()
+
+    asyncio.run(go())
+    assert beats == [1]

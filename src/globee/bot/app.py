@@ -139,6 +139,7 @@ class Bot(discord.Client):
         self.tree = app_commands.CommandTree(self)
         self.busy = asyncio.Lock()  # 실행은 한 번에 하나씩 한다
         self.posting = asyncio.Lock()  # 카드 올리기도 한 번에 하나씩 한다
+        self.connected = True  # 끊겨도 is_ready()는 참으로 남아서 따로 적는다
         add_commands(self)
 
     def allowed(self, interaction: discord.Interaction) -> bool:
@@ -164,6 +165,9 @@ class Bot(discord.Client):
     # 글 올리기와 따로 돈다. 올리기가 3분 넘게 걸려도 살아 있다고 적는다
     @tasks.loop(seconds=30)
     async def heartbeat(self) -> None:
+        # Discord에 못 닿으면 적지 않는다. 그래야 서버가 웹훅으로 알린다
+        if not (self.connected and self.is_ready() and not self.is_closed()):
+            return
         try:  # busy도 기다리지 않는다
             await asyncio.to_thread(self.desk.beat)
         except Exception as error:
@@ -281,6 +285,15 @@ class Bot(discord.Client):
         except Exception as error:
             log.error("답을 보내지 못했습니다 (%s)", type(error).__name__)
         await self.post_now()
+
+    async def on_disconnect(self) -> None:
+        self.connected = False
+
+    async def on_connect(self) -> None:
+        self.connected = True
+
+    async def on_resumed(self) -> None:
+        self.connected = True
 
     async def on_interaction(self, interaction: discord.Interaction) -> None:
         data: dict = dict(interaction.data or {})
