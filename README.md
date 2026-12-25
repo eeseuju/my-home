@@ -381,6 +381,10 @@ uv run --env-file .env uvicorn globee.main:app
 | `GET /workspaces/{ws}/agents/{name}/questions` | 에이전트가 지금 묻는 질문 (답은 trigger로) |
 | `GET /workspaces/{ws}/agents/{name}/view` | 에이전트가 열어 주는 읽기 전용 화면 |
 | `GET /workspaces/{ws}/runs` | 실행 목록, 상태·에이전트로 거르기 |
+| `GET /workspaces/{ws}/counts` | 이 글로브의 `runs`·`approvals`·`outbox`·`audit` 줄 수 |
+| `GET /workspaces/{ws}/memos?scope=` | 메모(`team` 또는 `mine`), 최신순 |
+| `POST /workspaces/{ws}/memos` | 메모 붙이기(`text` 200자, `color`, `scope`). 종류마다 60개까지 |
+| `DELETE /workspaces/{ws}/memos/{memo_id}` | 메모 떼기 |
 | `GET /workspaces/{ws}/records` | 에이전트들의 기록 카드, 최신순 |
 | `GET /runs/{run_id}` | 실행 상세와 감사로그 |
 | `POST /runs/{run_id}/retry` | 실패·되돌림·만료로 끝난 실행을 다시 실행 (승인도 새로) |

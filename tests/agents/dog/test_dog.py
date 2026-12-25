@@ -900,7 +900,11 @@ def test_deleting_listing_is_not_blocked(session, runner, installation):
 
 def test_only_new_sql_is_applied_to_existing_db(session):
     session.execute(text("drop table dog_checks"))
-    session.execute(text("delete from schema_migrations where name like '%/004_%'"))
+    session.execute(
+        text(
+            "delete from schema_migrations where name = 'agents/dog/sql/004_dog_checks.sql'"
+        )
+    )
 
     assert migrate(session.connection()) == ["agents/dog/sql/004_dog_checks.sql"]
 

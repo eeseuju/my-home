@@ -3,7 +3,14 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import CheckConstraint, ForeignKey, Identity, UniqueConstraint, text
+from sqlalchemy import (
+    CheckConstraint,
+    ForeignKey,
+    Identity,
+    Index,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -114,4 +121,22 @@ class BotPrompt(Base):
     payload: Mapped[dict] = mapped_column(JSONB)  # 버튼과 글
     status: Mapped[str] = mapped_column(server_default=text("'open'"))
     posted: Mapped[bool] = mapped_column(server_default=text("false"))
+    created_at: Mapped[datetime] = mapped_column(server_default=NOW)
+
+
+class Memo(Base):
+    """웹 화면의 메모판."""
+
+    __tablename__ = "memos"
+    __table_args__ = (
+        CheckConstraint("scope in ('team', 'mine')"),
+        CheckConstraint("color in ('yel', 'pink', 'mint', 'sky')"),
+        Index(None, "workspace_id", "scope", "created_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=NEW_ID)
+    workspace_id: Mapped[UUID] = mapped_column(ForeignKey("workspaces.id"))
+    scope: Mapped[str]
+    text: Mapped[str]  # 로그와 감사로그에 남기지 않는다
+    color: Mapped[str]
     created_at: Mapped[datetime] = mapped_column(server_default=NOW)
