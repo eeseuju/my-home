@@ -1,7 +1,7 @@
 """웹이 부르는 API. 누구인지는 auth.py가, 그 사람의 글로브인지는 여기서 확인한다."""
 
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from typing import Annotated
@@ -10,7 +10,11 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.security import (
+    HTTPAuthorizationCredentials,
+    HTTPBearer,
+    OAuth2AuthorizationCodeBearer,
+)
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
 from sqlalchemy.exc import DataError
 
@@ -30,10 +34,6 @@ from globee.core.scheduler import create_scheduler
 from globee.core.states import RunStatus
 
 log = logging.getLogger(__name__)
-
-Token = Annotated[
-    HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))
-]
 
 
 class ApiError(Exception):
@@ -68,7 +68,30 @@ class AgentChange(BaseModel):
     config: dict = Field(default_factory=dict)  # 바꿀 칸만
 
 
-def create_app(runner: Runner, check_token: CheckToken) -> FastAPI:
+def _sent_token(login_url: str | None) -> Callable[..., object]:
+    """요청의 Bearer 토큰을 꺼낸다. 로그인 서버가 있으면 /docs에서 로그인할 수 있다."""
+    if login_url:
+        oidc = f"{login_url.rstrip('/')}/protocol/openid-connect"
+        return OAuth2AuthorizationCodeBearer(
+            authorizationUrl=f"{oidc}/auth",
+            tokenUrl=f"{oidc}/token",
+            auto_error=False,
+        )
+    bearer = HTTPBearer(auto_error=False)
+
+    def token(
+        sent: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+    ) -> str | None:
+        return sent.credentials if sent else None
+
+    return token
+
+
+def create_app(
+    runner: Runner, check_token: CheckToken, login_url: str | None = None
+) -> FastAPI:
+    """login_url은 Keycloak realm 주소. /docs의 로그인 화면에만 쓴다."""
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         """서버가 켜져 있는 동안만 정기 실행을 돌린다."""
@@ -80,11 +103,23 @@ def create_app(runner: Runner, check_token: CheckToken) -> FastAPI:
             scheduler.shutdown()  # 돌고 있는 작업은 끝내고 끈다
 
     # 추적을 켜면 FastAPI가 요청 주소까지 보내서 끈다
-    app = FastAPI(title="Globee", lifespan=lifespan, telemetry={"tracing": False})
+    app = FastAPI(
+        title="Globee",
+        lifespan=lifespan,
+        telemetry={"tracing": False},
+        swagger_ui_init_oauth={
+            "clientId": "globee-web",
+            "usePkceWithAuthorizationCodeGrant": True,
+        }
+        if login_url
+        else None,
+    )
     _add_error_handlers(app)
 
+    Token = Annotated[str | None, Depends(_sent_token(login_url))]
+
     def current_user(sent: Token) -> str:
-        user = check_token(sent.credentials) if sent else None
+        user = check_token(sent) if sent else None
         if not user:
             raise ApiError(401, "UNAUTHORIZED", "토큰이 없거나 틀렸어요")
         return user

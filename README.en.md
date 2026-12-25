@@ -340,7 +340,9 @@ uv run --env-file .env uvicorn globee.main:app
 
 While the server is up, each agent runs on its own schedule (Seoul time), and expired approvals and stale runs are cleaned up every 5 minutes. **The Jeonse Fraud Detector runs within 5 minutes of a submission, using the real DB and calendar.**
 
-Once the server is running, you can try the API at http://localhost:8000/docs. Requests need an `Authorization: Bearer <token>` header: a Keycloak access token, or `API_TEST_TOKEN` when `KEYCLOAK_ISSUER` is not set.
+Once the server is running, you can try the API at http://localhost:8000/docs. Requests need an `Authorization: Bearer <token>` header. Click **Authorize** at the top right. When `KEYCLOAK_ISSUER` is set, check that `client_id` is `globee-web` (leave `client_secret` empty), click Authorize, and log in on Keycloak. Otherwise enter the value of `API_TEST_TOKEN`.
+
+A Keycloak that has already been started does not import the realm file again. When the file changes, edit Valid redirect URIs and Web origins of `globee-web` in the admin console (brute force detection is under Realm settings → Security defenses).
 
 | Path | Description |
 | --- | --- |

@@ -1,6 +1,7 @@
 {
   "realm": "globee",
   "enabled": true,
+  "bruteForceProtected": true,
   "clients": [
     {
       "clientId": "globee-web",
@@ -9,10 +10,12 @@
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": false,
       "redirectUris": [
-        "http://localhost:5173/*"
+        "http://localhost:5173/*",
+        "http://localhost:8000/docs/oauth2-redirect"
       ],
       "webOrigins": [
-        "http://localhost:5173"
+        "http://localhost:5173",
+        "http://localhost:8000"
       ],
       "attributes": {
         "pkce.code.challenge.method": "S256"
