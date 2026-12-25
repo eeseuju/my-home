@@ -426,6 +426,7 @@ stateDiagram-v2
 | `rain_mm_per_h`  | 0.5                                  | 0 초과                                        |
 | `snow_cm_per_h`  | 1.0                                  | 0 초과                                        |
 | `cold_celsius`   | −10                                  | −30\~0                                        |
+| `quiet_hours`    | `23:00-08:00`                        | 공통 설정(`AgentConfig`). 알림을 보내지 않음  |
 
 ## 데이터 모델 (Neon)
 

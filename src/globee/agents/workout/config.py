@@ -8,6 +8,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from globee.core.contract import AgentConfig
+
 # 운동 부위. workout_logs, workout_exercises의 category check와 같아야 한다
 Part = Literal["상체", "하체", "유산소", "코어"]
 
@@ -38,7 +40,7 @@ class SleepWindow(BaseModel):
         return self
 
 
-class WorkoutConfig(BaseModel):
+class WorkoutConfig(AgentConfig):
     # 분할 순서. 이 순서대로 부위를 제안한다
     split: list[Part] = Field(default=["상체", "하체", "유산소", "코어"], min_length=1)
     weekly_goal: int = Field(default=3, ge=1, le=7)

@@ -15,6 +15,7 @@ def test_defaults_follow_blueprint():
     assert config.weekly_goal == 3
     assert config.weekday_window.end == time(21, 30)
     assert config.sleep_window.start == time(22, 0)
+    assert config.quiet_hours == "23:00-08:00"  # 공통 설정(AgentConfig)에서 온다
 
 
 def test_reads_times_from_json_text():
@@ -53,6 +54,7 @@ def test_location_is_required():
         {"lat": 51.5},  # 한국 밖
         {"rain_mm_per_h": 0},
         {"cold_celsius": 5},
+        {"quiet_hours": "밤"},
     ],
 )
 def test_bad_settings_are_refused(changes):
