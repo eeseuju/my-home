@@ -1,0 +1,82 @@
+# 세 요정 파일 정리본
+
+## 한눈에
+
+```text
+정리 요정 ──(확정된 계획을 맡김)──▶ 캘린더 요정 ──승인──▶ Google Calendar + Discord 카드
+   ▲ 구글시트의 관심 목록
+냉장고 요정 ──승인──▶ 재고 DB, Discord 레시피 카드
+   ▲ 영수증, 구글시트의 레시피
+
+버튼과 명령어: Discord ◀▶ bot.py ◀▶ desk.py ◀▶ core의 Runner ◀▶ 요정
+```
+
+요정끼리는 서로의 코드를 가져다 쓰지 않는다. `ctx.send("calendar", 요청)`으로 맡긴다.
+
+## 캘린더 요정 `src/globee/agents/calendar/`
+
+| 파일 | 역할 | 들어 있는 것 |
+| --- | --- | --- |
+| `__init__.py` | 요정 본체 | 요청 접수, 그래프(읽기 → 글 해석 → 겹침 확인 → 승인 → 반영), 승인 카드 |
+| `schema.py` | 입력과 LLM 답의 형식 | 일정 요청 형식, 글을 일정으로 바꾸는 지시문과 검사 |
+| `models.py` | 테이블 모델 | `calendar_requests` |
+| `sql/001_calendar.sql` | 테이블 만들기 | 같은 요청이 두 번 저장되지 않게 하는 유일키 |
+
+## 정리 요정 `src/globee/agents/organizer/`
+
+| 파일 | 역할 | 들어 있는 것 |
+| --- | --- | --- |
+| `__init__.py` | 요정 본체 | 10일 뒤 확인, 질문과 답, 추천, 캘린더 요정에게 맡기기 |
+| `rules.py` | 판단 규칙 | 시트 읽는 법, 종류·예산 맞추기, 금액과 시간 읽기, 확인할 날짜 |
+| `schema.py` | LLM 지시문과 답 형식 | 일정 분류, 목록에서 고르기, 집에서 할 활동 제안 |
+| `store.py` | DB 읽기·쓰기 | 관심 목록, 계획, 후보 |
+| `models.py`, `sql/001_organizer.sql`, `sql/002_interest_note.sql` | 테이블 | `organizer_interests`, `organizer_plans`, `organizer_candidates` |
+
+## 냉장고 요정 `src/globee/agents/fridge/`
+
+| 파일 | 역할 | 들어 있는 것 |
+| --- | --- | --- |
+| `__init__.py` | 요정 본체 | 영수증 접수, 저녁 질문, 레시피 추천, 구매 확인, 재고 차감 |
+| `rules.py` | 판단 규칙 | 재료 이름 통일, 충분한지 판단, 만들 수 있는 레시피 고르기 |
+| `schema.py` | LLM 지시문과 답 형식 | 영수증 읽기, 레시피 재료 정리 |
+| `store.py` | DB 읽기·쓰기 | 재고 더하기·빼기, 레시피, 한 끼, 살 것 |
+| `models.py`, `sql/001_fridge.sql` | 테이블 | `fridge_receipts`, `_items`, `_recipes`, `_recipe_ingredients`, `_meals`, `_shopping_items`, `_usages` |
+
+## Discord와 설치 `src/globee/`
+
+| 파일 | 역할 |
+| --- | --- |
+| `bot.py` | Discord 화면. 버튼, 고르기, 입력 창, 명령어 6개. 누른 사람이 승인자인지 확인 |
+| `desk.py` | 창구. 승인 카드와 질문을 모으고, 누른 답을 실행에 전달. Discord를 몰라 따로 시험할 수 있음 |
+| `install.py` | 세 요정을 글로브에 설치. 봇을 켜면 저절로 실행됨 |
+
+명령어: `/정리`, `/일정`, `/저녁`, `/영수증`, `/재고`, `/현황`
+
+## 함께 쓰는 코드에서 바꾼 것 (팀 확인 필요)
+
+| 파일 | 바꾼 것 |
+| --- | --- |
+| `adapters/google_sheets.py` | 새 파일. 시트를 읽기만 한다 |
+| `adapters/google_calendar.py` | 일정 하나 읽기, 종일 일정의 제목 고치기와 되돌리기 |
+| `core/contract.py` | 질문 형식(`Question`), 질문하는 요정(`Asks`), 다른 요정에게 맡기기(`ctx.send`) |
+| `core/runner.py` | 질문·현황 읽기, `ctx.send` 연결 |
+| `core/store.py` | 승인 대기 실행과 마지막 시도 조회 |
+| `core/models.py`, `core/sql/003_bot_prompts.sql` | 봇이 올린 카드 기록(`bot_prompts`) |
+| `agents/__init__.py` | 세 요정 등록 |
+| `.env.example`, `pyproject.toml`, `uv.lock` | 새 설정 이름, `discord.py` 추가 |
+| `docs/architecture.md` | 등록된 에이전트, Discord 버튼 승인 |
+
+## 시험 `tests/`
+
+| 파일 | 확인하는 것 |
+| --- | --- |
+| `fairies/conftest.py` | 가짜 캘린더·Discord·시트·LLM |
+| `fairies/test_organizer.py` | 모임, 선물, 빈 주말의 처음부터 끝까지 |
+| `fairies/test_fridge.py` | 영수증, 저녁, 구매, 차감, 재료 판단 규칙 |
+| `fairies/test_scenarios.py` | T1~T8 |
+| `fairies/test_bot.py` | 승인자 확인, 버튼과 입력 창, 설치 |
+| `adapters/test_google_sheets.py` | 시트 읽기와 오류 |
+
+## 다른 문서
+
+`problem.md` 문제와 자동화 범위 · `tool-contracts.md` 외부 도구와 시트 열 · `test-plan.md` T1~T8 · `runbook.md` 실행과 복구

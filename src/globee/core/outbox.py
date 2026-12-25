@@ -42,6 +42,7 @@ def send_pending(
     send: Send,
     base_url: str,
     now: datetime | None = None,
+    bot_agents: tuple[str, ...] = (),
 ) -> None:
     """보낼 알림을 한 줄씩 보낸다. 한 줄이 실패해도 나머지는 계속한다."""
     now = (now or datetime.now(SEOUL)).astimezone(SEOUL)
@@ -49,7 +50,9 @@ def send_pending(
         found = store.find_pending_notices(session)
     for notice_id, tries in found:
         try:
-            _send_one(db, agents, send, base_url, now.time(), notice_id, tries)
+            _send_one(
+                db, agents, send, base_url, now.time(), notice_id, tries, bot_agents
+            )
         except Exception as error:
             log.error("알림 처리 실패 (%s)", type(error).__name__)
 
@@ -62,6 +65,7 @@ def _send_one(
     now: time,
     notice_id: UUID,
     tries: int,
+    bot_agents: tuple[str, ...],
 ) -> None:
     # 줄을 잠근 채 보내고 결과까지 저장해서, 서버가 둘이어도 한 쪽만 보낸다.
     # 보낸 뒤 응답이나 저장을 놓치면 두 번 갈 수 있다. 빠지는 것보다 낫다
@@ -72,6 +76,14 @@ def _send_one(
         status, name, config = store.get_notice_target(session, notice.run_id)
         if notice.kind == "approval_request" and status != S.WAITING_APPROVAL:
             session.delete(notice)  # 이미 결정돼서 물을 것이 없다
+            return
+        # 봇이 맡은 것은 두 번 보내지 않는다. 승인 요청은 봇이 카드를 올리고,
+        # 결과는 카드가 있을 때만 봇이 올린다. 카드 전에 끝난 실행은 여기서 알린다
+        if name in bot_agents and (
+            notice.kind == "approval_request"
+            or store.has_bot_card(session, notice.run_id)
+        ):
+            session.delete(notice)
             return
         agent = agents.get(name)
         if agent is None or _is_quiet(_quiet_hours(agent, config), now):

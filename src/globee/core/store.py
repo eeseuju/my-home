@@ -11,6 +11,7 @@ from globee.core.models import (
     AgentInstallation,
     Approval,
     Audit,
+    BotPrompt,
     Outbox,
     Run,
     Workspace,
@@ -31,6 +32,11 @@ NOTIFY_RESULT = {
 def _jsonb(value: dict | list):
     """jsonb 열에 `||`로 이어 붙일 값."""
     return type_coerce(value, JSONB)
+
+
+def set_lock_timeout(session: Session, timeout: str) -> None:
+    """이 트랜잭션에서만 잠긴 줄을 기다리는 시간을 정한다(set local과 같다)."""
+    session.execute(select(func.set_config("lock_timeout", timeout, True)))
 
 
 def create_run(
@@ -57,6 +63,33 @@ def create_run(
 def get_run(session: Session, run_id: UUID) -> Run | None:
     # 이 세션이 앞서 읽어 둔 값이 아니라 지금 DB에 있는 값을 읽는다
     return session.get(Run, run_id, populate_existing=True)
+
+
+def waiting_runs(session: Session, installation_id: UUID) -> list[UUID]:
+    """승인을 기다리는 실행."""
+    return list(
+        session.scalars(
+            select(Run.id)
+            .where(
+                Run.installation_id == installation_id,
+                Run.status == RunStatus.WAITING_APPROVAL,
+            )
+            .order_by(Run.created_at)
+        )
+    )
+
+
+def latest_runs(
+    session: Session, installation_id: UUID, keys: list[str]
+) -> dict[str, Run]:
+    """업무 키마다 마지막 시도. 아직 실행한 적이 없는 키는 빠진다."""
+    rows = session.scalars(
+        select(Run)
+        .where(Run.installation_id == installation_id, Run.business_key.in_(keys))
+        .order_by(Run.attempt)
+        .execution_options(populate_existing=True)
+    )
+    return {run.business_key: run for run in rows}
 
 
 def get_installation(
@@ -151,6 +184,12 @@ def get_notice_target(session: Session, run_id: UUID) -> tuple[str, str, dict]:
         .where(Run.id == run_id)
     ).one()
     return status, agent, config
+
+
+def has_bot_card(session: Session, run_id: UUID) -> bool:
+    """봇이 이 실행의 카드를 만들었는지. 키 모양은 desk.py와 같아야 한다."""
+    key = f"run:{run_id}"
+    return session.scalar(select(BotPrompt.id).filter_by(key=key)) is not None
 
 
 def record_notice_failure(
