@@ -105,6 +105,9 @@ class Agent(Protocol):
     schedule: str | None
     run_on_accept: bool  # 접수하면 바로 실행할지
     config_model: type[BaseModel]  # 글로브마다 다르게 줄 설정
+    # 선택: 알림 문구를 바꾸려면 `notices: dict[RunStatus, str]`을 적는다.
+    # ""이면 그 상태는 알리지 않는다(MANUAL_REQUIRED는 끌 수 없다). 안 적은 상태는
+    # core의 기본 문구를 쓴다. 개인정보 없이 코드에 적은 고정 글만 넣는다
 
     def accept(self, ctx: PlatformContext, payload: dict) -> str:
         """입력을 검증해 저장하고 접수 ID를 돌려준다. 잘못되면 InvalidInput."""
