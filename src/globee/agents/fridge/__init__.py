@@ -58,6 +58,7 @@ class FridgeState(TypedDict, total=False):
     stock: list[dict]  # receipt: 재고에 넣을 것
     dropped: list[str]  # receipt: 뺀 것
     options: list[dict]  # pick: 보여 줄 레시피
+    seen: bool  # pick: 앞에서 보여 준 레시피가 있는지
     choice: str  # start: 들러요, 안 들러요. pick: 고른 레시피
 
 
@@ -320,12 +321,16 @@ class FridgeAgent:
                             "url": row.source_url if row else "",
                         }
                     )
-            return {"options": options}
+            return {"options": options, "seen": bool(shown)}
 
         def next_round(state: FridgeState) -> dict:
             meal_id = UUID(state["item"]["meal_id"])
             with self.db() as session:
                 meal = store.get_meal(session, mine, meal_id)
+                # 보여 준 것도 만들 것도 없으면 같은 빈 카드만 나오니 끼니를 닫는다
+                if not state["options"] and not (meal and meal.shown):
+                    store.move_meal(session, meal_id, "choosing", "stopped")
+                    return {}
                 # 보여 줄 것이 없었으면 처음부터 다시 돌아가며 보여 준다
                 old = list(meal.shown) if meal and state["options"] else []
                 store.move_meal(
@@ -488,6 +493,16 @@ class FridgeAgent:
                 choices=[MART, NO_MART],
             )
         options = state["options"]
+        if not options and not state.get("seen"):
+            return ApprovalCard(
+                title="지금 만들 수 있는 레시피가 없어요",
+                summary=[
+                    "재고를 넣거나 Muse에 레시피를 더 모은 뒤 /저녁을 다시 불러 주세요"
+                ],
+                planned=["오늘 요리 찾기 끝내기"],
+                approve_label="알겠어요",
+                reject_label=STOP["stop"],
+            )
         if not options:
             return ApprovalCard(
                 title="지금 만들 수 있는 레시피가 없어요",

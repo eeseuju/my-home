@@ -10,7 +10,6 @@ from globee.agents.fridge import rules, store
 from globee.agents.fridge.models import FridgeReceipt
 from globee.agents.fridge.rules import Need, Recipe, Stock
 from globee.core.errors import RejectedError
-from globee.core.models import Run
 
 NOW = datetime(2026, 12, 24, 18, tzinfo=ZoneInfo("Asia/Seoul"))
 PNG = b"\x89PNG\r\n\x1a\nxx"
@@ -182,13 +181,21 @@ def test_leave_out_and_other_recipe(kitchen):
 def test_nothing_to_cook_and_stopping_lets_me_start_again(kitchen):
     kitchen.desk.submit("fridge", {"cook": True})
     kitchen.press(kitchen.card(), "안 들러요")
-    assert "만들 수 있는 레시피가 없어요" in kitchen.card().title
-    [run] = [
-        p for p in kitchen.session.query(Run).all() if p.status == "WAITING_APPROVAL"
-    ]
-    kitchen.runner.decide(run.id, approved=False, by="user-1")
+    empty = kitchen.card()
+    assert "만들 수 있는 레시피가 없어요" in empty.title
+    kitchen.press(empty, "알겠어요")
+    assert [p for p in kitchen.cards() if p.buttons] == []  # 빈 카드를 또 만들지 않는다
     kitchen.desk.submit("fridge", {"cook": True})
     assert "뭐 해 먹을까요" in kitchen.card().title
+
+
+def test_after_showing_everything_it_starts_over(kitchen):
+    fill(kitchen)
+    kitchen.desk.submit("fridge", {"cook": True})
+    kitchen.press(kitchen.card(), "안 들러요")
+    kitchen.press(kitchen.card(), "다른 레시피")
+    kitchen.press(kitchen.card(), "다시 찾아보기")
+    assert kitchen.card().lines[0].startswith("1. 계란찜")
 
 
 def test_evening_asks_once(kitchen):
@@ -246,6 +253,13 @@ HOUR, DAY = timedelta(hours=1), timedelta(days=1)
             Stock("대파", "approximate", None, "", "low", NOW - HOUR),
             "no",
         ),
+        # 개수가 남아 있어도 "조금"이라고 답했으면 개수만 믿지 않는다
+        (
+            Need("계란", 2, "개"),
+            Stock("계란", "count", 3, "개", "low", NOW - HOUR),
+            "no",
+        ),
+        (Need("계란"), Stock("계란", "count", 3, "개", "low", NOW - DAY), "unsure"),
         (
             Need("간장"),
             Stock("간장", "pantry", None, "", "enough", NOW - 20 * DAY),

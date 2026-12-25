@@ -110,7 +110,8 @@ def have(
         return "unsure" if need.name in PANTRY else "no"
     if item.level == "finished":
         return "no"
-    if item.tracking == "count" and item.quantity is not None:
+    # "조금"이라고 답한 것은 옛 개수를 믿지 않고 아래 low 규칙을 탄다
+    if item.tracking == "count" and item.quantity is not None and item.level != "low":
         if item.quantity <= 0:
             return "no"
         if need.quantity is None:
