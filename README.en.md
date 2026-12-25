@@ -240,7 +240,7 @@ These are the shared policies `core` will guarantee. Some are not implemented ye
 * [uv](https://docs.astral.sh/uv/getting-started/installation/)
 * A Postgres database: one [Neon](https://neon.tech) project (or local Postgres 18)
 * A Google Cloud service account key file and a **test** calendar (invite the service account email to the calendar)
-* Keys depending on the agent: LLM API key, Public Data Portal serviceKey, Todoist token, Discord webhook URL
+* Keys depending on the agent: LLM API key, Public Data Portal serviceKey, Todoist token, Discord bot token (a webhook URL if you do not use the bot)
 
 > Make every external change only in test accounts and test calendars. Do not share key files between teammates; each person creates their own.
 
@@ -321,7 +321,7 @@ uv run --env-file .env python -m globee.agents.dog 천호동 빌라
 
 It sorts out a venting post and makes a to-do "tax bill". The automated tests use fake external services, and it has **not been checked against the real services yet.**
 
-`.env` needs `FORGE_ENCRYPTION_KEY`, `FORGE_HMAC_KEY` (see `.env.example` for how to create them), `LLM_API_KEY`, `LLM_MODEL`, `TODOIST_TOKEN`, `GOOGLE_SERVICE_ACCOUNT_FILE`, `GOOGLE_CALENDAR_ID` and `DISCORD_WEBHOOK_FORGE`. Install it with `PUT /workspaces/{ws}/agents/forge`, then send `{"text": "what happened today"}` to `POST /workspaces/{ws}/agents/forge/trigger`. Read the results at `GET /workspaces/{ws}/agents/forge/view`. Chat cards show only the number of blocks and the times; see the task titles on the web.
+`.env` needs `FORGE_ENCRYPTION_KEY`, `FORGE_HMAC_KEY` (see `.env.example` for how to create them), `LLM_API_KEY`, `LLM_MODEL`, `TODOIST_TOKEN`, `GOOGLE_SERVICE_ACCOUNT_FILE`, `GOOGLE_CALENDAR_ID` and either the Discord bot (`DISCORD_BOT_TOKEN`, `DISCORD_CHANNEL_ID`) or `DISCORD_WEBHOOK_FORGE`. Install it with `PUT /workspaces/{ws}/agents/forge`, then send `{"text": "what happened today"}` to `POST /workspaces/{ws}/agents/forge/trigger`. Read the results at `GET /workspaces/{ws}/agents/forge/view`. Chat cards show only the number of blocks and the times; see the task titles on the web.
 
 - The text you submit is deleted within 24 hours. If the server was off, it is deleted when the server starts. Nothing is deleted while the forge is turned off.
 - Results are deleted after 7 days (`report_days`). Results kept as a diary stay until you delete them.
@@ -353,6 +353,8 @@ This is the API the web UI will call. When `KEYCLOAK_ISSUER` is set, only access
 For now the server has only one Calendar, Todoist, and Discord connection each, so create a login account for the owner only. Per-user connections do not exist yet.
 
 Start the Discord bot (questions and approval buttons) with `uv run --env-file .env python -m globee.bot`. If `DISCORD_BOT_TOKEN` is set but the bot is not running, approval requests for the bot's globe (including the Jeonse Scam Detector) are not sent through webhooks either.
+
+With `DISCORD_BOT_TOKEN` and `DISCORD_CHANNEL_ID` set, notices and posts made after approval (event cards, recipes, forge bills) also appear in that channel under the bot's name, and no webhook URL is needed. Give the bot **View Channel, Send Messages and Read Message History** there; without history it cannot verify what it posted. If either value is missing, webhooks are used as before. The API server sends the notices; cards and buttons appear only while the bot is running.
 
 In the `DISCORD_CHANNEL_ID` channel you can also ask in plain words without `@` (add an event, note a receipt, pick dinner, check a listing). Turn on Bot → **Message Content Intent** in the Discord developer portal; without it the bot starts with only this feature off. Only messages from `DISCORD_APPROVER_ID` are read. **Every message you write in that channel is sent to OpenAI to pick the task, so do not write diaries or other private notes there.** Use `/쓰기` for long listings and `/영수증` for receipt photos.
 

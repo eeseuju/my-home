@@ -240,7 +240,7 @@ flowchart LR
 * [uv](https://docs.astral.sh/uv/getting-started/installation/)
 * Postgres 데이터베이스: [Neon](https://neon.tech) 프로젝트 하나 (또는 로컬 Postgres 18)
 * Google Cloud 서비스 계정 키 파일과 **시험용** 캘린더 (서비스 계정 이메일을 캘린더에 초대)
-* 에이전트에 따라 필요한 키: LLM API 키, 공공데이터포털 serviceKey, Todoist 토큰, Discord 웹훅 주소
+* 에이전트에 따라 필요한 키: LLM API 키, 공공데이터포털 serviceKey, Todoist 토큰, Discord 봇 토큰(봇을 안 쓰면 웹훅 주소)
 
 > 모든 외부 변경은 시험용 계정과 시험용 캘린더에서만 합니다. 키 파일은 팀원끼리 주고받지 않고 각자 만듭니다.
 
@@ -321,7 +321,7 @@ uv run --env-file .env python -m globee.agents.dog 천호동 빌라
 
 하소연 글을 정리해 할 일 세금 고지서를 만듭니다. 자동 시험은 가짜 외부 서비스를 쓰며, **실제 서비스로는 아직 확인하지 않았습니다.**
 
-`.env`에 `FORGE_ENCRYPTION_KEY`, `FORGE_HMAC_KEY`(만드는 법은 `.env.example`), `LLM_API_KEY`, `LLM_MODEL`, `TODOIST_TOKEN`, `GOOGLE_SERVICE_ACCOUNT_FILE`, `GOOGLE_CALENDAR_ID`, `DISCORD_WEBHOOK_FORGE`가 필요합니다. `PUT /workspaces/{ws}/agents/forge`로 설치하고, `POST /workspaces/{ws}/agents/forge/trigger`에 `{"text": "오늘 있었던 일"}`을 보냅니다. 정리 결과는 `GET /workspaces/{ws}/agents/forge/view`에서 봅니다. 채팅방 카드에는 칸 수와 시각만 나오고 할 일 제목은 웹에서 봅니다.
+`.env`에 `FORGE_ENCRYPTION_KEY`, `FORGE_HMAC_KEY`(만드는 법은 `.env.example`), `LLM_API_KEY`, `LLM_MODEL`, `TODOIST_TOKEN`, `GOOGLE_SERVICE_ACCOUNT_FILE`, `GOOGLE_CALENDAR_ID`, Discord 봇(`DISCORD_BOT_TOKEN`, `DISCORD_CHANNEL_ID`) 또는 `DISCORD_WEBHOOK_FORGE`가 필요합니다. `PUT /workspaces/{ws}/agents/forge`로 설치하고, `POST /workspaces/{ws}/agents/forge/trigger`에 `{"text": "오늘 있었던 일"}`을 보냅니다. 정리 결과는 `GET /workspaces/{ws}/agents/forge/view`에서 봅니다. 채팅방 카드에는 칸 수와 시각만 나오고 할 일 제목은 웹에서 봅니다.
 
 - 넣은 원문은 24시간 안에 지웁니다. 서버가 꺼져 있었다면 켤 때 지웁니다. 제련소를 끈 동안에는 지우지 않습니다.
 - 정리 결과는 7일(`report_days`) 뒤에 지웁니다. 일기로 보관한 것은 직접 지울 때까지 남습니다.
@@ -353,6 +353,8 @@ Phoenix에는 모델, 토큰 수, 걸린 시간, 결과, 실행 번호만 보냅
 지금은 캘린더, Todoist, Discord가 서버에 하나씩만 연결되어 있어서 로그인 계정은 주인 한 명만 만듭니다. 사람마다 따로 연결하는 기능은 아직 없습니다.
 
 Discord 봇(질문과 승인 버튼)은 `uv run --env-file .env python -m globee.bot`으로 켭니다. `DISCORD_BOT_TOKEN`을 넣고 봇을 켜지 않으면 봇 글로브의 승인 요청(전세사기탐지 포함)이 웹훅으로도 오지 않습니다.
+
+`DISCORD_BOT_TOKEN`과 `DISCORD_CHANNEL_ID`가 있으면 알림과 승인 뒤의 글(일정 카드, 레시피, 고지서)도 봇 이름으로 그 채널에 올라오고, 웹훅 주소는 없어도 됩니다. 봇에게 그 채널의 **채널 보기, 메시지 보내기, 메시지 기록 보기** 권한을 주세요. 기록 보기가 없으면 올린 글을 확인하지 못합니다. 둘 중 하나라도 없으면 지금처럼 웹훅을 씁니다. 알림은 API 서버가 보내고, 카드와 버튼은 봇이 켜져 있어야 올라옵니다.
 
 `DISCORD_CHANNEL_ID` 채널에서는 `@` 없이 말로도 시킬 수 있습니다(일정 넣기, 영수증 글 적기, 저녁 메뉴, 매물 글 검사). Discord 개발자 화면의 Bot → **Message Content Intent**를 켜야 하고, 켜지 않으면 이 기능만 빼고 켜집니다. `DISCORD_APPROVER_ID`가 적은 글만 받습니다. **그 채널에 적은 글은 모두 어느 일인지 고르기 위해 OpenAI로 보내니, 일기처럼 남기면 안 되는 글은 적지 마세요.** 긴 매물 글은 `/쓰기`, 영수증 사진은 `/영수증`을 씁니다.
 

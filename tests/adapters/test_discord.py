@@ -7,6 +7,7 @@ import socket
 import threading
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -378,6 +379,7 @@ def test_wrong_webhook_is_rejected_before_sending(monkeypatch, url):
 
 
 def test_webhook_is_read_by_name(monkeypatch):
+    monkeypatch.delenv("DISCORD_BOT_TOKEN", raising=False)
     monkeypatch.setenv("DISCORD_WEBHOOK_DOG", URL)
 
     assert open_discord("dog").url == URL
@@ -428,3 +430,56 @@ def test_clear_answer_is_not_read_again(server, discord, waits, status):
     with pytest.raises(LookupUnavailable):
         discord.exists("msg1")
     assert server.sent == ["GET"] and waits == []
+
+
+CHANNEL = "https://discord.com/api/v10/channels/42"
+
+
+def use_bot(monkeypatch, token="fake.bot-token", channel="42"):
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", token)
+    monkeypatch.setenv("DISCORD_CHANNEL_ID", channel)
+    monkeypatch.delenv("DISCORD_WEBHOOK_FRIDGE", raising=False)
+
+
+def test_bot_posts_finds_and_undoes(monkeypatch, server, db, marker):
+    use_bot(monkeypatch)
+    bot = open_discord("fridge")  # 웹훅 주소 없이 봇만으로 된다
+    assert bot.session.headers["Authorization"] == "Bot fake.bot-token"
+    assert bot.session.headers["User-Agent"].startswith("DiscordBot (")
+    urls = []
+
+    def request(method, url, **more):
+        urls.append((method, url))
+        return server.request(method, url, **more)
+
+    bot.session, bot.db = SimpleNamespace(request=request), db
+    message_id = bot.post(DATA, marker)
+    assert bot.find(marker) == message_id and bot.exists(message_id)
+    bot.delete(message_id)
+    assert not bot.exists(message_id)
+    one = f"{CHANNEL}/messages/{message_id}"
+    assert urls == [
+        ("POST", f"{CHANNEL}/messages"),
+        ("GET", one),
+        ("DELETE", one),
+        ("GET", one),
+    ]
+    params, body = server.bodies[0]
+    assert params is None and body["allowed_mentions"] == {"parse": []}
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        {"token": ""},
+        {"token": "your-bot-token"},
+        {"token": "broken token\n"},
+        {"channel": ""},
+        {"channel": "000000000000000000"},
+    ],
+)
+def test_without_bot_the_webhook_is_used(monkeypatch, setting):
+    use_bot(monkeypatch, **setting)
+    monkeypatch.setenv("DISCORD_WEBHOOK_FRIDGE", URL)
+    found = open_discord("fridge")
+    assert found.post_url == URL and "Authorization" not in found.session.headers

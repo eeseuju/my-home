@@ -1,6 +1,8 @@
-"""Discord 웹훅으로 글 올리기, 조회, 삭제. 문서: https://docs.discord.com/developers/resources/webhook
+"""Discord에 글 올리기, 조회, 삭제. 봇 토큰이 있으면 봇이, 없으면 웹훅이 한다.
 
-웹훅 주소가 곧 비밀번호다. 주소와 글 내용은 오류 메시지와 로그에 넣지 않는다.
+문서: https://docs.discord.com/developers/resources/message
+      https://docs.discord.com/developers/resources/webhook
+웹훅 주소와 봇 토큰은 비밀번호다. 이것과 글 내용은 오류 메시지와 로그에 넣지 않는다.
 """
 
 import logging
@@ -33,7 +35,11 @@ MAX_CONTENT = 2000
 WEBHOOK_URL = re.compile(
     r"https://((ptb|canary)\.)?discord(app)?\.com/api/(v\d+/)?webhooks/\d+/[\w-]+/?"
 )
-UNKNOWN_MESSAGE = 10008  # 웹훅이 없으면 10015라서 구분된다
+UNKNOWN_MESSAGE = 10008  # 웹훅이 없으면 10015, 채널이 없으면 10003이라 구분된다
+BOT_API = "https://discord.com/api/v10/channels"
+BOT_TOKEN = re.compile(r"[\w.-]+")
+# Discord API를 직접 부를 때 요구하는 모양
+USER_AGENT = "DiscordBot (https://discord.com, 1.0)"
 
 
 def _hide_webhook(record: logging.LogRecord) -> bool:
@@ -55,9 +61,13 @@ class Discord:
         session: Session,
         webhook_url: str,
         db: Callable[[], AbstractContextManager[DbSession]] = transaction,
+        post_path: str = "",
     ) -> None:
+        """url/messages/{id}로 조회하고 지운다. 웹훅은 url에 바로 올리고,
+        봇은 채널 주소를 url로 주고 post_path="/messages"에 올린다."""
         self.session = session
         self.url = webhook_url.rstrip("/")
+        self.post_url = self.url + post_path
         self.db = db
 
     def post(self, data: dict, marker: str) -> str:
@@ -124,9 +134,10 @@ class Discord:
     def _post(self, content: str) -> Response | None:
         return self._send(
             "POST",
-            self.url,
+            self.post_url,
             WRITE_TIMEOUT,
-            params={"wait": "true"},  # 올라간 메시지의 ID를 받는다
+            # 웹훅은 이것이 있어야 올라간 메시지의 ID를 준다. 봇은 늘 준다
+            params={"wait": "true"} if self.post_url == self.url else None,
             json={"content": content, "allowed_mentions": {"parse": []}},
         )
 
@@ -182,7 +193,9 @@ class Discord:
             response = self.session.request(
                 method, url, timeout=timeout, allow_redirects=False, **kwargs
             )
-        except RequestException:  # 이 예외에는 웹훅 주소가 들어 있어 밖으로 내지 않는다
+        except (
+            RequestException
+        ):  # 이 예외에는 주소나 토큰이 들어 있어 밖으로 내지 않는다
             return None
         return None if response.status_code >= 500 else response
 
@@ -208,7 +221,24 @@ def _is_missing_message(response: Response) -> bool:
 
 
 def open_discord(name: str) -> Discord:
-    """name: dog, workout, fridge. DISCORD_WEBHOOK_<NAME>을 읽는다."""
+    """DISCORD_BOT_TOKEN과 DISCORD_CHANNEL_ID가 있으면 봇이 그 채널에 올린다.
+    없으면 name(dog, fridge...)의 DISCORD_WEBHOOK_<NAME>을 읽는다."""
+    token = os.environ.get("DISCORD_BOT_TOKEN", "")
+    channel = os.environ.get("DISCORD_CHANNEL_ID", "")
+    # .env.example의 예시 값은 없는 것으로 본다
+    if (
+        token != "your-bot-token"
+        and BOT_TOKEN.fullmatch(token)
+        and channel.isdigit()
+        and int(channel)
+    ):
+        session = Session()
+        session.headers.update(
+            {"Authorization": f"Bot {token}", "User-Agent": USER_AGENT}
+        )
+        # shortcut: 웹훅으로 올린 글을 봇으로 바꾼 뒤 되돌리면 채널이 다를 때
+        # "이미 없음"으로 본다, 실행 중에 바꿔야 하면 message_posts에 채널을 적는다
+        return Discord(session, f"{BOT_API}/{channel}", post_path="/messages")
     key = f"DISCORD_WEBHOOK_{name.upper()}"
     url = os.environ.get(key, "")
     if not WEBHOOK_URL.fullmatch(url):  # 보내기 전에 막아야 "결과 모름"이 되지 않는다
