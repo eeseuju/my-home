@@ -73,6 +73,11 @@ def click(custom_id, user=7, guild=1, channel=2, **data):
     )
 
 
+@pytest.fixture(autouse=True)
+def no_forge_key(monkeypatch):
+    monkeypatch.delenv("FORGE_ENCRYPTION_KEY", raising=False)
+
+
 @pytest.fixture
 def prompt():
     return Prompt(
@@ -209,6 +214,7 @@ def test_commands_are_registered(prompt):
         return {c.name for c in Bot(FakeDesk(prompt), 1, 2, 7).tree.get_commands()}
 
     names = {"정리", "일정", "저녁", "영수증", "재고", "현황", "쓰기", "기록"}
+    names |= {"매물", "일기", "시세"}
     assert asyncio.run(go()) == names
 
 
@@ -222,7 +228,7 @@ def test_command_choices_come_from_agents(prompt):
 
     assert asyncio.run(go()) == {
         "현황": {"calendar", "organizer", "fridge"},
-        "쓰기": {"calendar", "fridge", "dog"},
+        "쓰기": {"calendar", "fridge", "dog", "forge"},
         "기록": {"calendar", "organizer", "fridge", "dog", "forge"},
     }
 
@@ -242,7 +248,7 @@ def test_write_modal_is_only_for_approver(who):
         await Bot(desk, 1, 2, 7).on_interaction(one)
 
     asyncio.run(go())
-    assert written == ([("dog", "매물 글")] if who == 7 else [])
+    assert written == ([("dog", "매물 글", {})] if who == 7 else [])
     assert len(one.response.sent) == 1
 
 
@@ -276,7 +282,17 @@ def test_install_twice_makes_one(session):
         return nullcontext(session)
 
     assert install(db) == install(db)
-    assert session.query(AgentInstallation).count() == len(FAIRIES)
+    assert installed(session) == sorted([*FAIRIES, "dog"])
+
+
+def installed(session):
+    return sorted(row.agent for row in session.query(AgentInstallation))
+
+
+def test_forge_is_installed_only_with_its_key(session, monkeypatch):
+    monkeypatch.setenv("FORGE_ENCRYPTION_KEY", "key")
+    install(lambda: nullcontext(session))
+    assert "forge" in installed(session)
 
 
 @pytest.mark.parametrize(
@@ -392,7 +408,7 @@ def test_install_keeps_the_globe_with_fairies(session):
     session.add(Workspace(id=FIRST_ID, owner_user_id=OWNER, name="새 글로브"))
     session.flush()
     assert install(db) == mine
-    assert session.query(AgentInstallation).count() == len(FAIRIES)
+    assert len(installed(session)) == len(FAIRIES) + 1
 
 
 def test_fairy_in_another_globe_goes_to_webhook(world):
@@ -642,3 +658,58 @@ def test_two_posts_at_once_send_a_card_once(prompt):
 
     asyncio.run(go())
     assert len(sent) == 1 and posted == [prompt.id]
+
+
+@pytest.mark.parametrize("name", ["매물", "일기"])
+@pytest.mark.parametrize("who", [7, 8])
+def test_direct_command_opens_the_modal_only_for_approver(name, who):
+    one = click("", user=who)
+
+    async def go():
+        bot = Bot(FakeDesk(None), 1, 2, 7)
+        await bot.tree.get_command(name).callback(one)
+
+    asyncio.run(go())
+    if who != 7:
+        assert one.response.modals == []
+        return
+    [modal] = one.response.modals
+    fields = [item.custom_id for item in modal.children]
+    assert fields == (["text", "visit_at"] if name == "매물" else ["text"])
+
+
+@pytest.mark.parametrize(
+    ("value", "found"),
+    [
+        ("7", {7}),
+        ("7, 8,9", {7, 8, 9}),
+        ("", set()),
+        ("7,", set()),
+        ("7,,8", set()),
+        ("7,abc", set()),
+        ("000000000000000000", set()),
+    ],
+)
+def test_approver_ids(value, found):
+    assert app.read_ids(value) == found
+
+
+@pytest.mark.parametrize(("user", "allowed"), [(7, True), (8, True), (9, False)])
+def test_only_listed_people_can_answer_and_chat(prompt, user, allowed):
+    one = click(f"globee:b:{prompt.id}:1", user=user)
+    message = said_in_channel(user=user)
+
+    async def go():
+        desk = FakeDesk(prompt)
+        desk.chat = lambda text: "맡겼어요"
+        bot = Bot(desk, 1, 2, frozenset({7, 8}))
+        await bot.on_interaction(one)
+        await bot.on_message(message)
+        return desk
+
+    desk = asyncio.run(go())
+    # 승인 기록에는 누른 사람의 ID가 그대로 남는다
+    assert [args[2] for args in desk.answers] == (
+        [f"discord:{user}"] if allowed else []
+    )
+    assert message.replies == (["맡겼어요"] if allowed else [])

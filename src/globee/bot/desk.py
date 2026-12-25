@@ -20,7 +20,12 @@ from globee.core.contract import Agent, Question
 from globee.core.db import transaction
 from globee.core.errors import InvalidInput
 from globee.core.models import AgentInstallation, BotPrompt
-from globee.core.runner import AlreadyDecided, ResumeUnavailable, Runner
+from globee.core.runner import (
+    AlreadyDecided,
+    ResumeUnavailable,
+    Runner,
+    ViewUnavailable,
+)
 from globee.core.states import RunStatus, is_final
 
 log = logging.getLogger(__name__)
@@ -274,12 +279,50 @@ class Desk:
             return ["설치되지 않은 에이전트예요"]
         return self.runner.overview(installation) or ["보여 줄 것이 없어요"]
 
-    def write(self, agent: str, text: str) -> str:
+    def write(self, agent: str, text: str, fields: dict[str, str] | None = None) -> str:
         """입력 창에 적은 글을 그 에이전트가 받는 모양으로 접수한다."""
         extra = getattr(self.runner.agents.get(agent), "write_payload", None)
         if extra is None:
             return "글을 받지 않는 에이전트예요"
-        return self.submit(agent, {**extra, "text": text})
+        command = getattr(self.runner.agents[agent], "write_command", {})
+        filled = {  # 에이전트가 적은 칸만, 비운 것은 빼고 넘긴다
+            key: value.strip()
+            for key, value in (fields or {}).items()
+            if key in command.get("fields", {}) and value.strip()
+        }
+        return self.submit(agent, {**extra, **filled, "text": text})
+
+    def market(self, dong: str, house_type: str) -> list[str]:
+        """동네 실거래 요약. 탐지견의 view를 읽기만 하고 판정에는 쓰지 않는다."""
+        installation = self.installations().get("dog")
+        if installation is None:
+            return ["설치되지 않은 에이전트예요"]
+        try:
+            found = self.runner.view(
+                installation, {"dong": dong, "house_type": house_type}
+            )
+        except InvalidInput as error:
+            return [f"⚠️ {error}"]
+        except ViewUnavailable:
+            return ["지금은 실거래를 조회할 수 없어요. 잠시 뒤 다시 해 주세요"]
+        if found["status"] == "choose":
+            return [found["message"], *found["candidates"][:20], "다시 /시세"]
+        lines = [f"**{found['dong']} {found['house_type']}** ({found['period']})"]
+        sides = (("매매", found["sale"]), ("전세(새 계약)", found["jeonse"]))
+        for label, side in sides:
+            per = f", ㎡당 {side['per_m2']:,}만원" if side["count"] else ""
+            lines.append(f"{label} {side['count']}건{per}")
+            for row in side["recent"]:
+                floor = "" if row["floor"] is None else f" {row['floor']}층"
+                lines.append(
+                    f"- {row['month']} {row['dong']} {row['area']}㎡{floor}"
+                    f" {row['amount']:,}만원"
+                )
+        if not found["sale"]["count"] and not found["jeonse"]["count"]:
+            lines.append("이 기간에 신고된 거래가 없어요")
+        lines.append(f"전세가율: {found['ratio_text']}")
+        lines.append("※ 이미 신고된 거래로 낸 참고 값이에요. 매물 판정에는 쓰지 않아요")
+        return lines
 
     def chat(self, text: str) -> str | None:
         """채널에 적은 말을 어느 일인지 골라 접수한다. 시킨 말이 아니면 None."""

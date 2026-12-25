@@ -361,10 +361,13 @@ def find_expired_approvals(session: Session) -> list[UUID]:
     )
 
 
-def find_enabled_installations(session: Session, agent: str) -> list[UUID]:
+def find_enabled_installations(
+    session: Session, agent: str, enabled: bool = True
+) -> list[UUID]:
+    """enabled=False면 꺼진 설치."""
     return list(
         session.scalars(
-            select(AgentInstallation.id).filter_by(agent=agent, enabled=True)
+            select(AgentInstallation.id).filter_by(agent=agent, enabled=enabled)
         )
     )
 

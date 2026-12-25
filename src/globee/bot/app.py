@@ -79,7 +79,9 @@ def make_modal(prompt: Prompt, button: int) -> discord.ui.Modal:
     return modal
 
 
-def make_write_modal(agent: str, title: str) -> discord.ui.Modal:
+def make_write_modal(
+    agent: str, title: str, fields: dict[str, str] | None = None
+) -> discord.ui.Modal:
     """입력 창으로 받은 글은 채팅방에 남지 않는다."""
     modal = discord.ui.Modal(title=title[:45], custom_id=f"globee:w:{agent}")
     modal.add_item(
@@ -90,6 +92,12 @@ def make_write_modal(agent: str, title: str) -> discord.ui.Modal:
             max_length=4000,
         )
     )
+    for name, label in (fields or {}).items():
+        modal.add_item(
+            discord.ui.TextInput(
+                label=label[:45], custom_id=name, required=False, max_length=50
+            )
+        )
     return modal
 
 
@@ -109,14 +117,22 @@ def read_fields(data: dict) -> dict[str, str]:
 
 class Bot(discord.Client):
     def __init__(
-        self, desk: Desk, guild: int, channel: int, approver: int, chat: bool = True
+        self,
+        desk: Desk,
+        guild: int,
+        channel: int,
+        approvers: int | frozenset[int],
+        chat: bool = True,
     ) -> None:
         intents = discord.Intents.none()
         # 적은 말을 읽는 권한. 개발자 화면에서 켜지 않았으면 Discord가 접속을 끊는다
         intents.guild_messages = intents.message_content = chat
         super().__init__(intents=intents)
         self.desk, self.guild_id = desk, guild
-        self.channel_id, self.approver = channel, approver
+        self.channel_id = channel
+        self.approvers = (
+            frozenset({approvers}) if isinstance(approvers, int) else approvers
+        )
         self.tree = app_commands.CommandTree(self)
         self.busy = asyncio.Lock()  # 실행은 한 번에 하나씩 한다
         self.posting = asyncio.Lock()  # 카드 올리기도 한 번에 하나씩 한다
@@ -127,7 +143,7 @@ class Bot(discord.Client):
         return (
             interaction.guild_id == self.guild_id
             and interaction.channel_id == self.channel_id
-            and interaction.user.id == self.approver
+            and interaction.user.id in self.approvers
         )
 
     async def call(self, work, *args):
@@ -194,11 +210,25 @@ class Bot(discord.Client):
         )
         await self.post_now()
 
+    async def open_write(
+        self,
+        interaction: discord.Interaction,
+        agent: str,
+        title: str,
+        fields: dict[str, str] | None = None,
+    ) -> None:
+        if not self.allowed(interaction):
+            await interaction.response.send_message(
+                "이 명령을 쓸 권한이 없어요", ephemeral=True
+            )
+            return
+        await interaction.response.send_modal(make_write_modal(agent, title, fields))
+
     async def on_message(self, message: discord.Message) -> None:
         """정해 둔 채널에 정해 둔 사람이 적은 말. 채널 ID는 서버가 달라도 겹치지 않는다."""
         if (
             message.channel.id != self.channel_id
-            or message.author.id != self.approver
+            or message.author.id not in self.approvers
             or message.author.bot
             or message.webhook_id
             or message.type
@@ -232,8 +262,11 @@ class Bot(discord.Client):
         data: dict = dict(interaction.data or {})
         custom_id = str(data.get("custom_id", ""))
         if written := WRITE.fullmatch(custom_id):
-            text = read_fields(data).get("text", "")
-            await self.run_command(interaction, self.desk.write, written[1], text)
+            typed = read_fields(data)
+            text = typed.pop("text", "")
+            await self.run_command(
+                interaction, self.desk.write, written[1], text, typed
+            )
             return
         found = BUTTON.fullmatch(custom_id)
         if not found:
@@ -358,14 +391,32 @@ def add_commands(bot: Bot) -> None:
     async def write(
         interaction: discord.Interaction, 에이전트: app_commands.Choice[str]
     ) -> None:
-        if not bot.allowed(interaction):
-            await interaction.response.send_message(
-                "이 명령을 쓸 권한이 없어요", ephemeral=True
+        await bot.open_write(interaction, 에이전트.value, 에이전트.name)
+
+    def opener(agent: str, title: str, fields: dict[str, str]):
+        async def open_modal(interaction: discord.Interaction) -> None:
+            await bot.open_write(interaction, agent, title, fields)
+
+        return open_modal
+
+    for agent in agents:  # 이름과 칸은 에이전트가 정한다
+        if command := getattr(agent, "write_command", None):
+            bot.tree.command(name=command["name"], description=command["description"])(
+                opener(agent.name, agent.title, command["fields"])
             )
-            return
-        await interaction.response.send_modal(
-            make_write_modal(에이전트.value, 에이전트.name)
-        )
+
+    @bot.tree.command(name="시세", description="동네 실거래를 나만 보게 보여줘요")
+    @app_commands.describe(동="예: 강동구 천호동")
+    @app_commands.choices(
+        집종류=[
+            app_commands.Choice(name=kind, value=kind)
+            for kind in ("아파트", "빌라", "오피스텔")
+        ]
+    )
+    async def market(
+        interaction: discord.Interaction, 동: str, 집종류: app_commands.Choice[str]
+    ) -> None:
+        await run(interaction, bot.desk.market, 동, 집종류.value)
 
     @bot.tree.command(name="기록", description="최근 기록을 본인에게만 보여줘요")
     @app_commands.choices(에이전트=choices(lambda a: True))
@@ -379,21 +430,32 @@ def add_commands(bot: Bot) -> None:
 
 def main() -> None:
     names = ("DISCORD_GUILD_ID", "DISCORD_CHANNEL_ID", "DISCORD_APPROVER_ID")
-    ids = [os.environ.get(name, "") for name in names]
+    guild, channel, approved = (os.environ.get(name, "") for name in names)
     token = os.environ.get("DISCORD_BOT_TOKEN")
-    if not token or not all(i.isdigit() for i in ids):
+    approvers = read_ids(approved)
+    if not token or not (guild.isdigit() and channel.isdigit() and approvers):
         sys.exit(f"DISCORD_BOT_TOKEN과 {', '.join(names)}를 .env에 적어 주세요")
     runner = Runner(AGENTS, checkpointer=open_checkpointer())
     desk = Desk(runner, install())
-    run_bot(desk, token, *(int(i) for i in ids))
+    run_bot(desk, token, int(guild), int(channel), approvers)
 
 
-def run_bot(desk: Desk, token: str, guild: int, channel: int, approver: int) -> None:
+def read_ids(value: str) -> frozenset[int]:
+    """쉼표로 나눈 사용자 ID. 하나라도 비었거나 숫자가 아니면 빈 값(켜지 않는다)."""
+    parts = [part.strip() for part in value.split(",")]
+    if not all(part.isdecimal() and int(part) for part in parts):
+        return frozenset()
+    return frozenset(map(int, parts))
+
+
+def run_bot(
+    desk: Desk, token: str, guild: int, channel: int, approvers: int | frozenset[int]
+) -> None:
     try:
-        Bot(desk, guild, channel, approver).run(token, log_handler=None)
+        Bot(desk, guild, channel, approvers).run(token, log_handler=None)
     except discord.PrivilegedIntentsRequired:
         log.warning(
             "말로 시키기를 끄고 켭니다. Discord 개발자 화면에서 "
             "Message Content Intent를 켜면 쓸 수 있어요"
         )
-        Bot(desk, guild, channel, approver, chat=False).run(token, log_handler=None)
+        Bot(desk, guild, channel, approvers, chat=False).run(token, log_handler=None)

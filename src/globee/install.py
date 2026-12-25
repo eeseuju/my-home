@@ -1,4 +1,4 @@
-"""세 요정을 시연용 글로브에 설치한다. 여러 번 실행해도 하나만 생긴다.
+"""요정들을 시연용 글로브에 설치한다. 여러 번 실행해도 하나만 생긴다.
 
 실행: uv run --env-file .env python -m globee.install
 """
@@ -35,7 +35,9 @@ def install(db=transaction) -> UUID:
             session.add(row)
             session.flush()
             globe = row.id
-        for agent in FAIRIES:
+        # 슬래시 명령이 쓰는 것도 넣는다. 제련소는 키가 없으면 봇이 볼 때마다 실패해 뺀다
+        forge = ("forge",) if os.environ.get("FORGE_ENCRYPTION_KEY") else ()
+        for agent in (*FAIRIES, "dog", *forge):
             session.execute(
                 insert(AgentInstallation)
                 .values(workspace_id=globe, agent=agent)

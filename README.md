@@ -323,7 +323,7 @@ uv run --env-file .env python -m globee.agents.dog 천호동 빌라
 
 `.env`에 `FORGE_ENCRYPTION_KEY`, `FORGE_HMAC_KEY`(만드는 법은 `.env.example`), `LLM_API_KEY`, `LLM_MODEL`, `TODOIST_TOKEN`, `GOOGLE_SERVICE_ACCOUNT_FILE`, `GOOGLE_CALENDAR_ID`, Discord 봇(`DISCORD_BOT_TOKEN`, `DISCORD_CHANNEL_ID`) 또는 `DISCORD_WEBHOOK_FORGE`가 필요합니다. `PUT /workspaces/{ws}/agents/forge`로 설치하고, `POST /workspaces/{ws}/agents/forge/trigger`에 `{"text": "오늘 있었던 일"}`을 보냅니다. 정리 결과는 `GET /workspaces/{ws}/agents/forge/view`에서 봅니다. 채팅방 카드에는 칸 수와 시각만 나오고 할 일 제목은 웹에서 봅니다.
 
-- 넣은 원문은 24시간 안에 지웁니다. 서버가 꺼져 있었다면 켤 때 지웁니다. 제련소를 끈 동안에는 지우지 않습니다.
+- 넣은 원문은 24시간 안에 지웁니다. 서버가 꺼져 있었다면 켤 때 지웁니다. 제련소를 꺼도 지웁니다.
 - 정리 결과는 7일(`report_days`) 뒤에 지웁니다. 일기로 보관한 것은 직접 지울 때까지 남습니다.
 - 보관, 보관 풀기, 지우기는 같은 `trigger`에 `{"report": "<정리 번호>", "action": "keep"}`(`unkeep`, `delete`)를 보냅니다. 승인을 기다리는 고지서는 먼저 거절해야 지울 수 있습니다.
 - 지우면 원문, 정리 결과, 끝난 실행의 멈춘 지점 자료(checkpoint)가 지워집니다. 캘린더 일정, Todoist 할 일, 실행 기록, 감사로그는 남습니다. `MANUAL_REQUIRED` 실행의 자료도 남습니다.
@@ -356,7 +356,9 @@ Discord 봇(질문과 승인 버튼)은 `uv run --env-file .env python -m globee
 
 `DISCORD_BOT_TOKEN`과 `DISCORD_CHANNEL_ID`가 있으면 알림과 승인 뒤의 글(일정 카드, 레시피, 고지서)도 봇 이름으로 그 채널에 올라오고, 웹훅 주소는 없어도 됩니다. 봇에게 그 채널의 **채널 보기, 메시지 보내기, 메시지 기록 보기** 권한을 주세요. 기록 보기가 없으면 올린 글을 확인하지 못합니다. 둘 중 하나라도 없으면 지금처럼 웹훅을 씁니다. 알림은 API 서버가 보내고, 카드와 버튼은 봇이 켜져 있어야 올라옵니다.
 
-`DISCORD_CHANNEL_ID` 채널에서는 `@` 없이 말로도 시킬 수 있습니다(일정 넣기, 영수증 글 적기, 저녁 메뉴, 매물 글 검사). Discord 개발자 화면의 Bot → **Message Content Intent**를 켜야 하고, 켜지 않으면 이 기능만 빼고 켜집니다. `DISCORD_APPROVER_ID`가 적은 글만 받습니다. **그 채널에 적은 글은 모두 어느 일인지 고르기 위해 OpenAI로 보내니, 일기처럼 남기면 안 되는 글은 적지 마세요.** 긴 매물 글은 `/쓰기`, 영수증 사진은 `/영수증`을 씁니다.
+봇의 `/매물`(방문 시각은 선택)과 `/일기`는 바로 입력 창을 열어, 적은 글이 채널에 남지 않습니다. `/시세`는 동 이름과 집 종류로 최근 실거래를 본인에게만 보여 주며 매물 판정에는 쓰지 않습니다. 탐지견은 API 서버가 켜져 있어야 실행됩니다. 제련소는 `FORGE_ENCRYPTION_KEY`가 있을 때만 봇 글로브에 설치됩니다.
+
+`DISCORD_CHANNEL_ID` 채널에서는 `@` 없이 말로도 시킬 수 있습니다(일정 넣기, 영수증 글 적기, 저녁 메뉴, 매물 글 검사). Discord 개발자 화면의 Bot → **Message Content Intent**를 켜야 하고, 켜지 않으면 이 기능만 빼고 켜집니다. `DISCORD_APPROVER_ID`에 적힌 사람의 글만 받습니다. 개발 중에는 ID를 쉼표로 여러 개 적을 수 있고, 적힌 사람은 모두 같은 자료(주인의 일정, 할 일, 기록)를 보고 승인합니다. **그 채널에 적은 글은 모두 어느 일인지 고르기 위해 OpenAI로 보내니, 일기처럼 남기면 안 되는 글은 적지 마세요.** 긴 매물 글은 `/쓰기`, 영수증 사진은 `/영수증`을 씁니다.
 
 ```sh
 uv run --env-file .env uvicorn globee.main:app

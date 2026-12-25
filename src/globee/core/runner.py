@@ -410,7 +410,10 @@ class Runner:
         return self._start(agent, ctx, {**item, "attempt": run.attempt + 1})
 
     def run_scheduled(self, name: str) -> None:
-        """에이전트의 켜진 설치를 모두 실행한다. 하나가 실패해도 나머지는 계속한다."""
+        """에이전트의 켜진 설치를 모두 실행한다. 하나가 실패해도 나머지는 계속한다.
+
+        꺼진 설치는 실행하지 않고, 에이전트에 cleanup이 있으면 그것만 부른다.
+        """
         with self.db() as session:
             installations = store.find_enabled_installations(session, name)
         for installation_id in installations:
@@ -418,6 +421,16 @@ class Runner:
                 self.run_pending(installation_id)
             except Exception as error:
                 log.error("정기 실행 실패: %s (%s)", name, type(error).__name__)
+        cleanup = getattr(self.agents.get(name), "cleanup", None)
+        if cleanup is None:
+            return
+        with self.db() as session:
+            off = store.find_enabled_installations(session, name, enabled=False)
+        for installation_id in off:
+            try:
+                cleanup(self._load(installation_id, enabled_only=False)[1])
+            except Exception as error:
+                log.error("정기 정리 실패: %s (%s)", name, type(error).__name__)
 
     def send_notifications(self, now: datetime | None = None) -> None:
         """쌓인 알림을 보낸다."""
