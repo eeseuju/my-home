@@ -245,7 +245,7 @@ class OpenAILLM:
 
         for attempt in range(1, MAX_ATTEMPTS + 1):
             if attempt > 1:
-                note_retry()
+                note_retry(read=True)  # LLM 호출은 밖을 바꾸지 않는다
             payload: dict[str, Any] = {
                 "model": self.model,
                 "instructions": instructions,

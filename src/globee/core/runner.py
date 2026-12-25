@@ -1,5 +1,6 @@
 """실행을 시작하고, 승인을 기다리며 멈추고, 승인되면 이어서 실행한다."""
 
+import json
 import logging
 import time
 from collections.abc import Callable
@@ -23,21 +24,30 @@ from globee.core.contract import (
     Agent,
     ApprovalCard,
     Asks,
+    Handoff,
+    HandoffTarget,
     PlatformContext,
     Question,
     Record,
     Step,
 )
 from globee.core.db import transaction
-from globee.core.errors import InvalidInput, RejectedError, ResultUnknownError
+from globee.core.errors import (
+    HandoffRefused,
+    HandoffUnknown,
+    InvalidInput,
+    RejectedError,
+    ResultUnknownError,
+)
 from globee.core.log import current_run
 from globee.core.models import Run
-from globee.core.states import InvalidTransition, RunStatus
+from globee.core.states import InvalidTransition, RunStatus, is_final
 from globee.core.toolcalls import (
     collect_calls,
     count_retries,
     current_node,
     summaries,
+    without_lookups,
 )
 
 log = logging.getLogger(__name__)
@@ -48,8 +58,12 @@ STALE = timedelta(minutes=10)
 LOCK_TIMEOUT = "5s"
 # 사용자가 다시 실행할 수 있는 상태. 외부에 남은 것이 없는 것이 확실하다
 RETRYABLE = {S.FAILED, S.COMPENSATED, S.EXPIRED}
+# 끝난 실행의 멈춘 지점(글에서 나온 값이 남는다)을 지우기까지. retry가 읽는다
+CHECKPOINT_TTL = timedelta(days=7)
 MAX_RECORDS = 50  # 에이전트마다 보여 주는 기록 카드 수
 _RECORDS = TypeAdapter(list[Record])
+# 멈춘 지점을 지워도 되는 상태. MANUAL_REQUIRED는 사람이 확인해야 해서 남긴다
+_PURGEABLE: list[RunStatus] = [s for s in S if is_final(s) and s != S.MANUAL_REQUIRED]
 
 
 class AlreadyDecided(Exception):
@@ -66,6 +80,14 @@ class NotRetryable(Exception):
 
 class RetryUnavailable(Exception):
     """무엇을 실행했는지 남아 있지 않아 다시 실행할 수 없다."""
+
+
+class NoView(Exception):
+    """열어 볼 화면이 없는 에이전트다."""
+
+
+class ViewUnavailable(Exception):
+    """에이전트가 화면을 만들다가 실패했다."""
 
 
 @dataclass
@@ -161,6 +183,8 @@ class Runner:
     def submit(self, installation_id: UUID, payload: dict) -> str:
         """사용자 입력을 접수하고 접수 ID를 돌려준다."""
         agent, ctx = self._load(installation_id)
+        # 넘기기는 사용자가 보낸 입력을 처리할 때만 연다. 보내는 곳은 서버가 정한다
+        ctx = replace(ctx, handoff=partial(self._handoff, installation_id))
         accepted_id = agent.accept(ctx, payload)
         if agent.run_on_accept:
             self.run_pending(installation_id)
@@ -195,6 +219,61 @@ class Runner:
             settings = _settings(agent, {}, config)
             store.add_installation(session, workspace_id, name, settings)
 
+    def view(self, installation_id: UUID, query: dict[str, str]) -> dict:
+        """에이전트가 열어 주는 읽기 전용 화면. 꺼진 설치도 볼 수 있다."""
+        with self.db() as session:
+            row = store.get_installation(session, installation_id)
+        name = row.agent if row else ""
+        show = getattr(self.agents.get(name), "view", None)
+        if show is None:
+            raise NoView
+        _, ctx = self._load(installation_id, enabled_only=False)
+        try:
+            found = show(ctx, query)
+            if not isinstance(found, dict):
+                raise TypeError
+            sent = json.dumps(found, ensure_ascii=False, allow_nan=False)
+            return json.loads(sent.encode())  # 보낼 수 없는 글자가 있으면 여기서 멈춘다
+        except InvalidInput:
+            raise
+        except Exception as error:
+            # 오류 문구에는 화면 내용이 섞일 수 있어 종류만 남긴다
+            log.error("화면 읽기 실패: %s (%s)", name, type(error).__name__)
+            raise ViewUnavailable from None
+
+    def _handoff_targets(self, installation_id: UUID) -> list[HandoffTarget]:
+        with self.db() as session:
+            rows = store.find_handoff_targets(session, installation_id)
+        return [HandoffTarget(str(globe), name) for globe, name, _ in rows]
+
+    def _handoff(self, source: UUID, globe_id: str, payload: dict) -> Handoff:
+        """같은 주인의 다른 글로브에 접수한다. 오류에는 글 내용을 담지 않는다."""
+        try:  # 여기까지의 실패는 확실히 접수 전이다
+            with self.db() as session:  # 에이전트가 준 번호는 지금 다시 확인한다
+                rows = store.find_handoff_targets(session, source)
+            targets = {str(globe): installation for globe, _, installation in rows}
+            target = targets[str(globe_id)]
+            agent, ctx = self._load(target)
+        except Exception as error:
+            log.warning("넘기지 않음 (%s)", type(error).__name__)
+            raise HandoffRefused("넘길 수 없는 곳이에요") from None
+        try:
+            # 이 ctx에는 handoff가 없어 두 글로브가 한 번에 주고받지 못한다
+            accepted_id = agent.accept(ctx, dict(payload))
+        except InvalidInput:
+            raise HandoffRefused("받는 곳에서 접수하지 않았어요") from None
+        except Exception as error:
+            log.error("넘긴 접수 실패: %s (%s)", agent.name, type(error).__name__)
+            raise HandoffUnknown from None
+        failed: list = []
+        if agent.run_on_accept:
+            try:
+                self.run_pending(target, failed)
+            except Exception as error:  # 접수는 됐다
+                log.error("넘긴 실행 실패: %s (%s)", agent.name, type(error).__name__)
+                failed.append(target)
+        return Handoff(accepted_id, run_failed=bool(failed))
+
     def records(
         self, workspace_id: UUID, only: str | None = None
     ) -> tuple[list[dict], list[str]]:
@@ -228,14 +307,21 @@ class Runner:
         agent, ctx = self._load(installation_id)
         return agent.overview(ctx) if isinstance(agent, Asks) else []
 
-    def run_pending(self, installation_id: UUID) -> list[UUID]:
-        """처리할 대상을 모아 하나씩 실행한다. 이미 처리한 일은 다시 하지 않는다."""
+    def run_pending(
+        self, installation_id: UUID, failed: list | None = None
+    ) -> list[UUID]:
+        """처리할 대상을 모아 하나씩 실행한다. 이미 처리한 일은 다시 하지 않는다.
+
+        failed를 주면 이번에 실패한 것을 거기에 담는다.
+        """
         agent, ctx = self._load(installation_id)
         started: list[UUID] = []
         for item in agent.collect(ctx):
             try:
-                started.append(self._start(agent, ctx, item))
+                started.append(self._start(agent, ctx, item, failed))
             except Exception as error:
+                if failed is not None:
+                    failed.append(item)
                 log.error("실행 시작 실패: %s (%s)", agent.name, type(error).__name__)
         return started
 
@@ -402,6 +488,37 @@ class Runner:
             closed.append(run_id)
         return closed
 
+    def purge_checkpoints(self) -> list[UUID]:
+        """끝난 지 오래된 실행의 멈춘 지점을 지운다. 실행 기록과 감사로그는 남는다."""
+        with self.db() as session:
+            found = store.find_old_checkpoints(session, _PURGEABLE, CHECKPOINT_TTL)
+        return self._delete_checkpoints(found)
+
+    def _forget(self, installation_id: UUID, business_key: str) -> None:
+        """이 일의 끝난 실행은 기다리지 않고 지운다. 못 지운 것은 7일 뒤 다시 한다."""
+        try:
+            with self.db() as session:
+                found = store.find_old_checkpoints(
+                    session, _PURGEABLE, None, installation_id, business_key
+                )
+        except Exception as error:  # 부른 쪽의 일은 이미 끝났다
+            log.error("멈춘 지점 조회 실패 (%s)", type(error).__name__)
+            return
+        self._delete_checkpoints(found)
+
+    def _delete_checkpoints(self, found: list[tuple[UUID, str]]) -> list[UUID]:
+        purged = []
+        for run_id, agent in found:
+            try:
+                self.checkpointer.delete_thread(f"{agent}:{run_id}")
+                with self.db() as session:
+                    store.record_tool(session, run_id, {}, "checkpoint_deleted")
+            except Exception as error:
+                log.error("멈춘 지점 삭제 실패: %s (%s)", run_id, type(error).__name__)
+                continue
+            purged.append(run_id)
+        return purged
+
     def _waiting_run(self, run_id: UUID) -> Run:
         with self.db() as session:
             run = store.get_run(session, run_id)
@@ -435,6 +552,8 @@ class Runner:
             installation_id=str(installation_id),
             config=check_config(agent, row.config),
             send=lambda name, payload: self._send(row.workspace_id, name, payload),
+            handoff_targets=partial(self._handoff_targets, installation_id),
+            forget=partial(self._forget, installation_id),
         )
         return agent, ctx
 
@@ -466,7 +585,13 @@ class Runner:
         graph = agent.build_graph(run_ctx).compile(checkpointer=self.checkpointer)
         return graph, {"configurable": {"thread_id": f"{agent.name}:{run_id}"}}
 
-    def _start(self, agent: Agent, ctx: PlatformContext, item: dict) -> UUID:
+    def _start(
+        self,
+        agent: Agent,
+        ctx: PlatformContext,
+        item: dict,
+        failed: list | None = None,
+    ) -> UUID:
         with self.db() as session:
             run_id, created = store.create_run(
                 session,
@@ -488,6 +613,8 @@ class Runner:
             # 승인 전이라 외부에 쓴 것이 없다
             node = _stopped_node(graph, config)
             self._finish(run_id, S.VALIDATED, S.FAILED, error, node)
+            if failed is not None:
+                failed.append(run_id)
             return run_id
         finally:
             current_run.reset(token)
@@ -683,9 +810,9 @@ class Runner:
         """외부 도구를 한 번 부르고 audit에 남긴다. 입력값과 오류 문구는 넣지 않는다."""
         started = time.monotonic()
         result, error = "error", None
-        retries = [0]
+        retries = [0, 0]
         try:
-            with count_retries() as retries:
+            with count_retries() as retries, without_lookups():
                 value = call()
             if stage == "find_existing":
                 result, external_id = (
@@ -712,6 +839,7 @@ class Runner:
                 "external_id": external_id,
                 "error": error,
                 "retries": retries[0],
+                "read_retries": retries[1],
                 "node": current_node(),
             }
             try:  # 기록에 실패해도 실행 결과는 그대로다

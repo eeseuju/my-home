@@ -17,7 +17,7 @@ from langgraph.config import get_config
 _box: ContextVar[dict[tuple[str | None, str], dict] | None] = ContextVar(
     "tool_calls", default=None
 )
-# 지금 부르는 도구가 다시 시도한 횟수
+# 지금 부르는 도구의 [외부에 쓰기를 다시 보낸 횟수, 읽기를 다시 한 횟수]
 _retries: ContextVar[list[int] | None] = ContextVar("tool_retries", default=None)
 # 그래프가 노드를 나란히 돌리면 같은 통에 동시에 더한다
 _lock = threading.Lock()
@@ -43,10 +43,20 @@ def current_node() -> str | None:
 
 
 @contextmanager
+def without_lookups() -> Iterator[None]:
+    """Action 안의 읽기는 그 도구 기록에 들어가니 조회로 또 세지 않는다."""
+    token = _box.set(None)
+    try:
+        yield
+    finally:
+        _box.reset(token)
+
+
+@contextmanager
 def count_retries() -> Iterator[list[int]]:
     """이 안에서 다시 시도한 횟수를 센다. 겹쳐 쓰면 바깥에도 더한다."""
     outer = _retries.get()
-    mine = [0]
+    mine = [0, 0]
     token = _retries.set(mine)
     try:
         yield mine
@@ -54,12 +64,13 @@ def count_retries() -> Iterator[list[int]]:
         _retries.reset(token)
         if outer is not None:
             outer[0] += mine[0]
+            outer[1] += mine[1]
 
 
-def note_retry() -> None:
-    """같은 외부 호출을 다시 보내기 직전에 부른다."""
+def note_retry(*, read: bool = False) -> None:
+    """같은 외부 호출을 다시 보내기 직전에 부른다. 바꾸는 것이 없는 호출은 read."""
     if (count := _retries.get()) is not None:
-        count[0] += 1
+        count[read] += 1
 
 
 def tracked[**P, R](tool: str) -> Callable[[Callable[P, R]], Callable[P, R]]:
@@ -79,7 +90,7 @@ def tracked[**P, R](tool: str) -> Callable[[Callable[P, R]], Callable[P, R]]:
                     raise
                 finally:
                     seconds = time.monotonic() - started
-                    _add(box, (current_node(), tool), seconds, retries[0], error)
+                    _add(box, (current_node(), tool), seconds, retries, error)
 
         return run
 
@@ -90,15 +101,24 @@ def _add(
     box: dict[tuple[str | None, str], dict],
     key: tuple[str | None, str],
     seconds: float,
-    retries: int,
+    retries: list[int],
     error: str | None,
 ) -> None:
     with _lock:
         total = box.setdefault(
-            key, {"calls": 0, "failed": 0, "retries": 0, "seconds": 0.0, "errors": {}}
+            key,
+            {
+                "calls": 0,
+                "failed": 0,
+                "retries": 0,
+                "read_retries": 0,
+                "seconds": 0.0,
+                "errors": {},
+            },
         )
         total["calls"] += 1
-        total["retries"] += retries
+        total["retries"] += retries[0]
+        total["read_retries"] += retries[1]
         total["seconds"] += seconds
         if error:
             total["failed"] += 1
@@ -115,6 +135,7 @@ def summaries(box: dict[tuple[str | None, str], dict]) -> list[dict]:
             "calls": total["calls"],
             "failed": total["failed"],
             "retries": total["retries"],
+            "read_retries": total["read_retries"],
             "ms": round(total["seconds"] * 1000),
             "errors": total["errors"],
         }

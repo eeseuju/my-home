@@ -53,6 +53,7 @@ def test_registered_jobs():
         "agent:dog",
         "expire_approvals",
         "close_stale",
+        "purge_checkpoints",
     }
     trigger = found["agent:dog"].trigger
     assert str(trigger.timezone) == "Asia/Seoul"
@@ -77,7 +78,7 @@ def test_cron_is_read_in_seoul_time(monkeypatch):
 
 def test_agent_without_schedule_has_no_job():
     found = jobs(create_scheduler(Runner([FakeAgent()])))
-    assert set(found) == {"expire_approvals", "close_stale"}
+    assert set(found) == {"expire_approvals", "close_stale", "purge_checkpoints"}
 
 
 def test_one_failing_job_does_not_stop_the_other(monkeypatch, caplog):

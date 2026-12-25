@@ -259,6 +259,35 @@ def find_idle_runs(
     return [(run_id, status) for run_id, status in rows]
 
 
+def find_old_checkpoints(
+    session: Session,
+    statuses: list[RunStatus],
+    age: timedelta | None,
+    installation_id: UUID | None = None,
+    business_key: str | None = None,
+) -> list[tuple[UUID, str]]:
+    """(실행 ID, 에이전트). 끝난 지 age가 지났고 멈춘 지점을 아직 지우지 않은 것.
+
+    age가 없으면 방금 끝난 것도 고른다. 나머지 두 값을 주면 그 일만 본다.
+    """
+    deleted = select(Audit.id).where(
+        Audit.run_id == Run.id, Audit.event == "checkpoint_deleted"
+    )
+    query = (
+        select(Run.id, AgentInstallation.agent)
+        .join(AgentInstallation, AgentInstallation.id == Run.installation_id)
+        .where(Run.status.in_(statuses), ~deleted.exists())
+    )
+    if age is not None:  # 끝난 뒤에는 updated_at이 바뀌지 않는다
+        query = query.where(Run.updated_at < func.now() - age)
+    if installation_id is not None:
+        query = query.where(
+            Run.installation_id == installation_id, Run.business_key == business_key
+        )
+    rows = session.execute(query)
+    return [(run_id, agent) for run_id, agent in rows]
+
+
 def record_undo(session: Session, run_id: UUID, detail: dict) -> None:
     """되돌린 결과를 남긴다. 되돌리는 중인 실행이 멈춘 것으로 보이지 않게 시각도 바꾼다."""
     session.add(Audit(run_id=run_id, event="undo", actor="core", detail=detail))
@@ -399,6 +428,29 @@ def find_installation(
     return session.scalar(
         select(AgentInstallation).filter_by(workspace_id=workspace_id, agent=agent)
     )
+
+
+def find_handoff_targets(
+    session: Session, installation_id: UUID
+) -> list[tuple[UUID, str, UUID]]:
+    """(글로브 번호, 글로브 이름, 설치 번호). 같은 주인의 다른 글로브 중 같은 에이전트가 켜진 곳."""
+    mine = session.execute(
+        select(Workspace.id, Workspace.owner_user_id, AgentInstallation.agent)
+        .join(AgentInstallation, AgentInstallation.workspace_id == Workspace.id)
+        .where(AgentInstallation.id == installation_id)
+    ).one()
+    rows = session.execute(
+        select(Workspace.id, Workspace.name, AgentInstallation.id)
+        .join(AgentInstallation, AgentInstallation.workspace_id == Workspace.id)
+        .where(
+            Workspace.owner_user_id == mine.owner_user_id,
+            Workspace.id != mine.id,
+            AgentInstallation.agent == mine.agent,
+            AgentInstallation.enabled,
+        )
+        .order_by(Workspace.name, Workspace.id)
+    )
+    return [(globe, name, installation) for globe, name, installation in rows]
 
 
 def list_installations(session: Session, workspace_id: UUID) -> list[AgentInstallation]:

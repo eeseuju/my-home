@@ -307,7 +307,7 @@ uv run --env-file .env python -m globee.demo "매물 글"
 
 같은 글을 다시 넣으면 이미 처리한 업무라서 새 실행을 만들지 않습니다. 실패(`FAILED`)로 끝난 글만 다시 실행합니다.
 
-넣은 글은 API의 `POST /workspaces/{ws}/agents/dog/trigger`에 `{"listing": "<매물 번호>", "action": "delete"}`를 보내 지웁니다. 매물 번호는 글을 넣을 때의 응답(`accepted_id`)이나 기록 카드의 `id`입니다. 접수한 글, 질문, 검사 결과가 함께 지워집니다. 승인 카드, 캘린더 일정, Todoist 할 일은 남습니다. 실행의 멈춘 지점 자료(checkpoint)에는 글에서 읽은 주소(번지 포함)가 남을 수 있습니다.
+넣은 글은 API의 `POST /workspaces/{ws}/agents/dog/trigger`에 `{"listing": "<매물 번호>", "action": "delete"}`를 보내 지웁니다. 매물 번호는 글을 넣을 때의 응답(`accepted_id`)이나 기록 카드의 `id`입니다. 접수한 글, 질문, 검사 결과가 함께 지워집니다. 승인 카드, 캘린더 일정, Todoist 할 일은 남습니다. 끝난 실행의 멈춘 지점 자료(checkpoint)도 바로 지웁니다. 사람이 확인해야 하는 `MANUAL_REQUIRED` 실행의 자료는 남고, 실행 기록과 감사로그도 남습니다. 지우지 않은 글의 자료는 실행이 끝나고 7일 뒤에 지웁니다.
 
 ### 동네 시세 보기
 
@@ -364,6 +364,7 @@ uv run --env-file .env uvicorn globee.main:app
 | `PATCH /workspaces/{ws}/agents/{name}` | 설정 바꾸기, 켜기·끄기 |
 | `POST /workspaces/{ws}/agents/{name}/trigger` | 사용자 입력 접수 |
 | `GET /workspaces/{ws}/agents/{name}/questions` | 에이전트가 지금 묻는 질문 (답은 trigger로) |
+| `GET /workspaces/{ws}/agents/{name}/view` | 에이전트가 열어 주는 읽기 전용 화면 |
 | `GET /workspaces/{ws}/runs` | 실행 목록, 상태·에이전트로 거르기 |
 | `GET /workspaces/{ws}/records` | 에이전트들의 기록 카드, 최신순 |
 | `GET /runs/{run_id}` | 실행 상세와 감사로그 |

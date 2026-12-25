@@ -307,7 +307,7 @@ uv run --env-file .env python -m globee.demo "listing text"
 
 Submitting the same text again creates no new run, because that business key was already handled.
 
-To delete a submitted listing, send `{"listing": "<listing id>", "action": "delete"}` to `POST /workspaces/{ws}/agents/dog/trigger`. The listing id is the `accepted_id` returned on submit, or the `id` of its record card. The text, questions and check results are deleted together. The approval card, calendar event and Todoist task remain. The run's checkpoint data may still hold the address read from the text, including the lot number.
+To delete a submitted listing, send `{"listing": "<listing id>", "action": "delete"}` to `POST /workspaces/{ws}/agents/dog/trigger`. The listing id is the `accepted_id` returned on submit, or the `id` of its record card. The text, questions and check results are deleted together. The approval card, calendar event and Todoist task remain. The checkpoint data of its finished runs is deleted right away. Runs in `MANUAL_REQUIRED` keep theirs for a person to check, and run records and audit logs remain. For listings you do not delete, checkpoint data is removed 7 days after the run ends.
 
 ### Neighborhood prices
 
@@ -364,6 +364,7 @@ A Keycloak that has already been started does not import the realm file again. W
 | `PATCH /workspaces/{ws}/agents/{name}` | Change settings, turn on or off |
 | `POST /workspaces/{ws}/agents/{name}/trigger` | Accept user input |
 | `GET /workspaces/{ws}/agents/{name}/questions` | The agent's current questions (answer via trigger) |
+| `GET /workspaces/{ws}/agents/{name}/view` | Read-only view provided by the agent |
 | `GET /workspaces/{ws}/runs` | Runs, filterable by status and agent |
 | `GET /workspaces/{ws}/records` | Record cards from all agents, newest first |
 | `GET /runs/{run_id}` | Run details and audit log |
