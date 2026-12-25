@@ -181,6 +181,10 @@ def _due(value: str) -> dict:
 
 
 def open_todoist() -> Todoist:
+    """토큰이 없거나 빈 값이면 KeyError."""
+    token = os.environ.get("TODOIST_TOKEN", "").strip()
+    if not token:
+        raise KeyError("TODOIST_TOKEN")
     session = Session()
-    session.headers["Authorization"] = f"Bearer {os.environ['TODOIST_TOKEN']}"
+    session.headers["Authorization"] = f"Bearer {token}"
     return Todoist(session, os.environ.get("TODOIST_PROJECT_ID"))

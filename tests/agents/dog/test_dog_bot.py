@@ -17,6 +17,7 @@ from tests.agents.dog.test_dog import (  # noqa: F401  fixture를 함께 쓴다
     installation,
     openai,
     runner,
+    todo,
 )
 
 NOON = datetime(2027, 1, 1, 12, 0, tzinfo=SEOUL)
