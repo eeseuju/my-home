@@ -10,13 +10,19 @@ from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import DataError
 
 from globee.adapters.llm import OpenAILLM
+from globee.adapters.todoist import open_todoist
 from globee.agents.dog import DogAgent, DogConfig
 from globee.agents.dog.models import DogCheck, DogListing, DogTradeMonth
 from globee.agents.dog.rules import SEOUL, listing_key
 from globee.core import retry
 from globee.core.contract import Action
 from globee.core.db import migrate
-from globee.core.errors import InvalidInput, LookupUnavailable
+from globee.core.errors import (
+    InvalidInput,
+    LookupUnavailable,
+    RejectedError,
+    ResultUnknownError,
+)
 from globee.core.models import AgentInstallation, Audit
 from globee.core.runner import Runner
 from globee.core.states import RunStatus as S
@@ -80,9 +86,40 @@ class FakeCalendar:
         )
 
 
+class FakeTodo:
+    def __init__(self):
+        self.tasks = {}
+        self.fail = None  # "거절" 또는 "모름"
+
+    def create_task_action(self):
+        def create(data, marker):
+            if self.fail == "거절":
+                raise RejectedError("거절")
+            if self.fail == "모름":
+                raise ResultUnknownError("모름")
+            self.tasks[marker] = data
+            return marker
+
+        def find(marker):
+            return marker if marker in self.tasks else None
+
+        return Action(
+            name="todo.create_task",
+            do=create,
+            undo=self.tasks.pop,
+            verify=lambda external_id: external_id in self.tasks,
+            find_existing=find,
+        )
+
+
 @pytest.fixture
 def calendar():
     return FakeCalendar()
+
+
+@pytest.fixture
+def todo():
+    return FakeTodo()
 
 
 @pytest.fixture
@@ -91,7 +128,7 @@ def openai():
 
 
 @pytest.fixture
-def runner(session, calendar, openai, public, monkeypatch):
+def runner(session, calendar, todo, openai, public, monkeypatch):
     monkeypatch.setattr(retry.time, "sleep", lambda seconds: None)
 
     def db():
@@ -99,7 +136,11 @@ def runner(session, calendar, openai, public, monkeypatch):
 
     llm = OpenAILLM(openai, "test-key", "test-model")
     agent = DogAgent(
-        calendar=lambda: calendar, db=db, llm=lambda: llm, public=public.data
+        calendar=lambda: calendar,
+        db=db,
+        llm=lambda: llm,
+        public=public.data,
+        todoist=lambda: todo,
     )
     return Runner([agent], db=db)
 
@@ -1077,3 +1118,109 @@ def test_answer_after_visit_time_passed_uses_default(
     [run_id] = runner.run_pending(installation)
 
     assert get_run(session, run_id).status == S.WAITING_APPROVAL
+
+
+def _approve(runner, installation):
+    run_id, card = _card(runner, installation)
+    return card, runner.decide(run_id, approved=True, by="user-1")
+
+
+def test_approval_makes_event_and_task(runner, calendar, todo, installation):
+    run_id, card = _card(runner, installation)
+    assert calendar.events == {} and todo.tasks == {}
+    assert runner.decide(run_id, approved=True, by="user-1") == S.SUCCEEDED
+
+    [event], [task] = calendar.events.values(), todo.tasks.values()
+    assert task["title"] == "[집보기 확인] OO동"
+    assert task["due"] == event["start"] and task["priority"] == 4
+    # 카드에서 본 것과 만든 것이 같다
+    assert task["title"] in card["planned"][-2]
+    assert card["planned"][-1] == "할 일 내용\n" + task["description"]
+    assert task["description"].startswith("판정: 🔴 위험 (전세가율 93.5%)")
+    assert "계약금 보내기 전에" in task["description"]
+    assert "서류상 주택인지" not in task["description"]
+    for secret in ("123-4", "OO빌라", "투룸"):
+        assert secret not in str(task)
+
+
+@pytest.mark.parametrize(
+    ("trades", "purposes", "priority", "added"),
+    [
+        (60000, "ok", 2, []),  # 🟢
+        (60000, "mixed", 3, ["서류상 주택인지"]),
+        (None, "unknown", 2, ["서류상 주택인지", "다른 자료 찾기"]),
+    ],
+)
+def test_task_follows_grade_and_use(
+    runner, public, todo, installation, trades, purposes, priority, added
+):
+    public.trades = [public.trade(trades)] if trades else []
+    public.purposes = USES[purposes]
+    assert _approve(runner, installation)[1] == S.SUCCEEDED
+
+    [task] = todo.tasks.values()
+    assert task["priority"] == priority
+    for extra in ("서류상 주택인지", "다른 자료 찾기", "전문가와 상담"):
+        assert (extra in task["description"]) is (extra in added)
+
+
+def test_reject_makes_no_task(runner, calendar, todo, installation):
+    run_id, _ = _card(runner, installation)
+    assert runner.decide(run_id, approved=False, by="user-1") == S.REJECTED
+    assert calendar.events == {} and todo.tasks == {}
+
+
+@pytest.mark.parametrize(
+    ("fail", "status", "events"),
+    [("거절", S.COMPENSATED, 0), ("모름", S.MANUAL_REQUIRED, 1)],
+)
+def test_task_failure(runner, calendar, todo, installation, fail, status, events):
+    todo.fail = fail
+    assert _approve(runner, installation)[1] == status
+    assert len(calendar.events) == events and todo.tasks == {}
+
+
+def test_event_that_cannot_be_removed_needs_a_person(
+    monkeypatch, runner, calendar, todo, installation
+):
+    make = calendar.create_event_action
+
+    def stuck():
+        action = make()
+
+        def refuse(external_id):
+            raise RejectedError("삭제 거절")
+
+        action.undo = refuse
+        return action
+
+    monkeypatch.setattr(calendar, "create_event_action", stuck)
+    todo.fail = "거절"
+    assert _approve(runner, installation)[1] == S.MANUAL_REQUIRED
+    assert len(calendar.events) == 1 and todo.tasks == {}
+
+
+def test_paused_before_task_was_added(runner, calendar, todo, installation):
+    run_id, _ = _card(runner, installation)
+    saved = runner.checkpointer.blobs  # 예전 코드가 저장한 상태처럼 todo를 지운다
+    for key in [key for key in saved if key[2] == "todo"]:
+        del saved[key]
+
+    assert runner.decide(run_id, approved=True, by="user-1") == S.SUCCEEDED
+    assert len(calendar.events) == 1 and todo.tasks == {}
+
+
+@pytest.mark.parametrize("old", [False, True])  # todo 칸이 생기기 전 실행
+def test_missing_todoist_token_fails_before_writing(
+    monkeypatch, runner, calendar, todo, installation, old
+):
+    run_id, _ = _card(runner, installation)
+    if old:
+        saved = runner.checkpointer.blobs
+        for key in [key for key in saved if key[2] == "todo"]:
+            del saved[key]
+    monkeypatch.delenv("TODOIST_TOKEN", raising=False)
+    monkeypatch.setattr(runner.agents["dog"], "todoist", open_todoist)
+
+    assert runner.decide(run_id, approved=True, by="user-1") == S.FAILED
+    assert calendar.events == {} and todo.tasks == {}

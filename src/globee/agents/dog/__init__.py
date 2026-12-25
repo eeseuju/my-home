@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from globee.adapters.google_calendar import GoogleCalendar, open_calendar
 from globee.adapters.llm import OpenAILLM, open_llm
 from globee.adapters.public_data import TRADE_APIS, PublicData, open_public_data
+from globee.adapters.todoist import Todoist, open_todoist
 from globee.agents.dog.asking import (
     FIELD_LABELS,
     HOUSE_LABELS,
@@ -28,7 +29,9 @@ from globee.agents.dog.asking import (
 from globee.agents.dog.market import market_view
 from globee.agents.dog.models import DogAsk, DogCheck, DogListing
 from globee.agents.dog.rules import (
+    CAUTION,
     CLEAR,
+    DANGER,
     HISTORY,
     SEOUL,
     UNKNOWN,
@@ -88,6 +91,17 @@ _USE_NOTES = {
 }
 _NOTICE = "실거래가로 추정한 참고용이며 법률 판단이 아니에요"
 _LOWERED = "전세가율로는 특이 신호가 없지만 🟢 대신 🟡로 낮췄어요."
+# 할 일에는 고정 문구, 등급, 전세가율, 동 이름만 넣는다. 번지와 원문은 넣지 않는다
+_CHECKS = (
+    "등기부등본 떼서 근저당·압류·가압류 확인",
+    "등기부의 소유자와 계약 상대가 같은지 신분증 확인",
+    "건축물대장에서 이 호의 용도와 위반건축물 표시 확인",
+    "임대인의 국세·지방세 납부증명 요청",
+    "먼저 들어온 세입자의 보증금 확인",
+    "전세보증보험 가입 가능 여부 확인",
+    "주변 시세를 직접 한 번 더 확인",
+    "계약하면 전입신고와 확정일자 받기",
+)
 _THIS_ATTEMPT = (  # 매물의 이번 시도로 만든 실행
     Run.installation_id == DogListing.installation_id,
     Run.business_key == DogListing.business_key,
@@ -120,6 +134,8 @@ class DogState(TypedDict, total=False):
     # 방문 시간에 다른 일정이 있는지. 확인하지 못했으면 None.
     # 이 칸이 생기기 전에 멈춘 실행에는 값이 없어서 get으로 읽는다
     overlap: bool | None
+    # 만들 Todoist 할 일. 이 칸이 생기기 전 실행은 카드에 없었으니 만들지 않는다
+    todo: dict
 
 
 class DogAgent:
@@ -135,8 +151,10 @@ class DogAgent:
         db: Callable[[], AbstractContextManager[Session]] = transaction,
         llm: Callable[[], OpenAILLM] = open_llm,
         public: Callable[[], PublicData] = open_public_data,
+        todoist: Callable[[], Todoist] = open_todoist,
     ) -> None:
         self.calendar = calendar
+        self.todoist = todoist
         self.llm = llm
         self.public = public
         self.db = db
@@ -481,6 +499,7 @@ class DogAgent:
                 "start": start.isoformat(),
                 "end": end.isoformat(),
                 "overlap": overlap,
+                "todo": _todo(grade, ratio, verdict.get("use"), info["address"], start),
             }
 
         def approval(state: DogState) -> dict:
@@ -504,7 +523,10 @@ class DogAgent:
                 # 카드에서 경고를 보고 승인했을 때만 겹쳐서 만든다
                 "allow_overlap": bool(state.get("overlap")),
             }
-            ctx.execute([Step("calendar.create_event", event)])
+            steps = [Step("calendar.create_event", event)]
+            if todo := state.get("todo"):
+                steps.append(Step("todo.create_task", todo))
+            ctx.execute(steps)
             return {}
 
         graph = StateGraph(DogState)
@@ -530,6 +552,12 @@ class DogAgent:
             planned.append("⚠️ 이 시간에 다른 일정이 있어요. 승인하면 겹쳐서 넣어요")
         elif state.get("overlap") is None:
             planned.append("이 시간에 다른 일정이 있는지 확인하지 못했어요")
+        if todo := state.get("todo"):
+            due = datetime.fromisoformat(todo["due"])
+            planned.append(
+                f"Todoist 할 일: {todo['title']} (마감 {due:%Y-%m-%d %H:%M})"
+            )
+            planned.append("할 일 내용\n" + todo["description"])
         info = state["info"]
         area, floor = info["area_m2"], info["floor"]
         deposit = f"{info['deposit_manwon']:,}만 원"
@@ -585,8 +613,31 @@ class DogAgent:
         return market_view(query, self.public, self.db, datetime.now(SEOUL))
 
     def actions(self, ctx: PlatformContext) -> dict[str, Action]:
-        action = self.calendar().create_event_action()
-        return {action.name: action}
+        found = [
+            self.calendar().create_event_action(),
+            self.todoist().create_task_action(),
+        ]
+        return {action.name: action for action in found}
+
+
+def _todo(
+    grade: str, ratio: float | None, use: str | None, address: str, start: datetime
+) -> dict:
+    """승인 카드에 보여 주고 그대로 만드는 Todoist 할 일."""
+    checks = list(_CHECKS)
+    if use != "ok":
+        checks.append("이 호가 서류상 주택인지 확인하기")
+    if grade == DANGER:
+        checks.append("계약금 보내기 전에 전문가와 상담")
+    elif grade == UNKNOWN:
+        checks.append("시세를 확인할 다른 자료 찾기")
+    head = f"판정: {grade}" + (f" (전세가율 {ratio}%)" if ratio is not None else "")
+    return {
+        "title": f"[집보기 확인] {dong_address(address)}",
+        "due": start.isoformat(),
+        "description": "\n".join([head, *(f"- [ ] {c}" for c in checks)]),
+        "priority": {DANGER: 4, CAUTION: 3}.get(grade, 2),  # API의 4가 가장 급하다
+    }
 
 
 def _shown(grade: str, verdict: dict) -> tuple[str, dict]:

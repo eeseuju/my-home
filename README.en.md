@@ -120,7 +120,7 @@ Everyday chores are scattered across many apps. Checking a single jeonse listing
 | core: web API (globe list, intake, run list, approval card, approval decision) | ✅ Done (login with one test token; 403 if you do not own the globe) |
 | Google Calendar adapter | ✅ Done |
 | CI (Ruff, import direction check, pytest with coverage, Gitleaks) | ✅ Done |
-| Jeonse Fraud Detector (read listing → jeonse ratio from actual trade prices → approval → calendar event) | 🚧 In progress |
+| Jeonse Fraud Detector (read listing → jeonse ratio from actual trade prices → approval → calendar event and Todoist task) | 🚧 In progress |
 | Workout Agent | 🚧 Design done, not implemented |
 | Fridge Keeper | ⏳ Planned |
 | core: automatic undo (in reverse order after a mid-run rejection), stale-run cleanup function | ✅ Done |
@@ -286,7 +286,7 @@ These are the shared policies `core` will guarantee. Some are not implemented ye
 
 ### Terminal demo
 
-A terminal demo walks the Jeonse Fraud Detector from intake to approval. **It uses a real DB and calendar**, so run it only against a test calendar.
+A terminal demo walks the Jeonse Fraud Detector from intake to approval. **It uses a real DB, calendar and Todoist**, so run it only against a test calendar and project.
 
 ```sh
 uv run --env-file .env python -m globee.demo "listing text"
@@ -294,7 +294,7 @@ uv run --env-file .env python -m globee.demo "listing text"
 
 1. It accepts the text and creates a run. An LLM reads the address and deposit (needs `LLM_API_KEY` and `LLM_MODEL` in `.env`). Monthly-rent listings end as `SKIPPED`. If the deposit, lot number, housing type or exclusive area is missing, the terminal asks one question at a time (you can answer "모르겠어요", I don't know) and checks again with your answers. Run `python -m globee.core.db` first to create the new table. If the address has a lot or building number, the jeonse ratio is estimated from actual trade prices (needs `DATA_GO_KR_SERVICE_KEY` and `JUSO_CONFM_KEY` in `.env`; the first lookup of a district takes about a minute); otherwise, or with too little evidence, the verdict is ⚪. Building use is also checked from the building register: non-housing is 🔴, mixed use or an office building (officetel) is 🟡, and if the use is unknown a 🟢 result is shown as 🟡. The use of the individual unit is not checked.
 2. It shows the approval card (reasons, and what will be created on approval) and pauses.
-3. Press `y` to create a viewing event in the calendar and re-check it. Press `n` to change nothing.
+3. Press `y` to create a viewing event in the calendar and a checklist task in Todoist (needs `TODOIST_TOKEN` in `.env`) and re-check both. If the task is rejected, the event is deleted too. Press `n` to change nothing.
 4. It prints the final status, the external IDs it created, and the status changes in the audit log.
 
 Submitting the same text again creates no new run, because that business key was already handled.
@@ -315,7 +315,7 @@ This is the API the web UI will call. For now, login uses a single test token, a
 uv run --env-file .env uvicorn globee.main:app
 ```
 
-While the server is up, each agent runs on its own schedule (Seoul time), and expired approvals and stale runs are cleaned up every 5 minutes. **The Jeonse Fraud Detector runs within 5 minutes of a submission, using the real DB and calendar.**
+While the server is up, each agent runs on its own schedule (Seoul time), and expired approvals and stale runs are cleaned up every 5 minutes. **The Jeonse Fraud Detector runs within 5 minutes of a submission, using the real DB, calendar and Todoist.**
 
 Once the server is running, you can try the API at http://localhost:8000/docs. Requests need an `Authorization: Bearer <API_TEST_TOKEN>` header.
 
