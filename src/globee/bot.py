@@ -125,10 +125,7 @@ class Bot(discord.Client):
 
     @tasks.loop(seconds=10)
     async def post_cards(self) -> None:
-        try:
-            await self.post_now()
-        except Exception as error:  # 한 번 실패해도 다음 차례에 다시 한다
-            log.error("카드를 올리지 못했습니다 (%s)", type(error).__name__)
+        await self.post_now()
 
     @post_cards.before_loop
     async def _wait_login(self) -> None:
@@ -136,12 +133,15 @@ class Bot(discord.Client):
 
     async def post_now(self) -> None:
         channel = self.get_partial_messageable(self.channel_id, guild_id=self.guild_id)
-        for prompt in await self.call(self.desk.pending):
-            await channel.send(
-                make_text(prompt), view=make_view(prompt), allowed_mentions=NOBODY
-            )
-            # 올린 직후 꺼지면 같은 카드가 한 번 더 올라올 수 있다. 답은 한 번만 받는다
-            await self.call(self.desk.mark_posted, prompt.id)
+        try:
+            for prompt in await self.call(self.desk.pending):
+                await channel.send(
+                    make_text(prompt), view=make_view(prompt), allowed_mentions=NOBODY
+                )
+                # 올린 직후 꺼지면 같은 카드가 한 번 더 올라올 수 있다. 답은 한 번만 받는다
+                await self.call(self.desk.mark_posted, prompt.id)
+        except Exception as error:  # 한 번 실패해도 다음 차례에 다시 한다
+            log.error("카드를 올리지 못했습니다 (%s)", type(error).__name__)
 
     async def on_interaction(self, interaction: discord.Interaction) -> None:
         data: dict = dict(interaction.data or {})
@@ -176,7 +176,13 @@ class Bot(discord.Client):
             fields = read_fields(data)
         await interaction.response.defer(ephemeral=True, thinking=True)
         by = f"discord:{interaction.user.id}"
-        said = await self.call(self.desk.answer, prompt_id, button, by, fields, picks)
+        try:
+            said = await self.call(
+                self.desk.answer, prompt_id, button, by, fields, picks
+            )
+        except Exception as error:  # 승인은 이미 처리됐을 수 있어 버튼을 남긴다
+            log.error("답 처리 실패 (%s)", type(error).__name__)
+            said = "⚠️ 처리됐는지 확인하지 못했어요. 카드나 /현황을 확인해 주세요"
         await interaction.followup.send(said, ephemeral=True, allowed_mentions=NOBODY)
         if not said.startswith("⚠️") and interaction.message is not None:
             try:  # 답한 카드의 버튼을 지운다. 못 지워도 답은 한 번만 받는다
@@ -193,7 +199,8 @@ def add_commands(bot: Bot) -> None:
                 "이 명령을 쓸 권한이 없어요", ephemeral=True
             )
             return
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        if not interaction.response.is_done():  # 사진을 읽느라 먼저 했을 수 있다
+            await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             said = await bot.call(work, *args)
         except Exception as error:
@@ -233,7 +240,16 @@ def add_commands(bot: Bot) -> None:
                     "8MB 이하의 사진만 받아요", ephemeral=True
                 )
                 return
-            data = await 사진.read()
+            # 내려받기가 Discord의 3초 제한보다 길 수 있다
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                data = await 사진.read()
+            except Exception as error:
+                log.error("사진을 읽지 못했습니다 (%s)", type(error).__name__)
+                await interaction.followup.send(
+                    "사진을 읽지 못했어요. 다시 올려 주세요", ephemeral=True
+                )
+                return
             payload = {
                 "image": base64.b64encode(data).decode(),
                 "media_type": (사진.content_type or "").split(";")[0],

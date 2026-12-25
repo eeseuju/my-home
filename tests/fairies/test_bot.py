@@ -28,7 +28,7 @@ class FakeDesk:
 
 class Replies:
     def __init__(self):
-        self.sent, self.modals = [], []
+        self.sent, self.modals, self.defers = [], [], 0
 
     async def send_message(self, text, **more):
         self.sent.append(text)
@@ -40,7 +40,10 @@ class Replies:
         self.modals.append(modal)
 
     async def defer(self, **more):
-        pass
+        self.defers += 1
+
+    def is_done(self):
+        return self.defers > 0
 
 
 def click(custom_id, user=7, guild=1, channel=2, **data):
@@ -105,6 +108,69 @@ def test_button_modal_and_picks(prompt):
         (None, "discord:7", {}, ["계란"]),
         (0, "discord:7", {"note": "피크닉"}, []),
     ]
+
+
+def upload(user=7, size=10, broken=False):
+    """/영수증에 사진을 붙인 것처럼 부른다. (답, 내려받을 때의 defer 횟수, 접수한 것)"""
+    one = click("", user=user)
+    seen, submitted = [], []
+
+    async def read():
+        seen.append(one.response.defers)
+        if broken:
+            raise OSError("사진 주소")
+        return b"image"
+
+    async def go():
+        desk = FakeDesk(None)
+        desk.submit = lambda *args: submitted.append(args) or "받았어요"
+        bot = Bot(desk, 1, 2, 7)
+        photo = SimpleNamespace(size=size, read=read, content_type="image/png")
+        await bot.tree.get_command("영수증").callback(one, photo, None)
+
+    asyncio.run(go())
+    return one.response, seen, submitted
+
+
+def test_receipt_defers_once_before_download():
+    replies, seen, submitted = upload()
+    assert seen == [1] and replies.defers == 1
+    assert len(submitted) == 1 and replies.sent == ["받았어요"]
+
+
+def test_receipt_download_error_is_told():
+    replies, _, submitted = upload(broken=True)
+    assert submitted == []
+    assert replies.sent == ["사진을 읽지 못했어요. 다시 올려 주세요"]
+
+
+@pytest.mark.parametrize("who", [{"user": 8}, {"size": 9 * 1024 * 1024}])
+def test_receipt_refused_without_download(who):
+    replies, seen, submitted = upload(**who)
+    assert seen == [] and submitted == [] and replies.defers == 0
+    assert len(replies.sent) == 1
+
+
+def test_answer_error_keeps_buttons_and_post_error_stays_inside(prompt, caplog):
+    edits = []
+
+    async def edit(**more):
+        edits.append(more)
+
+    def fail(*args):
+        raise RuntimeError("비밀 내용")
+
+    async def go():
+        desk = FakeDesk(prompt)
+        desk.answer = desk.pending = fail
+        one = click(f"globee:b:{prompt.id}:1")
+        one.message = SimpleNamespace(edit=edit)
+        await Bot(desk, 1, 2, 7).on_interaction(one)
+        return one.response.sent
+
+    [said] = asyncio.run(go())
+    assert "확인하지 못했어요" in said and edits == []
+    assert "RuntimeError" in caplog.text and "비밀 내용" not in caplog.text + said
 
 
 def test_view_modal_and_text_fit_discord_limits(prompt):
