@@ -26,12 +26,12 @@ from globee.agents.organizer import rules, store
 from globee.agents.organizer.models import OrganizerPlan
 from globee.agents.organizer.rules import SEOUL
 from globee.agents.organizer.schema import (
-    IDEAS,
     PICK,
+    SEARCH,
     SORT_EVENT,
     EventKind,
-    Ideas,
     Picks,
+    Search,
 )
 from globee.core import store as core_store
 from globee.core.contract import (
@@ -42,7 +42,12 @@ from globee.core.contract import (
     Question,
 )
 from globee.core.db import transaction
-from globee.core.errors import InvalidInput, LookupUnavailable, RejectedError
+from globee.core.errors import (
+    InvalidInput,
+    LookupUnavailable,
+    RejectedError,
+    RetryableError,
+)
 from globee.core.states import RunStatus
 
 log = logging.getLogger(__name__)
@@ -50,6 +55,14 @@ REROLL = "다시 추천"
 DAYS = "월화수목금토일"
 MAX_ATTEMPTS = 3
 MAX_LISTED = 40  # LLM에 한 번에 보여 줄 관심 목록
+MAX_SEARCH_ROUND = 5  # 웹 검색은 다시 추천을 눌러도 이 회차까지만 한다
+WANT = {"meal": "식사 장소", "gift": "선물", "out": "외출", "home": "실내 활동"}
+SEARCH_WANT = {
+    "meal": "식사 장소 (음식점)",
+    "gift": "선물 (온라인에서 살 수 있는 상품)",
+    "out": "주말 외출 (전시, 행사, 산책, 맛집)",
+    "home": "집에서 할 만들기나 실내 활동",
+}
 FIRST = {  # 첫 질문의 버튼 -> 저장할 답
     "friend": {"식사": "meal", "다른 계획": "other"},
     "weekend": {"외출": "out", "집에서": "home"},
@@ -285,27 +298,16 @@ class OrganizerAgent:
 
         def recommend(state: OrganizerState) -> dict:
             plan_id, round_ = UUID(state["item"]["plan_id"]), state["item"]["round"]
-            current = self._sync(ctx, mine)
             with self.db() as session:
                 plan = store.get_plan(session, mine, plan_id)
                 if plan is None:
                     raise RejectedError("없는 계획입니다")
                 before = store.seen(session, plan_id)
-                interests = store.list_interests(session, mine)
             titles = {c.title for c in before if c.round < round_}
-            days = 1 if plan.kind == "weekend" else 0  # 주말이면 일요일까지
-            last_day = plan.target_date + timedelta(days=days)
-            fresh = [
-                i
-                for i in interests
-                if i.title not in titles
-                and (current is None or i.sheet_key in current)
-                and rules.open_during(i.note, plan.target_date, last_day)
-                and rules.fits(i.kind, i.price_won, plan.answer, plan.budget_won)
-            ][:MAX_LISTED]
-            found = self._choose(plan, fresh) if fresh else []
-            if not found and plan.answer == "home":
-                found = self._ideas(titles)
+            # 모임 식사와 빈 주말은 시트가 첫 필터다. 선물은 시트를 보지 않는다
+            found = [] if plan.kind == "gift" else self._from_sheet(ctx, plan, titles)
+            if not found and round_ <= MAX_SEARCH_ROUND:
+                found = self._search(plan, titles)
             with self.db() as session:
                 store.save_candidates(session, plan_id, round_, found)
             shown = [{k: v for k, v in c.items() if k != "interest_id"} for c in found]
@@ -395,19 +397,31 @@ class OrganizerAgent:
             store.save_interests(session, mine, found)
         return {interest.sheet_key for interest in found}
 
+    def _from_sheet(
+        self, ctx: PlatformContext, plan: OrganizerPlan, titles: set[str]
+    ) -> list[dict]:
+        """시트(관심 목록)에서 조건에 맞는 것을 고른다. 없으면 빈 목록."""
+        mine = UUID(ctx.installation_id)
+        current = self._sync(ctx, mine)
+        with self.db() as session:
+            interests = store.list_interests(session, mine)
+        fresh = [
+            i
+            for i in interests
+            if i.title not in titles
+            and (current is None or i.sheet_key in current)
+            and rules.open_during(i.note, plan.target_date, _last_day(plan))
+            and rules.fits(i.kind, i.price_won, plan.answer, plan.budget_won)
+        ][:MAX_LISTED]
+        return self._choose(plan, fresh) if fresh else []
+
     def _choose(self, plan: OrganizerPlan, fresh: list) -> list[dict]:
         listed = "\n".join(
             f"{n}. {i.title} | 종류 {i.kind} | 위치 {i.place or '모름'}"
             f" | 가격 {i.price_won or '모름'} | 정보 {i.note or '없음'}"
             for n, i in enumerate(fresh, start=1)
         )
-        want = {"meal": "식사 장소", "gift": "선물", "out": "외출", "home": "실내 활동"}
-        wish = (
-            f"찾는 것: {want[plan.answer]}\n"
-            f"가는 날: {plan.target_date}({'토·일' if plan.kind == 'weekend' else DAYS[plan.target_date.weekday()]})\n"
-            f"동네: {plan.area or '상관없음'}\n"
-            f"선물 종류: {plan.category or '-'}\n예산(원): {plan.budget_won or '상관없음'}"
-        )
+        wish = _wish(plan, WANT)
 
         def check(answer: Picks) -> str | None:
             numbers = [p.number for p in answer.picks]
@@ -431,21 +445,42 @@ class OrganizerAgent:
             for p in answer.picks
         ]
 
-    def _ideas(self, titles: set[str]) -> list[dict]:
-        answer = self.llm().extract(
-            IDEAS, f"이미 본 활동: {', '.join(sorted(titles)) or '없음'}", Ideas
+    def _search(self, plan: OrganizerPlan, titles: set[str]) -> list[dict]:
+        """LLM 웹 검색으로 후보를 찾는다. 링크와 예산은 코드가 다시 거른다.
+
+        검색이 안 되면 빈 목록을 돌려주고, 카드는 "찾지 못했어요"를 보여 준다.
+        """
+        asked = (
+            f"{_wish(plan, SEARCH_WANT)}\n"
+            f"이미 본 것: {', '.join(sorted(titles)) or '없음'}"
         )
-        return [
-            {
-                "interest_id": None,
-                "title": idea.title,
-                "place": "집",
-                "url": "",
-                "supplies": idea.supplies,
-                "reason": f"{idea.reason} (AI 제안)",
-            }
-            for idea in answer.ideas
-        ]
+        try:
+            answer = self.llm().extract(SEARCH, asked, Search, web_search=True)
+        except (RetryableError, RejectedError) as error:
+            log.warning("웹 검색 추천 실패: %s", type(error).__name__)
+            return []
+        found = []
+        for f in answer.found:
+            title = f.title.strip()
+            if not title or title in titles:
+                continue
+            if plan.budget_won and f.price_won and f.price_won > plan.budget_won:
+                continue  # 예산은 LLM 말을 믿지 않고 여기서 다시 본다
+            url = rules.safe_url(f.url.strip())
+            if not url and plan.kind == "gift":
+                url = rules.shop_link(title)
+            price = f" · 약 {f.price_won:,}원" if f.price_won else ""
+            found.append(
+                {
+                    "interest_id": None,
+                    "title": title[:60],
+                    "place": "집" if plan.answer == "home" else f.place.strip()[:200],
+                    "url": url,
+                    "supplies": [s.strip()[:50] for s in f.supplies if s.strip()],
+                    "reason": f"{f.reason.strip()}{price} (웹 검색)",
+                }
+            )
+        return found
 
     # ---------- 화면에 보여 줄 것 ----------
 
@@ -456,8 +491,8 @@ class OrganizerAgent:
         if not found:
             return ApprovalCard(
                 title="어울리는 것을 찾지 못했어요",
-                summary=["Muse에 릴스를 더 보내 주시면 거기서 골라 드릴게요"],
-                planned=["구글시트를 다시 읽고 새로 추천"],
+                summary=["저장한 목록과 웹 검색 모두에서 맞는 것을 찾지 못했어요"],
+                planned=["조건을 바꾸지 않고 한 번 더 찾아봐요"],
                 approve_label="다시 찾아보기",
                 reject_label="이번엔 그만할래요",
             )
@@ -591,6 +626,23 @@ def _note(chosen) -> str:
     if chosen.supplies:
         lines.append("준비물: " + ", ".join(chosen.supplies))
     return "\n".join(line for line in lines if line)
+
+
+def _last_day(plan: OrganizerPlan) -> date:
+    """주말이면 일요일까지 본다."""
+    return plan.target_date + timedelta(days=1 if plan.kind == "weekend" else 0)
+
+
+def _wish(plan: OrganizerPlan, want: dict[str, str]) -> str:
+    """LLM에 넘길 조건. 받는 사람 이름 같은 일정 제목은 넣지 않는다."""
+    day = "토·일" if plan.kind == "weekend" else DAYS[plan.target_date.weekday()]
+    return (
+        f"찾는 것: {want[plan.answer]}\n"
+        f"가는 날: {plan.target_date}({day})\n"
+        f"동네: {plan.area or '상관없음'}\n"
+        f"선물 종류: {plan.category or '-'}\n"
+        f"예산(원): {plan.budget_won or '상관없음'}"
+    )
 
 
 def _env_tab() -> str:

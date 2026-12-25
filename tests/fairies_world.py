@@ -137,10 +137,19 @@ class FakeLLM:
     """형식마다 미리 정한 답을 준다. 답이 함수면 물어본 글을 넣어 부른다."""
 
     def __init__(self):
-        self.answers = {"EventKind": {"kind": "other"}}
+        self.answers = {"EventKind": {"kind": "other"}, "Search": {"found": []}}
         self.asked = []
 
-    def extract(self, instructions, user_text, schema, *, images=(), check=None):
+    def extract(
+        self,
+        instructions,
+        user_text,
+        schema,
+        *,
+        images=(),
+        check=None,
+        web_search=False,
+    ):
         self.asked.append((schema.__name__, user_text, images))
         answer = self.answers[schema.__name__]
         if isinstance(answer, type) and issubclass(answer, Exception):

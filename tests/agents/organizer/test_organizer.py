@@ -98,20 +98,46 @@ def test_reroll_hides_what_was_shown(world):
     assert "을지로 국수" in second.lines[0]
     world.press(second, "다시 추천")
     empty = world.card()
-    assert "찾지 못했어요" in empty.title  # 음식점은 지어내지 않는다
+    assert "찾지 못했어요" in empty.title  # 시트도 웹 검색도 없으면 지어내지 않는다
     world.press(empty, "이번엔 그만할래요")
     scan(world)
     assert [p for p in world.cards() if p.buttons] == []
 
 
-def test_gift_is_marked_only_after_it_is_ready(world):
+def test_gift_is_found_by_web_search_and_marked_only_after_it_is_ready(world):
     quiet(world)
+    world.llm.answers["Search"] = {
+        "found": [
+            {  # 예산 5만을 넘으면 코드가 뺀다
+                "title": "향수 세트",
+                "place": "",
+                "url": "https://shop.example/perfume",
+                "price_won": 90000,
+                "reason": "인기 상품이에요",
+                "supplies": [],
+            },
+            {  # 링크가 이상하면 네이버 쇼핑 검색 링크로 바꾼다
+                "title": "핸드크림",
+                "place": "",
+                "url": "javascript:alert(1)",
+                "price_won": 30000,
+                "reason": "겨울에 쓰기 좋아요",
+                "supplies": [],
+            },
+        ]
+    }
     day = in_days(world, 10, 0)
     world.calendar.add("bday", "엄마 생일", day, all_day=True)
     scan(world)
     world.press(world.card(), "네, 준비할래요")
     world.press(world.card(), "적기", fields={"category": "뷰티", "budget": "5만"})
-    world.press(world.card(), "1. 핸드크림")
+
+    offer = world.card()
+    assert world.llm.asked[-1][0] == "Search"  # 선물은 시트를 보지 않는다
+    assert "엄마" not in world.llm.asked[-1][1]  # 받는 사람 이름은 넘기지 않는다
+    assert "향수 세트" not in " ".join(offer.lines)
+    assert "웹 검색" in offer.lines[0]
+    world.press(offer, "1. 핸드크림")
 
     buy = world.card()
     hosts = {
@@ -152,18 +178,67 @@ def test_empty_weekend_becomes_a_new_event(world):
     assert datetime.fromisoformat(made["start"]).weekday() == 6
 
 
-def test_home_ideas_come_from_the_llm_when_the_list_is_empty(world):
+def test_home_activity_is_searched_on_the_web_when_the_sheet_is_empty(world):
     quiet(world)
     for key in [k for k in world.calendar.items if k.startswith("busy")]:
         del world.calendar.items[key]
     world.sheet.table = []
-    world.llm.answers["Ideas"] = {
-        "ideas": [{"title": "종이 모빌", "reason": "쉬워요", "supplies": ["색종이"]}]
+    world.llm.answers["Search"] = {
+        "found": [
+            {
+                "title": "종이 모빌",
+                "place": "",
+                "url": "",
+                "price_won": None,
+                "reason": "쉬워요",
+                "supplies": ["색종이"],
+            }
+        ]
     }
     scan(world)
     world.press(next(p for p in world.cards() if p.buttons), "집에서")
     offer = next(p for p in world.cards() if p.buttons)
-    assert "AI 제안" in offer.lines[0]
+    assert "종이 모빌" in offer.lines[0]
+    assert "웹 검색" in offer.lines[0]
+
+
+def test_meal_uses_the_sheet_first_and_the_web_after_it_runs_out(world):
+    quiet(world)
+    world.calendar.add("meet", "민지 만나기", in_days(world, 10), 2)
+    world.llm.answers["Search"] = {
+        "found": [
+            {
+                "title": "을지로 냉면",
+                "place": "서울 을지로",
+                "url": "https://map.example/naengmyeon",
+                "price_won": 15000,
+                "reason": "을지로 노포예요",
+                "supplies": [],
+            }
+        ]
+    }
+    scan(world)
+    world.press(world.card(), "식사")
+    world.press(world.card(), "적기", fields={"area": "을지로", "budget": "3만"})
+    first = world.card()
+    assert "을지로 파스타" in first.lines[0]  # 시트가 먼저다
+    world.press(first, "다시 추천")
+    second = world.card()
+    assert "을지로 국수" in second.lines[0]
+    world.press(second, "다시 추천")
+    web = world.card()  # 시트를 다 보면 웹 검색
+    assert "을지로 냉면" in web.lines[0]
+    assert "을지로 파스타" in world.llm.asked[-1][1]  # 이미 본 것은 빼 달라고 한다
+
+
+def test_web_search_failure_shows_the_empty_card(world):
+    quiet(world)
+    world.calendar.add("bday", "엄마 생일", in_days(world, 10, 0), all_day=True)
+    world.llm.answers["Search"] = RetryableError
+    scan(world)
+    world.press(world.card(), "네, 준비할래요")
+    world.press(world.card(), "적기", fields={"category": "뷰티", "budget": "5만"})
+    assert "찾지 못했어요" in world.card().title
 
 
 def test_other_events_and_tagged_events_are_left_alone(world):
