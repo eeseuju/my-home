@@ -7,14 +7,19 @@ from types import SimpleNamespace
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
+import discord
 import pytest
 
 from globee.agents import AGENTS
+from globee.agents.dog import DogAgent
+from globee.agents.dog.models import DogListing
+from globee.bot import app
 from globee.bot.app import Bot, make_modal, make_text, make_view, read_fields
-from globee.bot.desk import Prompt
+from globee.bot.desk import Desk, Prompt
 from globee.core.contract import Record
 from globee.core.errors import RejectedError
 from globee.core.models import AgentInstallation, Outbox, Workspace
+from globee.core.runner import Runner
 from globee.install import FAIRIES, OWNER, bot_agents, install
 from tests.fake_agent import FakeAgent
 
@@ -445,3 +450,175 @@ def test_records_and_empty_overview(world):
     record = Record("1", "제목", "요약", "끝", NOON)
     world.runner.agents["fake"].records = lambda ctx: [record]
     assert world.desk.records("fake") == ["[끝] 제목 — 요약"]
+
+
+# ---------- 말로 시키기 ----------
+
+
+def said_in_channel(
+    text="저녁 뭐 먹지", user=7, channel=2, bot=False, webhook=None, files=()
+):
+    replies = []
+
+    async def reply(said, **more):
+        replies.append(said)
+
+    return SimpleNamespace(
+        content=text,
+        channel=SimpleNamespace(id=channel),
+        author=SimpleNamespace(id=user, bot=bot),
+        webhook_id=webhook,
+        type=discord.MessageType.default,
+        attachments=[SimpleNamespace(filename=name) for name in files],
+        reply=reply,
+        replies=replies,
+    )
+
+
+def chat(message, answer="맡겼어요"):
+    asked = []
+
+    def work(text):
+        asked.append(text)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    async def go():
+        desk = FakeDesk(None)
+        desk.chat = work
+        await Bot(desk, 1, 2, 7).on_message(message)
+
+    asyncio.run(go())
+    return asked, message.replies
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"user": 8},
+        {"channel": 9},
+        {"bot": True},
+        {"webhook": 3},
+        {"text": "  "},
+        {"text": "", "files": ("photo.png",)},
+        {"text": "/저녁"},
+    ],
+)
+def test_chat_ignores_others_without_asking_llm(other):
+    assert chat(said_in_channel(**other)) == ([], [])
+
+
+@pytest.mark.parametrize(
+    "long", [{"text": "가" * 4001}, {"text": "", "files": ("message.txt",)}]
+)
+def test_chat_too_long_goes_to_write(long):
+    assert chat(said_in_channel(**long)) == ([], [app.TOO_LONG])
+
+
+def test_chat_replies_only_when_there_is_something_to_say(caplog):
+    assert chat(said_in_channel()) == (["저녁 뭐 먹지"], ["맡겼어요"])
+    assert chat(said_in_channel(), answer=None) == (["저녁 뭐 먹지"], [])
+    _, replies = chat(said_in_channel("비밀 내용"), answer=OSError("비밀 내용"))
+    assert replies == ["지금은 할 수 없어요. 잠시 뒤 다시 해 주세요"]
+    assert "OSError" in caplog.text and "비밀 내용" not in caplog.text
+
+
+def test_missing_intent_starts_again_without_chat(monkeypatch):
+    runs = []
+
+    def run(bot, token, **more):
+        runs.append(bot.intents.message_content)
+        if bot.intents.message_content:
+            raise discord.PrivilegedIntentsRequired(None)
+
+    monkeypatch.setattr(Bot, "run", run)
+    app.run_bot(FakeDesk(None), "token", 1, 2, 7)
+    assert runs == [True, False]
+
+
+def picks(world, job, several=False):
+    world.desk.llm = lambda: world.llm
+    world.llm.answers["Pick"] = {"job": job, "several": several}
+
+
+def number_of(world, what):
+    jobs = [
+        job
+        for name in world.desk.installations()
+        for job in getattr(world.runner.agents[name], "chat_jobs", {})
+    ]
+    return jobs.index(what) + 1
+
+
+def submitted(world, monkeypatch):
+    found = []
+    real = world.runner.submit
+
+    def submit(installation, payload):
+        found.append(payload)
+        return real(installation, payload)
+
+    monkeypatch.setattr(world.runner, "submit", submit)
+    return found
+
+
+@pytest.mark.parametrize(
+    ("what", "payload"),
+    [
+        ("날짜가 있는 약속을 일정에 넣기", {"kind": "text", "text": "적은 말"}),
+        ("장 봐 온 것(영수증 글) 적기", {"text": "적은 말"}),
+        ("저녁 메뉴 정하기", {"cook": True}),
+    ],
+)
+def test_chat_submits_what_the_agent_declared(world, monkeypatch, what, payload):
+    found = submitted(world, monkeypatch)
+    # 접수한 뒤의 실행이 읽을 답. 여기서는 접수한 모양만 본다
+    world.llm.answers |= {"Receipt": RejectedError, "Event": RejectedError}
+    picks(world, number_of(world, what))
+    said = world.desk.chat("적은 말")
+    assert found == [payload]
+    assert said.startswith(f"'{what}'(으)로 접수했어요")
+
+
+def test_chat_does_nothing_when_unsure_or_two_jobs(world, monkeypatch):
+    found = submitted(world, monkeypatch)
+    picks(world, 0)
+    assert world.desk.chat("오늘 날씨 좋다") is None
+    picks(world, 1, several=True)
+    assert world.desk.chat("일정 넣고 저녁도") == "한 번에 하나만 말해 주세요"
+    picks(world, 99)
+    with pytest.raises(RejectedError):
+        world.desk.chat("아무 말")
+    assert found == []
+
+
+def test_turned_off_agent_is_not_offered(world):
+    turn(world, False)
+    asked = []
+
+    def extract(instructions, text, schema, **more):
+        asked.append(instructions)
+        return schema(job=0, several=False)
+
+    world.desk.llm = lambda: SimpleNamespace(extract=extract)
+    world.desk.chat("저녁")
+    assert "일정에 넣기" in asked[0] and "저녁 메뉴" not in asked[0]
+
+
+def test_chat_takes_a_listing(session):
+    def db():
+        return nullcontext(session)
+
+    globe = Workspace(owner_user_id="user-1", name="집")
+    session.add(globe)
+    session.flush()
+    session.add(AgentInstallation(workspace_id=globe.id, agent="dog"))
+    session.flush()
+    llm = SimpleNamespace(
+        extract=lambda i, text, schema, **more: schema(job=1, several=False)
+    )
+    desk = Desk(Runner([DogAgent(db=db)], db=db), globe.id, db=db, llm=lambda: llm)
+    said = desk.chat("망원동 12-3 전세 2억")
+    assert said.startswith("'붙여 넣은 전월세 매물 글 검사하기'(으)로 접수했어요")
+    assert session.query(DogListing).count() == 1

@@ -2,7 +2,7 @@
 
 실행: uv run --env-file .env python -m globee.bot
 봇이 Discord에 먼저 접속하는 방식이라 공개 주소가 필요 없다.
-정해 둔 서버와 채널에서, 정해 둔 사람이 누른 것만 받는다.
+정해 둔 서버와 채널에서, 정해 둔 사람이 누른 것과 적은 말만 받는다.
 """
 
 import asyncio
@@ -26,6 +26,8 @@ from globee.install import install
 
 log = logging.getLogger(__name__)
 MAX_IMAGE = 8 * 1024 * 1024
+MAX_CHAT = 4000  # /쓰기 입력 창과 같다
+TOO_LONG = "글이 너무 길어요. /쓰기로 넣어 주세요"
 BUTTON = re.compile(r"globee:(b|p|m):([0-9a-f-]{36}):(\d+)")  # 버튼, 고르기, 입력 창
 WRITE = re.compile(r"globee:w:([a-z0-9_-]+)")  # /쓰기 입력 창
 NOBODY = discord.AllowedMentions.none()
@@ -106,8 +108,13 @@ def read_fields(data: dict) -> dict[str, str]:
 
 
 class Bot(discord.Client):
-    def __init__(self, desk: Desk, guild: int, channel: int, approver: int) -> None:
-        super().__init__(intents=discord.Intents.none())
+    def __init__(
+        self, desk: Desk, guild: int, channel: int, approver: int, chat: bool = True
+    ) -> None:
+        intents = discord.Intents.none()
+        # 적은 말을 읽는 권한. 개발자 화면에서 켜지 않았으면 Discord가 접속을 끊는다
+        intents.guild_messages = intents.message_content = chat
+        super().__init__(intents=intents)
         self.desk, self.guild_id = desk, guild
         self.channel_id, self.approver = channel, approver
         self.tree = app_commands.CommandTree(self)
@@ -178,6 +185,40 @@ class Bot(discord.Client):
         await self.tell(
             interaction, "\n".join(said) if isinstance(said, list) else said
         )
+        await self.post_now()
+
+    async def on_message(self, message: discord.Message) -> None:
+        """정해 둔 채널에 정해 둔 사람이 적은 말. 채널 ID는 서버가 달라도 겹치지 않는다."""
+        if (
+            message.channel.id != self.channel_id
+            or message.author.id != self.approver
+            or message.author.bot
+            or message.webhook_id
+            or message.type
+            not in (discord.MessageType.default, discord.MessageType.reply)
+        ):
+            return
+        text = message.content.strip()
+        # 긴 글은 Discord가 message.txt 파일로 바꿔 보낸다
+        filed = any(a.filename == "message.txt" for a in message.attachments)
+        if len(text) > MAX_CHAT or (not text and filed):
+            said: str | None = TOO_LONG
+        elif not text or text.startswith("/"):
+            return
+        else:
+            try:
+                said = await self.call(self.desk.chat, text)
+            except Exception as error:  # 적은 글은 로그에 남기지 않는다
+                log.error("채팅 처리 실패 (%s)", type(error).__name__)
+                said = "지금은 할 수 없어요. 잠시 뒤 다시 해 주세요"
+        if said is None:
+            return
+        try:
+            await message.reply(
+                said[:1900], mention_author=False, allowed_mentions=NOBODY
+            )
+        except Exception as error:
+            log.error("답을 보내지 못했습니다 (%s)", type(error).__name__)
         await self.post_now()
 
     async def on_interaction(self, interaction: discord.Interaction) -> None:
@@ -337,4 +378,15 @@ def main() -> None:
         sys.exit(f"DISCORD_BOT_TOKEN과 {', '.join(names)}를 .env에 적어 주세요")
     runner = Runner(AGENTS, checkpointer=open_checkpointer())
     desk = Desk(runner, install())
-    Bot(desk, *(int(i) for i in ids)).run(token, log_handler=None)
+    run_bot(desk, token, *(int(i) for i in ids))
+
+
+def run_bot(desk: Desk, token: str, guild: int, channel: int, approver: int) -> None:
+    try:
+        Bot(desk, guild, channel, approver).run(token, log_handler=None)
+    except discord.PrivilegedIntentsRequired:
+        log.warning(
+            "말로 시키기를 끄고 켭니다. Discord 개발자 화면에서 "
+            "Message Content Intent를 켜면 쓸 수 있어요"
+        )
+        Bot(desk, guild, channel, approver, chat=False).run(token, log_handler=None)
