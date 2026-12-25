@@ -12,6 +12,7 @@ from globee.agents.fridge import rules, store
 from globee.agents.fridge.models import FridgeReceipt
 from globee.agents.fridge.rules import Need, Recipe, Stock
 from globee.core.api import create_app
+from globee.core.auth import fixed_token
 from globee.core.errors import RejectedError
 from globee.core.models import Approval, Run
 
@@ -288,7 +289,7 @@ def expire_and_retry(world, run_id):
     assert world.runner.expire_approvals() == [run_id]
     world.cards()
     token = "t" * 32
-    api = TestClient(create_app(world.runner, token=token, user="user-1"))
+    api = TestClient(create_app(world.runner, fixed_token(token, "user-1")))
     return api.post(
         f"/runs/{run_id}/retry", headers={"Authorization": f"Bearer {token}"}
     )

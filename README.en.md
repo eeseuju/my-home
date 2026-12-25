@@ -117,7 +117,7 @@ Everyday chores are scattered across many apps. Checking a single jeonse listing
 | core: contract, state transitions, error types | ✅ Done |
 | core: minimal runner (intake, business-key dedup, wait for approval and resume, re-check after execution) | ✅ Done |
 | Shared Neon tables and migrate, SQLAlchemy 2.0 models | ✅ Done |
-| core: web API (globe list, intake, run list, approval card, approval decision) | ✅ Done (login with one test token; 403 if you do not own the globe) |
+| core: web API (globe list, intake, run list, approval card, approval decision) | ✅ Done (login with one test token when Keycloak is not set up; 403 if you do not own the globe) |
 | Google Calendar adapter | ✅ Done |
 | CI (Ruff, import direction check, pytest with coverage, Gitleaks) | ✅ Done |
 | Jeonse Fraud Detector (read listing → jeonse ratio from actual trade prices → approval → calendar event) | 🚧 In progress |
@@ -125,8 +125,8 @@ Everyday chores are scattered across many apps. Checking a single jeonse listing
 | Fridge Keeper | ⏳ Planned |
 | core: automatic undo (in reverse order after a mid-run rejection), stale-run cleanup function | ✅ Done |
 | core: scheduler (scheduled runs, automatic approval expiry, stale-run cleanup) | ✅ Done (runs while the API server is up) |
+| core: login token check (Keycloak) | ✅ Done (active when `KEYCLOAK_ISSUER` is set) |
 | core: notifications (outbox → Discord, quiet hours, up to 3 tries) | ✅ Done (runs while the API server is up) |
-| core: login (Keycloak) | ⏳ Planned |
 | Web (3D globe, approval inbox, dashboard) | ⏳ Planned (only previous-concept prototype screens exist) |
 | T1–T8 scenario tests | ⏳ Planned |
 
@@ -264,7 +264,7 @@ These are the shared policies `core` will guarantee. Some are not implemented ye
    DATABASE_URL=your-neon-url
    GOOGLE_SERVICE_ACCOUNT_FILE=./secrets/sa.json
    GOOGLE_CALENDAR_ID=xxxx@group.calendar.google.com
-   API_TEST_TOKEN=your-test-token   # only for the API server; at least 32 characters
+   API_TEST_TOKEN=your-test-token   # only for the API server without Keycloak; at least 32 characters
    ```
    Create `API_TEST_TOKEN` with this command.
    ```sh
@@ -301,7 +301,9 @@ Submitting the same text again creates no new run, because that business key was
 
 ### API server
 
-This is the API the web UI will call. For now, login uses a single test token, and whoever holds it is treated as the demo user.
+This is the API the web UI will call. When `KEYCLOAK_ISSUER` is set, only access tokens issued by Keycloak are accepted (the test token does not work). Otherwise login uses a single test token, and whoever holds it is treated as the demo user. A sample Keycloak setup is in `infra/keycloak/globee-realm.json`. Its `demo` account has no password: after importing, set one in the Keycloak admin console under Users → `demo` → Credentials before logging in.
+
+For now the server has only one Calendar, Todoist, and Discord connection each, so create a login account for the owner only. Per-user connections do not exist yet.
 
 ```sh
 uv run --env-file .env uvicorn globee.main:app
@@ -309,7 +311,7 @@ uv run --env-file .env uvicorn globee.main:app
 
 While the server is up, each agent runs on its own schedule (Seoul time), and expired approvals and stale runs are cleaned up every 5 minutes. **The Jeonse Fraud Detector runs within 5 minutes of a submission, using the real DB and calendar.**
 
-Once the server is running, you can try the API at http://localhost:8000/docs. Requests need an `Authorization: Bearer <API_TEST_TOKEN>` header.
+Once the server is running, you can try the API at http://localhost:8000/docs. Requests need an `Authorization: Bearer <token>` header: a Keycloak access token, or `API_TEST_TOKEN` when `KEYCLOAK_ISSUER` is not set.
 
 | Path | Description |
 | --- | --- |
@@ -390,7 +392,8 @@ Results, marked as real calls or injected errors, will be recorded in `tests/sce
     - [ ] Audit log export
     - [x] Scheduler, automatic approval expiry
     - [x] Web API, per-globe permissions (test token)
-    - [ ] Login (Keycloak)
+    - [x] Login token check (Keycloak)
+    - [ ] Web login screen
     - [x] Postgres checkpointer for recovery after restart
 - [ ] Phase 1 agents: Jeonse Fraud Detector, Workout, Fridge Keeper + T1–T8 each
 - [ ] Web: 3D globe, approval inbox, dashboard

@@ -8,6 +8,7 @@ from sqlalchemy import func, select, update
 
 from globee.agents.fake import FakeAgent
 from globee.core.api import create_app
+from globee.core.auth import fixed_token
 from globee.core.contract import AgentConfig, Question
 from globee.core.errors import InvalidInput
 from globee.core.models import AgentInstallation, Approval, Run, Workspace
@@ -29,7 +30,7 @@ def make_client(session, agent):
     def _make(user="user-1", token=TOKEN):
         runner = Runner([agent], db=lambda: nullcontext(session))
         return TestClient(
-            create_app(runner, token=TOKEN, user=user),
+            create_app(runner, fixed_token(TOKEN, user)),
             headers={"Authorization": f"Bearer {token}"},
             raise_server_exceptions=False,
         )
@@ -212,7 +213,7 @@ def test_server_error_hides_details(monkeypatch, client, run_id):
 
 def test_short_token_is_refused():
     with pytest.raises(ValueError):
-        create_app(Runner([]), token="your-test-token", user="user-1")
+        fixed_token("your-test-token", user="user-1")
 
 
 def test_agents_and_settings(session, client, ws):

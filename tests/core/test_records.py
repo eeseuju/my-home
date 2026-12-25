@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from globee.agents.fake import FakeAgent
 from globee.core.api import create_app
+from globee.core.auth import fixed_token
 from globee.core.contract import AgentConfig, Record
 from globee.core.runner import Runner
 
@@ -45,7 +46,7 @@ def make_client(session, fake, other):
     def _make(user="user-1", token=TOKEN):
         runner = Runner([fake, other, Silent()], db=lambda: nullcontext(session))
         return TestClient(
-            create_app(runner, token=TOKEN, user=user),
+            create_app(runner, fixed_token(TOKEN, user)),
             headers={"Authorization": f"Bearer {token}"},
         )
 
