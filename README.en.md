@@ -464,13 +464,15 @@ Results, marked as real calls or injected errors, will be recorded in `tests/sce
 ```text
 ├── src/globee/
 │   ├── core/          # contract, states, runner, store, DB and models (SQLAlchemy), API, logging, scheduler, outbox
-│   ├── agents/        # agent code; each owner edits only their folder (dog/, later workout/, fridge/ ...)
+│   ├── agents/        # agent code; each owner edits only their folder (dog/, fridge/, forge/, workout/ ...)
 │   ├── adapters/      # external tool connections (google_calendar.py, llm.py, todoist.py, discord.py ...)
+│   ├── bot/           # Discord bot (python -m globee.bot)
 │   ├── main.py        # API server (uvicorn globee.main:app)
+│   ├── install.py     # sets up the bot's globe and fairies
 │   └── demo.py        # terminal demo
-├── agents/            # per-agent docs (workout/README.md, design blueprint)
-├── tests/             # core/, adapters/, agents/{name}/, agents/dog/test_scenarios.py (T1–T8)
-├── docs/              # architecture.md, later problem, tool-contracts, runbook
+├── infra/             # Keycloak and Phoenix setup
+├── tests/             # core/, adapters/, agents/{name}/, bot/, integration/
+├── docs/              # architecture, test plan, runbook ...
 ├── images/            # README screenshots
 └── web/               # (planned) 3D globe, approval inbox, dashboard
 ```
@@ -487,7 +489,7 @@ Results, marked as real calls or injected errors, will be recorded in `tests/sce
 2. Branch from `dev` (`git switch -c feat/23-dog-graph dev`).
 3. Commit (`git commit -m "feat(dog): add first detector graph"`).
 4. Push and open a PR into `dev`. `dev` only accepts changes through PRs.
-5. Get a review from **at least one other teammate**, and merge only when CI passes.
+5. When CI passes, the author merges their own PR.
 
 * Edit agent code only inside your own `src/globee/agents/{name}/` folder.
 * PRs that change `core/` must pass the FakeAgent tests.

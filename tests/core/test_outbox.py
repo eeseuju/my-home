@@ -12,7 +12,6 @@ from pydantic import ValidationError
 from sqlalchemy import create_engine, func, select, text, update
 from sqlalchemy.orm import sessionmaker
 
-from globee.agents.fake import FakeAgent
 from globee.core import store
 from globee.core.contract import AgentConfig
 from globee.core.db import engine, migrate
@@ -29,6 +28,7 @@ from globee.core.outbox import SEOUL
 from globee.core.runner import Runner
 from globee.core.scheduler import create_scheduler
 from globee.core.states import RunStatus as S
+from tests.fake_agent import FakeAgent
 
 NOON = datetime(2026, 12, 24, 12, 0, tzinfo=SEOUL)
 

@@ -106,33 +106,35 @@ my-home/
 │   ├── core/                # 공통. 에이전트 이름을 모른다
 │   │   ├── contract.py      # Agent, Action, ApprovalCard, PlatformContext
 │   │   ├── states.py        # RunStatus와 허용된 상태 전이
-│   │   ├── registry.py      # 등록된 에이전트 조회
-│   │   ├── db.py            # Neon 연결, 공통 테이블
-│   │   ├── runner.py        # 실행, Checkpointer, 승인 후 재개
-│   │   ├── approvals.py     # 승인·거절·만료
-│   │   ├── auth.py          # Keycloak 토큰 검사, 글로브별 권한
-│   │   ├── compensation.py  # do/undo/verify 실행기
+│   │   ├── errors.py        # 공통 오류
+│   │   ├── db.py, models.py # Neon 연결, 공통 테이블, Checkpointer
+│   │   ├── store.py         # 실행·승인·감사로그 저장
+│   │   ├── runner.py        # 실행, 승인 후 재개, 되돌리기
+│   │   ├── retry.py         # 조회 다시 시도
+│   │   ├── toolcalls.py     # 판단할 때 한 조회 기록
+│   │   ├── auth.py          # API 토큰·Keycloak 검사
 │   │   ├── outbox.py        # 알림 발송, 방해 금지, 재시도
-│   │   ├── audit.py         # 감사로그
-│   │   ├── scheduler.py     # 설치별 정기 실행
-│   │   ├── weather.py       # 글로브 위치 날씨 캐시 (웹 연출용)
-│   │   └── api.py           # /agents/{name}/... 공통 라우터
+│   │   ├── scheduler.py     # 정기 실행과 정리
+│   │   ├── log.py           # 로그 설정
+│   │   └── api.py           # 웹용 API
 │   ├── agents/              # 각자 자기 폴더만 수정
 │   │   ├── __init__.py      # AGENTS 등록 목록
-│   │   ├── dog/             # state, schema, prompts, rules, graph, cards, store
-│   │   ├── workout/
-│   │   ├── fridge/
-│   │   ├── reviver/
-│   │   └── forge/
-│   └── adapters/            # 외부 도구 연결 (공유)
-│       ├── public_data.py
-│       ├── open_meteo.py    # 날씨 예보(운동)·지금 날씨(웹 연출) 함께 사용
-│       ├── calendar/        # port.py, google.py
-│       ├── todo/            # port.py, todoist.py
-│       └── messenger/       # port.py, discord.py
-├── web/                     # React Three Fiber, 승인함, 대시보드, 날씨 연출
-├── tests/                   # core/, agents/{name}/, scenarios/ (T1~T8)
-└── docs/                    # problem, architecture, tool-contracts, runbook
+│   │   ├── dog/             # 전세사기탐지
+│   │   ├── calendar/        # 캘린더 요정
+│   │   ├── organizer/       # 정리 요정
+│   │   ├── fridge/          # 냉장고지킴이
+│   │   ├── forge/           # 멘탈리티제련소
+│   │   └── workout/         # 운동 (만드는 중)
+│   ├── adapters/            # 외부 도구 연결 (공유): google_calendar, google_sheets,
+│   │                        # todoist, discord, llm, public_data, tracing
+│   ├── bot/                 # Discord 봇: app.py(화면), desk.py(창구)
+│   ├── main.py              # API 서버
+│   ├── install.py           # 봇 글로브와 요정 설치
+│   └── demo.py              # 터미널 데모
+├── infra/                   # Keycloak·Phoenix 실행 설정
+├── tests/                   # core/, adapters/, agents/{name}/, bot/, integration/
+├── docs/                    # 설계, 시험 계획, runbook 등
+└── images/                  # README 스크린샷
 ```
 
 ### 규칙

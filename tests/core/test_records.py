@@ -7,11 +7,11 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
-from globee.agents.fake import FakeAgent
 from globee.core.api import create_app
 from globee.core.auth import fixed_token
 from globee.core.contract import AgentConfig, Record
 from globee.core.runner import Runner
+from tests.fake_agent import FakeAgent
 
 TOKEN = "t" * 32
 NOW = datetime(2026, 12, 24, 12, tzinfo=UTC)

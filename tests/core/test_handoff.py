@@ -6,12 +6,12 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 
-from globee.agents.fake import FakeAgent
 from globee.core.contract import PlatformContext, Question
 from globee.core.errors import HandoffRefused, HandoffUnknown, InvalidInput
 from globee.core.models import AgentInstallation, Run, Workspace
 from globee.core.runner import Runner
 from globee.core.states import RunStatus as S
+from tests.fake_agent import FakeAgent
 
 SECRET = "비밀 글"
 

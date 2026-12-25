@@ -10,13 +10,13 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from globee.agents import AGENTS
-from globee.agents.fake import FakeAgent
-from globee.bot import Bot, make_modal, make_text, make_view, read_fields
+from globee.bot.app import Bot, make_modal, make_text, make_view, read_fields
+from globee.bot.desk import Prompt
 from globee.core.contract import Record
 from globee.core.errors import RejectedError
 from globee.core.models import AgentInstallation, Outbox, Workspace
-from globee.desk import Prompt
 from globee.install import FAIRIES, OWNER, bot_agents, install
+from tests.fake_agent import FakeAgent
 
 
 class FakeDesk:

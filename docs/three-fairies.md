@@ -8,7 +8,7 @@
 냉장고 요정 ──승인──▶ 재고 DB, Discord 레시피 카드
    ▲ 영수증, 구글시트의 레시피
 
-버튼과 명령어: Discord ◀▶ bot.py ◀▶ desk.py ◀▶ core의 Runner ◀▶ 요정
+버튼과 명령어: Discord ◀▶ bot/app.py ◀▶ bot/desk.py ◀▶ core의 Runner ◀▶ 요정
 ```
 
 요정끼리는 서로의 코드를 가져다 쓰지 않는다. `ctx.send("calendar", 요청)`으로 맡긴다.
@@ -46,8 +46,8 @@
 
 | 파일 | 역할 |
 | --- | --- |
-| `bot.py` | Discord 화면. 버튼, 고르기, 입력 창, 명령어 8개(`/쓰기`와 `/기록`은 설치된 다른 에이전트도 씀). 누른 사람이 승인자인지 확인 |
-| `desk.py` | 창구. 승인 카드와 질문을 모으고, 누른 답을 실행에 전달. Discord를 몰라 따로 시험할 수 있음 |
+| `bot/app.py` | Discord 화면. 버튼, 고르기, 입력 창, 명령어 8개(`/쓰기`와 `/기록`은 설치된 다른 에이전트도 씀). 누른 사람이 승인자인지 확인 |
+| `bot/desk.py` | 창구. 승인 카드와 질문을 모으고, 누른 답을 실행에 전달. Discord를 몰라 따로 시험할 수 있음 |
 | `install.py` | 세 요정을 글로브에 설치. 봇을 켜면 저절로 실행됨 |
 
 명령어: `/정리`, `/일정`, `/저녁`, `/영수증`, `/재고`, `/현황`
@@ -74,7 +74,7 @@
 | `agents/organizer/test_organizer.py` | 모임, 선물, 빈 주말의 처음부터 끝까지 |
 | `agents/fridge/test_fridge.py` | 영수증, 저녁, 구매, 차감, 재료 판단 규칙 |
 | `integration/test_fairies_scenarios.py` | T1~T8 |
-| `test_bot.py` | 승인자 확인, 버튼과 입력 창, 설치 |
+| `bot/test_bot.py` | 승인자 확인, 버튼과 입력 창, 설치 |
 | `adapters/test_google_sheets.py` | 시트 읽기와 오류 |
 
 ## 다른 문서

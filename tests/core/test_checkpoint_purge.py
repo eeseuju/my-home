@@ -7,11 +7,11 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import func, select, update
 
-from globee.agents.fake import FakeAgent
 from globee.core import store
 from globee.core.models import Audit, Run
 from globee.core.runner import RetryUnavailable, Runner
 from globee.core.states import RunStatus as S
+from tests.fake_agent import FakeAgent
 
 
 @pytest.fixture

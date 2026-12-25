@@ -6,10 +6,10 @@ from datetime import datetime
 import pytest
 
 from globee.agents.dog import DogAgent
+from globee.bot.desk import Desk
 from globee.core import store
 from globee.core.models import AgentInstallation, Workspace
 from globee.core.outbox import SEOUL
-from globee.desk import Desk
 from globee.install import FAIRIES
 from tests.agents.dog.test_dog import (  # noqa: F401  fixture를 함께 쓴다
     INFO,

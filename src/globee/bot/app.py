@@ -18,11 +18,10 @@ from discord import app_commands
 from discord.ext import tasks
 
 from globee.agents import AGENTS
+from globee.bot.desk import Desk, Prompt
 from globee.core.contract import Asks
 from globee.core.db import open_checkpointer
-from globee.core.log import setup_logging
 from globee.core.runner import Runner
-from globee.desk import Desk, Prompt
 from globee.install import install
 
 log = logging.getLogger(__name__)
@@ -339,8 +338,3 @@ def main() -> None:
     runner = Runner(AGENTS, checkpointer=open_checkpointer())
     desk = Desk(runner, install())
     Bot(desk, *(int(i) for i in ids)).run(token, log_handler=None)
-
-
-if __name__ == "__main__":
-    setup_logging()
-    main()

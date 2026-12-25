@@ -4,13 +4,13 @@ from dataclasses import replace
 import pytest
 from sqlalchemy import func, select, update
 
-from globee.agents.fake import FakeAgent
 from globee.core.contract import Step
 from globee.core.errors import InvalidInput, RejectedError, ResultUnknownError
 from globee.core.models import AgentInstallation, Approval, Audit
 from globee.core.runner import AlreadyDecided, Runner
 from globee.core.states import RunStatus as S
 from globee.core.store import get_run
+from tests.fake_agent import FakeAgent
 
 
 @pytest.fixture

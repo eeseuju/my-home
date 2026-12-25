@@ -14,7 +14,6 @@ from langgraph.graph.state import CompiledStateGraph
 from sqlalchemy import create_engine, make_url, select, text
 from sqlalchemy.orm import sessionmaker
 
-from globee.agents.fake import FakeAgent
 from globee.core import retry, store
 from globee.core.db import migrate
 from globee.core.errors import RejectedError, RetryableError
@@ -23,6 +22,7 @@ from globee.core.retry import retry_read
 from globee.core.runner import Runner
 from globee.core.states import RunStatus as S
 from globee.core.toolcalls import collect_calls, summaries, tracked
+from tests.fake_agent import FakeAgent
 
 SECRET = "비밀 원문"
 
