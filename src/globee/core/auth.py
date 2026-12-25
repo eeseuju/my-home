@@ -42,7 +42,11 @@ def keycloak(issuer: str, audience: str) -> CheckToken:
                 options={"require": ["exp", "iss", "aud", "sub"]},
             )
         # 로그인 서버가 꺼졌거나 엉뚱한 답을 했다. 토큰이 틀린 것과 구분한다
-        except (jwt.PyJWKClientConnectionError, json.JSONDecodeError):
+        except (
+            jwt.PyJWKClientConnectionError,
+            jwt.PyJWKSetError,
+            json.JSONDecodeError,
+        ):
             raise LoginUnavailable from None
         except jwt.PyJWTError:
             return None

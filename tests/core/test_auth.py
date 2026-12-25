@@ -99,7 +99,9 @@ def test_junk_is_refused(issuer, junk):
     assert keycloak(issuer, "globee-api")(junk) is None
 
 
-@pytest.mark.parametrize("answer", [(500, b"{}"), (200, b"<html>")])
+@pytest.mark.parametrize(
+    "answer", [(500, b"{}"), (200, b"<html>"), (200, b"{}"), (200, b'{"keys": []}')]
+)
 def test_broken_login_server_is_not_unauthorized(make_token, answer):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
