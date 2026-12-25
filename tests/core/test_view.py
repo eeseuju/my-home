@@ -9,13 +9,13 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
-from globee.agents.fake import FakeAgent
 from globee.core import log
 from globee.core.api import create_app
 from globee.core.auth import fixed_token
 from globee.core.errors import InvalidInput
 from globee.core.models import Run
 from globee.core.runner import Runner
+from tests.fake_agent import FakeAgent
 
 TOKEN = "t" * 32
 

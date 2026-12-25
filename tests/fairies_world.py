@@ -10,11 +10,11 @@ from globee.adapters.google_calendar import Event
 from globee.agents.calendar import CalendarAgent
 from globee.agents.fridge import FridgeAgent
 from globee.agents.organizer import OrganizerAgent
+from globee.bot.desk import Desk
 from globee.core.contract import Action
 from globee.core.errors import LookupUnavailable, RejectedError
 from globee.core.models import AgentInstallation, Workspace
 from globee.core.runner import Runner
-from globee.desk import Desk
 
 SEOUL = ZoneInfo("Asia/Seoul")
 

@@ -14,7 +14,6 @@ from sqlalchemy import create_engine, func, select, text, update
 from sqlalchemy.orm import sessionmaker
 
 from globee.agents.dog import DogAgent
-from globee.agents.fake import FakeAgent
 from globee.core import api, store
 from globee.core import runner as runner_module
 from globee.core.auth import fixed_token
@@ -29,6 +28,7 @@ from globee.core.models import (
 from globee.core.runner import AlreadyDecided, Runner
 from globee.core.scheduler import create_scheduler
 from globee.core.states import RunStatus as S
+from tests.fake_agent import FakeAgent
 
 SEOUL = ZoneInfo("Asia/Seoul")
 TOKEN = "t" * 32

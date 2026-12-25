@@ -6,7 +6,6 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import func, select, update
 
-from globee.agents.fake import FakeAgent
 from globee.core import store
 from globee.core.contract import Action, Step
 from globee.core.errors import LookupUnavailable, RejectedError, ResultUnknownError
@@ -14,6 +13,7 @@ from globee.core.models import Audit, Run
 from globee.core.runner import Runner
 from globee.core.states import InvalidTransition
 from globee.core.states import RunStatus as S
+from tests.fake_agent import FakeAgent
 
 SECRET = "비밀 원문"
 

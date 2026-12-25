@@ -464,13 +464,15 @@ DB 테스트는 실행할 때마다 임시 schema를 만들고 끝나면 전부 
 ```text
 ├── src/globee/
 │   ├── core/          # 계약, 상태, 실행기, 저장소, DB·모델(SQLAlchemy), API, 로그, 스케줄러, 알림
-│   ├── agents/        # 에이전트 코드. 각자 자기 폴더만 (dog/, 이후 workout/, fridge/ ...)
+│   ├── agents/        # 에이전트 코드. 각자 자기 폴더만 (dog/, fridge/, forge/, workout/ ...)
 │   ├── adapters/      # 외부 도구 연결 (google_calendar.py, llm.py, todoist.py, discord.py ...)
+│   ├── bot/           # Discord 봇 (python -m globee.bot)
 │   ├── main.py        # API 서버 (uvicorn globee.main:app)
+│   ├── install.py     # 봇 글로브와 요정 설치
 │   └── demo.py        # 터미널 데모
-├── agents/            # 에이전트별 문서 (workout/README.md, 설계 블루프린트)
-├── tests/             # core/, adapters/, agents/{name}/, agents/dog/test_scenarios.py (T1~T8)
-├── docs/              # architecture.md, 이후 problem, tool-contracts, runbook
+├── infra/             # Keycloak·Phoenix 실행 설정
+├── tests/             # core/, adapters/, agents/{name}/, bot/, integration/
+├── docs/              # architecture, test-plan, runbook 등
 ├── images/            # README 스크린샷
 └── web/               # (예정) 3D 글로브, 승인함, 대시보드
 ```
@@ -487,7 +489,7 @@ DB 테스트는 실행할 때마다 임시 schema를 만들고 끝나면 전부 
 2. `dev`에서 브랜치를 만듭니다 (`git switch -c feat/23-dog-graph dev`).
 3. 커밋합니다 (`git commit -m "feat(dog): 탐지견 첫 그래프 추가"`).
 4. 푸시하고 `dev`로 PR을 엽니다. `dev`에는 PR로만 합칠 수 있습니다.
-5. **다른 팀원 한 명 이상**에게 리뷰를 받고, CI가 통과해야 합칩니다.
+5. CI가 통과하면 PR을 올린 사람이 스스로 합칩니다.
 
 * 에이전트 코드는 자기 `src/globee/agents/{name}/` 폴더 안에서만 고칩니다.
 * `core/`를 고치는 PR은 FakeAgent 테스트가 통과해야 합니다.

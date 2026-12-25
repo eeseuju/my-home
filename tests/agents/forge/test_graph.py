@@ -17,6 +17,7 @@ from globee.agents.forge import ForgeAgent, ForgeConfig
 from globee.agents.forge.models import ForgeReport, ForgeSubmission
 from globee.agents.forge.rules import HELP_MESSAGE
 from globee.agents.forge.store import ANSWER_WAIT, RAW_HOURS, SEOUL, STAY, purge
+from globee.bot.desk import Desk
 from globee.core.contract import Action, Handoff, HandoffTarget, PlatformContext
 from globee.core.errors import HandoffRefused, HandoffUnknown, InvalidInput
 from globee.core.models import (
@@ -31,7 +32,6 @@ from globee.core.models import (
 )
 from globee.core.runner import Runner
 from globee.core.states import RunStatus
-from globee.desk import Desk
 
 RAW_MARKER = "비밀표식문장_XYZ987"
 REPORT_MARKER = "정리표식_ABC123"

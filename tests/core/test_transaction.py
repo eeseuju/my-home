@@ -6,11 +6,11 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import make_url, select, text
 
-from globee.agents.fake import FakeAgent
 from globee.core import db, store
 from globee.core.models import AgentInstallation, Run, Workspace
 from globee.core.runner import Runner
 from globee.core.states import RunStatus as S
+from tests.fake_agent import FakeAgent
 
 
 def _reconnect():

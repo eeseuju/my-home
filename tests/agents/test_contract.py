@@ -1,9 +1,9 @@
 import pytest
 
 from globee.agents import AGENTS
-from globee.agents.fake import FakeAgent, FakeConfig
 from globee.core.contract import Agent, PlatformContext
 from globee.core.errors import InvalidInput
+from tests.fake_agent import FakeAgent, FakeConfig
 
 
 @pytest.fixture

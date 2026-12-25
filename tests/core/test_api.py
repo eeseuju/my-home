@@ -6,7 +6,6 @@ from fastapi.testclient import TestClient
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, select, update
 
-from globee.agents.fake import FakeAgent
 from globee.core.api import create_app
 from globee.core.auth import fixed_token
 from globee.core.contract import AgentConfig, Question
@@ -14,6 +13,7 @@ from globee.core.errors import InvalidInput
 from globee.core.models import AgentInstallation, Approval, Run, Workspace
 from globee.core.runner import Runner
 from globee.core.states import RunStatus
+from tests.fake_agent import FakeAgent
 
 TOKEN = "t" * 32
 
