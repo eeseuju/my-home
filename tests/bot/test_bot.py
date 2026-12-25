@@ -2,7 +2,7 @@
 
 import asyncio
 from contextlib import nullcontext
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
@@ -16,6 +16,7 @@ from globee.agents.dog.models import DogListing
 from globee.bot import app
 from globee.bot.app import Bot, make_modal, make_text, make_view, read_fields
 from globee.bot.desk import Desk, Prompt
+from globee.core import store
 from globee.core.contract import Record
 from globee.core.errors import RejectedError
 from globee.core.models import AgentInstallation, Outbox, Workspace
@@ -315,6 +316,8 @@ def webhook(world, bots):
     world.runner.send = lambda agent, text: sent.append(text)
     world.runner.bot_agents = bots
     world.runner.bot_owner = "user-1"
+    if bots:
+        world.desk.beat()
     return sent
 
 
@@ -333,6 +336,66 @@ def test_webhook_skips_what_the_bot_shows(world):
     sent = webhook(world, FAIRIES)
     assert approve_dinner(world, sent, NIGHT) == []  # 방해 금지여도 바로 지운다
     assert world.session.query(Outbox).count() == 0
+
+
+def test_silent_bot_falls_back_to_webhook(world, monkeypatch):
+    sent = webhook(world, FAIRIES)
+    monkeypatch.setattr(store, "BOT_SILENCE", timedelta())
+    world.desk.submit("fridge", {"cook": True})
+    world.card()
+    world.runner.send_notifications(NOON)
+    [text] = sent
+    assert "승인을 기다려요" in text and text.endswith("(봇이 꺼져 있어 여기로 알려요)")
+
+
+def test_card_is_held_at_night_unless_asked(world):
+    world.desk.submit("fridge", {"cook": True})
+    assert world.desk.pending(NIGHT.time()) == []
+    assert world.desk.pending(NOON.time()) == world.desk.pending()
+    assert world.desk.pending() != []
+
+
+def test_result_edits_the_card_even_at_night(world):
+    world.desk.submit("fridge", {"cook": True})
+    card = world.card()
+    world.desk.mark_posted(card.id, 555)
+    world.press(card, "오늘은 요리 안 할래요")
+    [result] = world.desk.pending(NIGHT.time())
+    assert result.message == 555 and result.title == card.title
+    assert result.lines[0] == "🙅 하지 않았어요. 바뀐 것은 없어요"
+    assert not any(line.startswith("▶") for line in result.lines)
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_bot_edits_or_posts_again(prompt, gone):
+    prompt.message = 555
+    edits, sends, posted = [], [], []
+
+    async def edit(**more):
+        if gone:
+            response = SimpleNamespace(status=404, reason="Not Found")
+            raise discord.NotFound(response, "gone")
+        edits.append(more["view"])
+
+    async def send(text, **more):
+        sends.append(text)
+        return SimpleNamespace(id=777)
+
+    channel = SimpleNamespace(
+        send=send, get_partial_message=lambda i: SimpleNamespace(edit=edit)
+    )
+
+    async def go():
+        desk = FakeDesk(prompt)
+        desk.pending = lambda: [prompt]
+        desk.mark_posted = lambda *args: posted.append(args)
+        bot = Bot(desk, 1, 2, 7)
+        bot.get_partial_messageable = lambda *a, **k: channel
+        await bot.post_now()
+
+    asyncio.run(go())
+    assert (len(edits), len(sends)) == ((0, 1) if gone else (1, 0))
+    assert posted == [(prompt.id, 777 if gone else 555)]
 
 
 def test_webhook_sends_all_without_bot(world):
@@ -651,7 +714,7 @@ def test_two_posts_at_once_send_a_card_once(prompt):
     async def go():
         desk = FakeDesk(prompt)
         desk.pending = lambda: [] if posted else [prompt]
-        desk.mark_posted = posted.append
+        desk.mark_posted = lambda prompt_id, message: posted.append(prompt_id)
         bot = Bot(desk, 1, 2, 7)
         bot.get_partial_messageable = lambda *a, **k: SimpleNamespace(send=send)
         await asyncio.wait_for(asyncio.gather(bot.post_now(), bot.post_now()), 5)

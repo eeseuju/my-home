@@ -7,10 +7,11 @@ import logging
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
+from datetime import time
 from uuid import UUID
 
 from pydantic import BaseModel
-from sqlalchemy import or_, select, update
+from sqlalchemy import or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -20,6 +21,7 @@ from globee.core.contract import Agent, Question
 from globee.core.db import transaction
 from globee.core.errors import InvalidInput
 from globee.core.models import AgentInstallation, BotPrompt
+from globee.core.outbox import is_quiet
 from globee.core.runner import (
     AlreadyDecided,
     ResumeUnavailable,
@@ -61,6 +63,7 @@ class Prompt:
     buttons: list[dict] = field(default_factory=list)  # {"label", ...답}
     fields: dict[str, str] = field(default_factory=dict)  # 누르면 뜨는 입력 칸
     picks: list[str] = field(default_factory=list)  # 여러 개 고르기
+    message: int | None = None  # 새로 올리지 않고 고칠 Discord 글
 
 
 class Desk:
@@ -87,16 +90,23 @@ class Desk:
 
     # ---------- 올릴 것 ----------
 
-    def pending(self) -> list[Prompt]:
-        """아직 올리지 않은 것. 올린 뒤 mark_posted를 불러야 다시 나오지 않는다."""
+    def beat(self) -> None:
+        with self.db() as session:
+            store.beat_bot(session, self.workspace_id)
+
+    def pending(self, now: time | None = None) -> list[Prompt]:
+        """아직 올리지 않은 것. 올린 뒤 mark_posted를 불러야 다시 나오지 않는다.
+
+        now를 주면 방해 금지 시간인 요정의 새 글은 남겨 둔다. 글 고치기는 소리가 안 난다.
+        """
         for name, installation in self.installations().items():
             try:
                 self._gather(installation, self.runner.agents[name])
             except Exception as error:  # 한 에이전트의 고장이 다른 에이전트를 막지 않게
                 log.error("질문을 모으지 못했습니다 (%s)", type(error).__name__)
         with self.db() as session:
-            rows = session.scalars(
-                select(BotPrompt)
+            rows = session.execute(
+                select(BotPrompt, AgentInstallation.agent, AgentInstallation.config)
                 .join(
                     AgentInstallation, AgentInstallation.id == BotPrompt.installation_id
                 )
@@ -112,13 +122,22 @@ class Desk:
                 )
                 .order_by(BotPrompt.created_at)
             )
-            return [_prompt(row) for row in rows]
+            return [
+                _prompt(row)
+                for row, name, config in rows
+                if now is None
+                or "message" in row.payload
+                or name not in self.runner.agents
+                or not is_quiet(self.runner.agents[name], config, now)
+            ]
 
-    def mark_posted(self, prompt_id: UUID) -> None:
+    def mark_posted(self, prompt_id: UUID, message: int | None = None) -> None:
         with self.db() as session:
-            session.execute(
-                update(BotPrompt).where(BotPrompt.id == prompt_id).values(posted=True)
-            )
+            row = session.get(BotPrompt, prompt_id)
+            assert row is not None
+            row.posted = True
+            if message is not None:
+                row.payload = {**row.payload, "message": message}
 
     def _gather(self, installation: UUID, agent: Agent) -> None:
         with self.db() as session:
@@ -185,6 +204,12 @@ class Desk:
                     status = RunStatus(run.status)
                     text = RESULT.get(status, str(status))
                     result = {"title": row.payload["title"], "lines": [text]}
+                    # 올린 카드가 있으면 그 글을 고친다. 직접 확인할 일은 새 글로 알린다
+                    card = row.payload.get("message")
+                    if card and status != RunStatus.MANUAL_REQUIRED:
+                        kept = row.payload["lines"]
+                        result["lines"] += [x for x in kept if not x.startswith("▶")]
+                        result["message"] = card
                     _insert(session, installation, f"result:{run.id}", result)
 
     # ---------- 답 받기 ----------
@@ -412,4 +437,5 @@ def _prompt(row: BotPrompt) -> Prompt:
         p.get("buttons", []),
         p.get("fields", {}),
         p.get("picks", []),
+        p.get("message"),
     )

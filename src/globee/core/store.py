@@ -1,6 +1,6 @@
 """실행과 승인을 저장하고 읽는다. core 테이블의 읽기·쓰기는 이 파일에만 둔다."""
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from sqlalchemy import case, func, or_, select, type_coerce, update
@@ -181,6 +181,10 @@ def _add_notice(
     )
 
 
+# 이 시간 넘게 봇이 조용하면 웹훅으로도 알린다
+BOT_SILENCE = timedelta(minutes=3)
+
+
 def find_pending_notices(session: Session) -> list[tuple[UUID, int]]:
     """(알림 ID, 지금까지 실패한 횟수)."""
     rows = session.execute(
@@ -223,6 +227,39 @@ def has_bot_card(session: Session, run_id: UUID) -> bool:
     """봇이 이 실행의 카드를 만들었는지. 키 모양은 desk.py와 같아야 한다."""
     key = f"run:{run_id}"
     return session.scalar(select(BotPrompt.id).filter_by(key=key)) is not None
+
+
+def beat_bot(session: Session, workspace_id: UUID) -> None:
+    """봇이 살아 있다고 적는다. 새 표를 만들지 않고 bot_prompts의 닫힌 한 줄을 쓴다."""
+    installation = session.scalar(
+        select(AgentInstallation.id)
+        .filter_by(workspace_id=workspace_id)
+        .order_by(AgentInstallation.id)
+        .limit(1)
+    )
+    if installation is None:
+        return
+    payload = {"at": datetime.now(UTC).isoformat()}
+    session.execute(
+        insert(BotPrompt)
+        .values(
+            installation_id=installation,
+            key=f"alive:{workspace_id}",
+            payload=payload,
+            status="closed",
+            posted=True,
+        )
+        .on_conflict_do_update(index_elements=["key"], set_={"payload": payload})
+    )
+
+
+def bot_alive(session: Session, workspace_id: UUID) -> bool:
+    payload = session.scalar(
+        select(BotPrompt.payload).filter_by(key=f"alive:{workspace_id}")
+    )
+    if payload is None:
+        return False
+    return datetime.now(UTC) - datetime.fromisoformat(payload["at"]) < BOT_SILENCE
 
 
 def record_notice_failure(

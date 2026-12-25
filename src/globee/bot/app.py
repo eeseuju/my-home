@@ -11,16 +11,19 @@ import logging
 import os
 import re
 import sys
+from datetime import datetime, time
 from uuid import UUID
 
 import discord
 from discord import app_commands
 from discord.ext import tasks
 
+from globee.adapters.tracing import start_tracing
 from globee.agents import AGENTS
 from globee.bot.desk import Desk, Prompt
 from globee.core.contract import Asks
 from globee.core.db import open_checkpointer
+from globee.core.outbox import SEOUL
 from globee.core.runner import Runner
 from globee.install import install
 
@@ -159,29 +162,48 @@ class Bot(discord.Client):
 
     @tasks.loop(seconds=10)
     async def post_cards(self) -> None:
-        await self.post_now()
+        try:  # busy를 기다리지 않는다. 긴 일을 하는 중에도 살아 있다
+            await asyncio.to_thread(self.desk.beat)
+        except Exception as error:
+            log.error("살아 있음을 적지 못했습니다 (%s)", type(error).__name__)
+        # 스스로 올릴 때만 방해 금지를 지킨다. 명령이나 버튼 뒤에는 바로 올린다
+        await self.post_now(datetime.now(SEOUL).time())
 
     @post_cards.before_loop
     async def _wait_login(self) -> None:
         await self.wait_until_ready()
 
-    async def post_now(self) -> None:
+    async def post_now(self, quiet_at: time | None = None) -> None:
         # 올렸다고 적기 전에 또 읽으면 같은 카드가 두 번 올라간다. busy와는 다른 잠금이다
         async with self.posting:
             channel = self.get_partial_messageable(
                 self.channel_id, guild_id=self.guild_id
             )
             try:
-                for prompt in await self.call(self.desk.pending):
-                    await channel.send(
-                        make_text(prompt),
-                        view=make_view(prompt),
-                        allowed_mentions=NOBODY,
-                    )
+                args = () if quiet_at is None else (quiet_at,)
+                for prompt in await self.call(self.desk.pending, *args):
+                    sent = await self.put(channel, prompt)
                     # 올린 직후 꺼지면 같은 카드가 한 번 더 올라올 수 있다. 답은 한 번만 받는다
-                    await self.call(self.desk.mark_posted, prompt.id)
+                    await self.call(self.desk.mark_posted, prompt.id, sent)
             except Exception as error:  # 한 번 실패해도 다음 차례에 다시 한다
                 log.error("카드를 올리지 못했습니다 (%s)", type(error).__name__)
+
+    async def put(
+        self, channel: discord.PartialMessageable, prompt: Prompt
+    ) -> int | None:
+        """고칠 글이 있으면 고치고, 없거나 못 고치면 새로 올린다. 글 ID를 돌려준다."""
+        if prompt.message:
+            try:
+                await channel.get_partial_message(prompt.message).edit(
+                    content=make_text(prompt), view=None, allowed_mentions=NOBODY
+                )
+                return prompt.message
+            except discord.HTTPException:  # 누가 지웠을 수 있다
+                pass
+        sent = await channel.send(
+            make_text(prompt), view=make_view(prompt), allowed_mentions=NOBODY
+        )
+        return getattr(sent, "id", None)
 
     async def tell(self, interaction: discord.Interaction, text: str) -> None:
         """본인에게만 답한다. 못 보내도 일은 이미 끝났으니 다음 처리를 이어 간다."""
@@ -435,6 +457,9 @@ def main() -> None:
     approvers = read_ids(approved)
     if not token or not (guild.isdigit() and channel.isdigit() and approvers):
         sys.exit(f"DISCORD_BOT_TOKEN과 {', '.join(names)}를 .env에 적어 주세요")
+    # 봇에서 부른 LLM도 남긴다. 글, 사진, 답은 보내지 않는다
+    if endpoint := os.environ.get("PHOENIX_COLLECTOR_ENDPOINT"):
+        start_tracing(endpoint)
     runner = Runner(AGENTS, checkpointer=open_checkpointer())
     desk = Desk(runner, install())
     run_bot(desk, token, int(guild), int(channel), approvers)

@@ -40,6 +40,7 @@ def bot(session, runner, installation):  # noqa: F811
     def turn():
         """정기 실행 한 번과 봇이 올리는 한 번."""
         runner.run_scheduled("dog")
+        desk.beat()
         session.flush()
         runner.send_notifications(NOON)
         session.flush()
@@ -66,9 +67,7 @@ def test_write_ask_answer_approve_and_record(
     assert "보증금" in asked.title and "123-4" not in asked.title
     assert [b["label"] for b in asked.buttons] == ["직접 적기"]
     # 질문이 있다는 것은 웹훅이 한 번 알린다. 질문 자체는 봇만 올린다
-    assert sent == [
-        "[전세사기탐지] 이번에는 진행하지 않았어요. 이유: 알려 주실 것이 있어요"
-    ]
+    assert sent == ["[전세사기탐지] 알려 주실 것이 있어요. 질문에 답해 주세요."]
 
     wrong = desk.answer(asked.id, 0, "discord:1", fields={"answer": "몰루"})
     assert wrong.startswith("⚠️")

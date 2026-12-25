@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy.orm import Session
 
 from globee.core import store
-from globee.core.contract import Agent, AgentConfig
+from globee.core.contract import ASKING, Agent, AgentConfig
 from globee.core.errors import RetryableError
 from globee.core.states import RunStatus as S
 
@@ -95,7 +95,7 @@ def _send_one(
         # 봇이 맡은 것은 두 번 보내지 않는다. 승인 요청은 봇이 카드를 올리고,
         # 결과는 카드가 있을 때만 봇이 올린다. 카드 전에 끝난 실행은 여기서 알린다
         # 꺼진 것은 봇이 보지 않으니 여기서 알린다
-        if (
+        covered = (
             enabled
             and bot_agents  # 비어 있으면 봇을 안 쓴다
             and name in agents  # 봇은 그 글로브의 등록된 에이전트를 모두 맡는다
@@ -105,7 +105,9 @@ def _send_one(
                 notice.kind == "approval_request"
                 or store.has_bot_card(session, notice.run_id)
             )
-        ):
+        )
+        dead = covered and not store.bot_alive(session, globe)
+        if covered and not dead:
             session.delete(notice)
             return
         agent = agents.get(name)
@@ -121,12 +123,17 @@ def _send_one(
                 session.delete(notice)  # 에이전트가 끈 알림. 쌓아 두지 않는다
                 return
             line = LINES[event]
-        if _is_quiet(_quiet_hours(agent, config), now):
+        if is_quiet(agent, config, now):
             return
 
         text = f"[{agent.title}] {line}"
-        if reason := notice.payload.get("skip_reason"):
+        reason = notice.payload.get("skip_reason")
+        if reason == ASKING:
+            text = f"[{agent.title}] {ASKING}. 질문에 답해 주세요."
+        elif reason:
             text += f" 이유: {reason}"
+        if dead:
+            text += " (봇이 꺼져 있어 여기로 알려요)"
         if notice.kind == "approval_request" and _is_url(base_url):
             text += f"\n{base_url.rstrip('/')}/approvals/{notice.run_id}"
 
@@ -147,6 +154,11 @@ def _send_one(
                 )
         else:
             notice.status = "sent"
+
+
+def is_quiet(agent: Agent, config: dict, now: time) -> bool:
+    """이 에이전트의 방해 금지 시간인지. 웹훅과 봇이 같이 쓴다."""
+    return _is_quiet(_quiet_hours(agent, config), now)
 
 
 def _quiet_hours(agent: Agent, config: dict) -> str:
