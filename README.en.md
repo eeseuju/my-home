@@ -354,6 +354,8 @@ For now the server has only one Calendar, Todoist, and Discord connection each, 
 
 Start the Discord bot (questions and approval buttons) with `uv run --env-file .env python -m globee.bot`. If `DISCORD_BOT_TOKEN` is set but the bot is not running, approval requests for the bot's globe (including the Jeonse Scam Detector) are not sent through webhooks either.
 
+In the `DISCORD_CHANNEL_ID` channel you can also ask in plain words without `@` (add an event, note a receipt, pick dinner, check a listing). Turn on Bot → **Message Content Intent** in the Discord developer portal; without it the bot starts with only this feature off. Only messages from `DISCORD_APPROVER_ID` are read. **Every message you write in that channel is sent to OpenAI to pick the task, so do not write diaries or other private notes there.** Use `/쓰기` for long listings and `/영수증` for receipt photos.
+
 ```sh
 uv run --env-file .env uvicorn globee.main:app
 ```

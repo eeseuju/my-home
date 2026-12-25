@@ -354,6 +354,8 @@ Phoenix에는 모델, 토큰 수, 걸린 시간, 결과, 실행 번호만 보냅
 
 Discord 봇(질문과 승인 버튼)은 `uv run --env-file .env python -m globee.bot`으로 켭니다. `DISCORD_BOT_TOKEN`을 넣고 봇을 켜지 않으면 봇 글로브의 승인 요청(전세사기탐지 포함)이 웹훅으로도 오지 않습니다.
 
+`DISCORD_CHANNEL_ID` 채널에서는 `@` 없이 말로도 시킬 수 있습니다(일정 넣기, 영수증 글 적기, 저녁 메뉴, 매물 글 검사). Discord 개발자 화면의 Bot → **Message Content Intent**를 켜야 하고, 켜지 않으면 이 기능만 빼고 켜집니다. `DISCORD_APPROVER_ID`가 적은 글만 받습니다. **그 채널에 적은 글은 모두 어느 일인지 고르기 위해 OpenAI로 보내니, 일기처럼 남기면 안 되는 글은 적지 마세요.** 긴 매물 글은 `/쓰기`, 영수증 사진은 `/영수증`을 씁니다.
+
 ```sh
 uv run --env-file .env uvicorn globee.main:app
 ```

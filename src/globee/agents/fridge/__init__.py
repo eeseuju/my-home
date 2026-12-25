@@ -75,6 +75,10 @@ class FridgeAgent:
     schedule: str | None = "0 * * * *"  # 매시간. 저녁 시각은 evening_hour가 정한다
     run_on_accept = True
     write_payload: dict = {}  # 산 것을 글로 적는다
+    chat_jobs: dict[str, dict] = {
+        "장 봐 온 것(영수증 글) 적기": {"text": None},
+        "저녁 메뉴 정하기": {"cook": True},
+    }
     config_model: type[BaseModel] = FridgeConfig
 
     def __init__(

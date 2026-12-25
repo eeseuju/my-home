@@ -76,6 +76,7 @@ class CalendarAgent:
     schedule: str | None = "*/5 * * * *"  # 다른 요정이 맡긴 요청을 놓치지 않게
     run_on_accept = True
     write_payload = {"kind": "text"}
+    chat_jobs = {"날짜가 있는 약속을 일정에 넣기": {"kind": "text", "text": None}}
     runs_after_answer = True  # 다른 요정이 맡긴 일을 곧바로 한다
     config_model: type[BaseModel] = CalendarConfig
 
