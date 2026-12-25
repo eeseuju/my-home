@@ -7,8 +7,11 @@ from globee.agents.dog.rules import (
     CLEAR,
     DANGER,
     SEOUL,
+    UNKNOWN,
     amounts,
+    building_use,
     check_info,
+    combine,
     comparables,
     dong_address,
     hide_phones,
@@ -550,3 +553,92 @@ def test_monthly_rent_after_eok_is_still_rent():
     for text in ("전세 2억 월 50", "보증금 2억/50", "보증금 2억에 50"):
         info = ListingInfo(address="OO동", monthly_rent_manwon=50)
         assert check_info(f"OO동 {text}", info) is None
+
+
+def _dong(purpose, etc="", main=True):
+    return {"purpose": purpose, "etc": etc, "main": main, "built": None}
+
+
+@pytest.mark.parametrize(
+    ("dongs", "use"),
+    [
+        ([_dong("단독주택", "다가구주택")], "ok"),
+        ([_dong("공동주택", "아파트")], "ok"),
+        ([_dong("공동주택", "")], "ok"),
+        ([_dong("공동주택", "도시형생활주택(단지형다세대) 8세대, 필로티주차장")], "ok"),
+        ([_dong("공동주택", "다세대주택 및 근린생활시설")], "mixed"),
+        ([_dong("단독주택", "점포주택")], "mixed"),
+        ([_dong("공동주택", "다세대주택, 고시원")], "mixed"),
+        ([_dong("업무시설", "업무시설(오피스텔)")], "officetel"),
+        ([_dong("업무시설", "사무소")], "nonhousing"),
+        ([_dong("제2종근린생활시설", "다세대주택")], "nonhousing"),
+        ([_dong("숙박시설")], "nonhousing"),
+        ([_dong(" ", "다세대주택")], "unknown"),
+        ([], "unknown"),
+        ([_dong("공동주택", main=False)], "unknown"),
+        ([_dong("공동주택"), _dong("제1종근린생활시설", main=False)], "ok"),
+        ([_dong("공동주택"), _dong("제1종근린생활시설")], "unknown"),
+        ([_dong("공동주택"), _dong("")], "unknown"),
+        ([_dong("공동주택"), _dong("공동주택", "근린생활시설")], "mixed"),
+    ],
+)
+def test_building_use(dongs, use):
+    assert building_use(dongs) == use
+
+
+def test_only_housing_with_clear_price_is_clear():
+    uses = ("ok", "mixed", "officetel", "nonhousing", "unknown")
+    grades = (DANGER, CAUTION, CLEAR, UNKNOWN)
+    clear = [(g, u) for g in grades for u in uses if combine(g, u) == CLEAR]
+    assert clear == [(CLEAR, "ok")]
+
+
+@pytest.mark.parametrize(
+    "etc",
+    [  # 강동구 실제 대장에서 본 값
+        "단독주택",
+        "주택",
+        "다세대주택",
+        "공동주택(다세대주택)",
+        "공동주택(아파트)",
+        "다가구용단독주택(5)",
+        "다가구용 단독주택(6가구)",
+        "단독주택(다가구-5)",
+        "단독주택(다중주택)",
+        "연립주택(16세대)",
+        "도시형생활주택(단지형다세대)",
+        "공동주택(도시형생활주택_원룸다세대)",
+        "도시형생활주택-단지형다세대주택",
+        "공동주택다세대주택(도시형생활주택단지형-10세대)",
+        "다세대(도시형생활주택)",
+    ],
+)
+def test_home_only_use(etc):
+    assert building_use([_dong("공동주택", etc)]) == "ok"
+
+
+@pytest.mark.parametrize(
+    "etc",
+    [
+        "다가구주택외1",
+        "단독주택 외2",
+        "근린생활시설, 주택",
+        "점포, 주택",
+        "종교시설(사찰), 주택",
+        "다세대주택 및 근린생활시설",
+        "1층카페",
+        "지하노래방",
+        "2층학원",
+        "비주거",
+        "비주택",
+        "주택외시설",
+        "가구점",
+        "주차장, 1층상점",
+    ],
+)
+def test_other_use_in_home_building(etc):
+    assert building_use([_dong("공동주택", etc)]) == "mixed"
+
+
+def test_office_with_rooms_is_not_housing():
+    assert building_use([_dong("업무시설", "업무시설,다중주택")]) == "nonhousing"
