@@ -18,6 +18,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session as DbSession
 
+from globee.core import connections
 from globee.core.contract import Action
 from globee.core.db import transaction
 from globee.core.errors import (
@@ -254,6 +255,11 @@ def _is_missing_message(response: Response) -> bool:
 def open_discord(name: str) -> Discord:
     """DISCORD_BOT_TOKEN과 DISCORD_CHANNEL_ID가 있으면 봇이 그 채널에 올린다.
     없으면 name(dog, fridge...)의 DISCORD_WEBHOOK_<NAME>을 읽는다."""
+    # 연결한 글로브는 그 웹훅만 쓴다. .env의 봇과 채널은 주인의 것이다
+    if linked := connections.lookup("discord"):
+        if not WEBHOOK_URL.fullmatch(linked):
+            raise RejectedError("연결한 값이 Discord 웹훅 주소가 아닙니다")
+        return Discord(Session(), linked)
     key = f"DISCORD_WEBHOOK_{name.upper()}"
     url = os.environ.get(key, "")
     webhook = Discord(Session(), url) if WEBHOOK_URL.fullmatch(url) else None

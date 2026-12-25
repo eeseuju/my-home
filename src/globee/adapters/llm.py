@@ -13,6 +13,7 @@ from opentelemetry.trace import StatusCode
 from pydantic import BaseModel, ValidationError
 from requests import RequestException, Response, Session
 
+from globee.core import quota
 from globee.core.errors import InvalidInput, RejectedError, RetryableError
 from globee.core.log import current_run
 from globee.core.toolcalls import note_retry, tracked
@@ -246,6 +247,7 @@ class OpenAILLM:
         for attempt in range(1, MAX_ATTEMPTS + 1):
             if attempt > 1:
                 note_retry(read=True)  # LLM 호출은 밖을 바꾸지 않는다
+            quota.charge()  # 다시 부르는 것도 비용이라 한 번씩 센다
             payload: dict[str, Any] = {
                 "model": self.model,
                 "instructions": instructions,

@@ -979,7 +979,8 @@ def test_records_of_other_globe_are_not_shown(runner, install):
     assert runner.agents["dog"].records(runner._load(other)[1]) == []
 
 
-def test_records_count_listings_not_runs(session, runner, installation):
+def test_records_count_listings_not_runs(session, runner, installation, monkeypatch):
+    monkeypatch.setenv("GLOBE_OWNER_IDS", "user-1")  # 하루 AI 제한 없이 51건
     for n in range(51):
         runner.submit(installation, {"text": f"{TEXT} {n}번"})
     runner.run_pending(installation)

@@ -9,6 +9,7 @@ from google.auth.transport.requests import AuthorizedSession
 from google.oauth2.service_account import Credentials
 from requests import RequestException, Response, Session
 
+from globee.core import connections
 from globee.core.errors import LookupUnavailable, RetryableError
 from globee.core.retry import retry_read
 from globee.core.toolcalls import tracked
@@ -69,12 +70,13 @@ class GoogleSheet:
 
 def open_sheet() -> GoogleSheet:
     """캘린더와 같은 서비스 계정을 쓴다. 시트를 그 계정 이메일에 '보기'로 공유해야 한다."""
+    sheet_id = connections.lookup("google_sheet")
     try:
         credentials = Credentials.from_service_account_file(
             os.environ["GOOGLE_SERVICE_ACCOUNT_FILE"], scopes=SCOPES
         )
         return GoogleSheet(
-            AuthorizedSession(credentials), os.environ["GOOGLE_SHEET_ID"]
+            AuthorizedSession(credentials), sheet_id or os.environ["GOOGLE_SHEET_ID"]
         )
     except (KeyError, OSError, ValueError):
         raise LookupUnavailable("구글시트 설정이 없거나 잘못됐습니다") from None

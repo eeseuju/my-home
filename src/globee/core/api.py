@@ -16,10 +16,17 @@ from fastapi.security import (
     HTTPBearer,
     OAuth2AuthorizationCodeBearer,
 )
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    StringConstraints,
+)
 from sqlalchemy.exc import DataError
 
-from globee.core import store
+from globee.core import settings, store
 from globee.core.affinity import MAX_SCORE
 from globee.core.auth import CheckToken, LoginUnavailable
 from globee.core.errors import InvalidInput
@@ -80,6 +87,16 @@ class AgentChange(BaseModel):
     config: dict = Field(default_factory=dict)  # 바꿀 칸만
 
 
+class SettingsChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # 보낸 것만 바꾼다
+
+    auto_create_globe: StrictBool | None = None
+    daily_llm_limit: (
+        Annotated[StrictInt, Field(ge=0, le=settings.MAX_DAILY_LLM_LIMIT)] | None
+    ) = None
+    starter_agents: Annotated[list[str], Field(min_length=1)] | None = None
+
+
 class NewMemo(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -116,9 +133,17 @@ def _sent_token(login_url: str | None) -> Callable[..., object]:
 
 
 def create_app(
-    runner: Runner, check_token: CheckToken, login_url: str | None = None
+    runner: Runner,
+    check_token: CheckToken,
+    login_url: str | None = None,
+    starter: tuple[str, ...] = (),
+    auto_create: bool = False,
 ) -> FastAPI:
-    """login_url은 Keycloak realm 주소. /docs의 로그인 화면에만 쓴다."""
+    """login_url은 Keycloak realm 주소. /docs의 로그인 화면에만 쓴다.
+
+    starter는 새 글로브에 깔 수 있는 요정. auto_create는 글로브가 없는 계정에 만들어 줄지의
+    기본값이고, 관리자가 화면에서 바꾸면 그 값을 쓴다.
+    """
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -161,7 +186,7 @@ def create_app(
 
     Admin = Annotated[str, Depends(current_admin)]
 
-    # 관리자 주소는 읽기만 한다. 글, 카드, 설정값, 키, 연결 값은 내보내지 않는다
+    # 관리자 주소는 설정 말고는 읽기만 한다. 글, 카드, 설정값, 키, 연결 값은 내보내지 않는다
     @app.get("/admin/me")
     def admin_me(me: User) -> dict[str, bool]:
         return {"admin": _is_admin(me)}
@@ -204,12 +229,63 @@ def create_app(
     @app.get("/workspaces")
     def globes(me: User) -> list[dict]:
         with runner.db() as session:
-            return store.list_globes(session, me)
+            found = store.list_globes(session, me)
+            if (
+                not found
+                and starter
+                and settings.value(session, settings.AUTO_CREATE_GLOBE, auto_create)
+            ):
+                store.create_first_globe(session, me, chosen_starter(session))
+                found = store.list_globes(session, me)
+            return found
 
     @app.post("/workspaces", status_code=201)
     def create_globe(body: NewGlobe, me: User) -> dict:
         with runner.db() as session:
             return {"id": store.create_globe(session, me, body.name), "name": body.name}
+
+    def chosen_starter(session) -> tuple[str, ...]:
+        chosen = settings.value(session, settings.STARTER_AGENTS, list(starter))
+        # 고른 뒤에 키가 없어져 못 까는 요정은 뺀다
+        return tuple(name for name in chosen if name in starter) or starter
+
+    def show_settings(session) -> dict:
+        defaults = {
+            settings.AUTO_CREATE_GLOBE: auto_create,
+            settings.DAILY_LLM_LIMIT: settings.DEFAULT_DAILY_LLM_LIMIT,
+            settings.STARTER_AGENTS: list(starter),
+        }
+        shown = {}
+        for name, default in defaults.items():
+            last = settings.latest(session, name)
+            shown[name] = {
+                "value": default if last is None else last.value,
+                "default": default,
+                "changed_by": last and last.changed_by,
+                "changed_at": last and last.changed_at,
+            }
+        shown[settings.STARTER_AGENTS]["value"] = list(chosen_starter(session))
+        shown[settings.STARTER_AGENTS]["choices"] = list(starter)
+        return shown
+
+    @app.get("/admin/settings")
+    def admin_settings(me: Admin) -> dict:
+        with runner.db() as session:
+            return show_settings(session)
+
+    @app.patch("/admin/settings")
+    def change_settings(body: SettingsChange, me: Admin) -> dict:
+        new = body.model_dump(exclude_none=True)
+        if not set(new.get(settings.STARTER_AGENTS, [])) <= set(starter):
+            raise InvalidInput("깔 수 없는 요정이 있어요")
+        if settings.STARTER_AGENTS in new:
+            new[settings.STARTER_AGENTS] = list(
+                dict.fromkeys(new[settings.STARTER_AGENTS])
+            )
+        with runner.db() as session:
+            for name, value in new.items():
+                settings.change(session, name, value, me)
+            return show_settings(session)
 
     def find_installation(ws: UUID, name: str, owner: str) -> AgentInstallation:
         with runner.db() as session:

@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 from requests import RequestException, Response, Session
 
+from globee.core import connections
 from globee.core.contract import Action
 from globee.core.errors import (
     LookupUnavailable,
@@ -185,9 +186,12 @@ def _due(value: str) -> dict:
 
 def open_todoist() -> Todoist:
     """토큰이 없거나 빈 값이면 KeyError."""
-    token = os.environ.get("TODOIST_TOKEN", "").strip()
+    token = connections.lookup("todoist")
+    # .env의 프로젝트 번호는 주인의 것이라 연결한 토큰에는 쓰지 않는다
+    project = None if token else os.environ.get("TODOIST_PROJECT_ID")
+    token = token or os.environ.get("TODOIST_TOKEN", "").strip()
     if not token:
         raise KeyError("TODOIST_TOKEN")
     session = Session()
     session.headers["Authorization"] = f"Bearer {token}"
-    return Todoist(session, os.environ.get("TODOIST_PROJECT_ID"))
+    return Todoist(session, project)
