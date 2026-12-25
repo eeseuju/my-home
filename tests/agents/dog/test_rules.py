@@ -661,3 +661,55 @@ def test_other_use_in_home_building(etc):
 
 def test_office_with_rooms_is_not_housing():
     assert building_use([_dong("업무시설", "업무시설,다중주택")]) == "nonhousing"
+
+
+@pytest.mark.parametrize(
+    ("text", "deposit"),
+    [
+        ("전세 3000-45", 3000),
+        ("보증금 3,000만원 ~ 45", 3000),
+        ("보증금 3000/45", 3000),
+    ],
+)
+def test_deposit_before_rent_is_kept(text, deposit):
+    read = ListingInfo(deposit_manwon=deposit, monthly_rent_manwon=45)
+    assert keep_grounded(text, read).deposit_manwon == deposit
+
+
+@pytest.mark.parametrize(
+    ("deposit", "rent"), [(4000, 45), (45, 45), (3000, None), (3000, 0)]
+)
+def test_dash_does_not_ground_other_deposits(deposit, rent):
+    read = ListingInfo(deposit_manwon=deposit, monthly_rent_manwon=rent)
+    assert keep_grounded("전세 3000-45", read).deposit_manwon is None
+
+
+@pytest.mark.parametrize("text", ["36.5㎡ / 3층", "36.5m2/3층", "36㎡ / 3층"])
+def test_floor_after_square_meters_is_kept(text):
+    assert keep_grounded(text, ListingInfo(floor=3)).floor == 3
+    assert keep_grounded(text, ListingInfo(floor=2)).floor is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "전용 36.5㎡ / 3층",
+        "36.5m2/3/5층",
+        "3/5층",
+        "투룸 / 지하 1층",
+        "24평 / 남향",
+    ],
+)
+def test_separator_slash_is_not_rent(text):
+    listing = f"OO동 전세 2억, {text}"
+    info = ListingInfo(address="OO동", monthly_rent_manwon=50)
+    assert check_info(listing, info) is not None
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["3000/45", "3000/45 / 3층", "3000/45/3층", "36.5㎡ / 1000/50", "500 / 30, 3/5층"],
+)
+def test_slash_rent_is_still_rent(text):
+    info = ListingInfo(address="OO동", monthly_rent_manwon=45)
+    assert check_info(f"OO동 {text}", info) is None

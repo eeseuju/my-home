@@ -77,8 +77,12 @@ _RENT_MARK = re.compile(
     r"월\s*세|월\s*차임|(?<!\d)월\s*[:.]?\s*\d|/\s*\d|\d\s*/|반\s*전|렌트"
     r"|\d\s*[억천만]?\s*원?\s*에\s*\d(?!\d*\s*(?:층|호|룸|개))"
 )
+# 면적 뒤('36㎡ / 3층')와 층 앞('3/5층')의 '/'는 칸을 나누는 것이지 월세가 아니다
+_NOT_RENT_SLASH = re.compile(
+    r"((?:m2|제곱(?:\s*미터)?|헤베|평)\s*)/|/(?=\s*\d{1,2}\s*(?:층|F(?![a-z])))", re.I
+)
 # 보증금 바로 뒤의 '1000-50', '1000~50', '1000 50'은 보증금과 월세다
-_DEPOSIT = r"(?:보증금|전세금|전세가|전세)\s*:?\s*\d[\d,]{0,8}(?:\s*만)?(?:\s*원)?"
+_DEPOSIT = r"(?:보증금|전세금|전세가|전세)\s*:?\s*(?P<deposit>\d[\d,]{0,8})(?:\s*만)?(?:\s*원)?"
 _NOT_RENT = (
     r"(?!\s*(?:층|㎡|m|평|년|월(?!세)|일|시(?![세설청장내])|호|동(?![향남북])|번|세대|가구|개|룸|분|미터|타입|억|%)"
     r"|-|[.,]?\d)"
@@ -115,7 +119,7 @@ _BARE_AREA = re.compile(
     r"전용\s*(?:면적)?\s*[:=]?\s*(?:약\s*)?" + _NUMBER + UNITLESS_GUARD
 )
 _FLOOR = re.compile(
-    r"(지하\s*|(?<![a-z])B)?(?<![\d.])(\d{1,3})(?:\s*/\s*(\d{1,3}))?\s*(?:층|F(?![a-z]))",
+    r"(지하\s*|(?<![a-z])B)?(?<![\d.])(?!(?<=m)2)(\d{1,3})(?:\s*/\s*(\d{1,3}))?\s*(?:층|F(?![a-z]))",
     re.I,
 )
 HOUSE_WORDS = {
@@ -211,8 +215,13 @@ def address_error(address: str) -> str | None:
     return None
 
 
+def _has_rent_mark(text: str) -> bool:
+    text = unicodedata.normalize("NFKC", text)
+    return bool(_RENT_MARK.search(_NOT_RENT_SLASH.sub(r"\1 ", text)))
+
+
 def is_rent_text(text: str) -> bool:
-    return bool(_RENT_MARK.search(text) or _RENT_DASH.search(text))
+    return _has_rent_mark(text) or bool(_RENT_DASH.search(text))
 
 
 def check_info(text: str, info: ListingInfo) -> str | None:
@@ -224,7 +233,7 @@ def check_info(text: str, info: ListingInfo) -> str | None:
     dashed = _RENT_DASH.search(text)
     if rent:  # 월세 글은 검사하지 않고 끝내므로 나머지는 보지 않는다
         undated = _MOVE_IN.sub(" ", text)
-        if not (dashed or _RENT_MARK.search(undated) or _RENT_SPACE.search(text)):
+        if not (dashed or _has_rent_mark(undated) or _RENT_SPACE.search(text)):
             return "글에 월세 표시가 없습니다. 월세가 없으면 monthly_rent_manwon을 비우세요"
         return None
     if dashed:  # LLM이 월세를 비워도 전세로 넘기지 않는다
@@ -286,7 +295,11 @@ def keep_grounded(text: str, info: ListingInfo) -> ListingInfo:
     """글에 근거가 없는 면적, 층, 집 종류는 비운다. 글 전체를 실패시키지는 않는다."""
     text = unicodedata.normalize("NFKC", text)
     drop: dict = {}
-    if info.deposit_manwon is not None and info.deposit_manwon not in amounts(text):
+    written_deposits = amounts(text)
+    # '3000-45'의 3000은 금액으로 안 읽힌다. 월세를 함께 읽었을 때만 인정한다
+    if info.monthly_rent_manwon and (dashed := _RENT_DASH.search(text)):
+        written_deposits.add(int(dashed["deposit"].replace(",", "")))
+    if info.deposit_manwon is not None and info.deposit_manwon not in written_deposits:
         drop["deposit_manwon"] = None
     area, written = info.area_m2, _areas(text)
     # 평을 ㎡로 바꾸며 생기는 반올림 차이까지 같은 값으로 본다
