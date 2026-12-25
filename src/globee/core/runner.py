@@ -33,6 +33,12 @@ from globee.core.errors import InvalidInput, RejectedError, ResultUnknownError
 from globee.core.log import current_run
 from globee.core.models import Run
 from globee.core.states import InvalidTransition, RunStatus
+from globee.core.toolcalls import (
+    collect_calls,
+    count_retries,
+    current_node,
+    summaries,
+)
 
 log = logging.getLogger(__name__)
 S = RunStatus
@@ -79,6 +85,19 @@ def _before_write(journal: _Journal):
     except Exception as error:
         journal.clean = error
         raise
+
+
+def _stopped_node(graph, config) -> str | None:
+    """오류나 승인 요청으로 멈춘 노드. 알 수 없거나 여럿이면 None. 처리를 막지 않는다."""
+    if graph is None:
+        return None
+    try:
+        tasks = graph.get_state(config).tasks
+        stopped = [task.name for task in tasks if task.error or task.interrupts]
+    except Exception as error:
+        log.error("멈춘 노드 확인 실패 (%s)", type(error).__name__)
+        return None
+    return stopped[0] if len(stopped) == 1 else None
 
 
 def check_config(agent: Agent, config: dict) -> BaseModel:
@@ -460,21 +479,32 @@ class Runner:
             store.set_status(session, run_id, S.RECEIVED, S.VALIDATED)
 
         token = current_run.set(f"{agent.name}:{run_id}")
+        graph = config = None
         try:
             graph, config = self._graph(agent, ctx, run_id)
-            state = graph.invoke({"item": item}, config)
+            with self._record_lookups(run_id):
+                state = graph.invoke({"item": item}, config)
         except Exception as error:
             # 승인 전이라 외부에 쓴 것이 없다
-            self._finish(run_id, S.VALIDATED, S.FAILED, error)
+            node = _stopped_node(graph, config)
+            self._finish(run_id, S.VALIDATED, S.FAILED, error, node)
             return run_id
         finally:
             current_run.reset(token)
 
+        # 트랜잭션 밖에서 꺼낸다. 못 꺼내도 승인 대기는 열어야 한다
+        node = _stopped_node(graph, config) if "__interrupt__" in state else None
         try:
             with self.db() as session:
                 if "__interrupt__" in state:
                     store.set_status(session, run_id, S.VALIDATED, S.PLANNED)
-                    store.set_status(session, run_id, S.PLANNED, S.WAITING_APPROVAL)
+                    store.set_status(
+                        session,
+                        run_id,
+                        S.PLANNED,
+                        S.WAITING_APPROVAL,
+                        node=node,  # 승인을 요청한 노드
+                    )
                     store.open_approval(session, run_id)
                 else:
                     reason = state.get("skip_reason")
@@ -492,6 +522,20 @@ class Runner:
             log.error("이미 끝난 실행입니다")
         return run_id
 
+    @contextmanager
+    def _record_lookups(self, run_id: UUID):
+        """이 안의 조회를 모아 audit에 남긴다. 실패해도 남기고, 원래 오류는 그대로다."""
+        with collect_calls() as box:
+            try:
+                yield
+            finally:
+                for detail in summaries(box):
+                    try:  # 기록에 실패해도 실행 결과는 그대로다
+                        with self.db() as session:
+                            store.record_tool(session, run_id, detail, "lookup")
+                    except Exception as failed:
+                        log.error("조회 기록 실패 (%s)", type(failed).__name__)
+
     def _resume(
         self,
         agent: Agent,
@@ -504,16 +548,24 @@ class Runner:
         token = current_run.set(f"{agent.name}:{run_id}")
         try:
             try:
-                state = graph.invoke(Command(resume={"choice": choice}), config)
+                with self._record_lookups(run_id):
+                    state = graph.invoke(Command(resume={"choice": choice}), config)
                 if "__interrupt__" in state:
                     raise RuntimeError("승인은 한 번만 요청할 수 있습니다")
             except Exception as error:
-                return self._fail(run_id, journal, error)
+                node = _stopped_node(graph, config)
+                return self._fail(run_id, journal, error, node)
             return self._finish(run_id, S.EXECUTING, S.SUCCEEDED)
         finally:
             current_run.reset(token)
 
-    def _fail(self, run_id: UUID, journal: _Journal, error: Exception) -> RunStatus:
+    def _fail(
+        self,
+        run_id: UUID,
+        journal: _Journal,
+        error: Exception,
+        node: str | None = None,
+    ) -> RunStatus:
         """실패한 실행을 FAILED, 되돌리기, MANUAL_REQUIRED 중 하나로 보낸다."""
         with self.db() as session:
             run = store.get_run(session, run_id)
@@ -530,16 +582,20 @@ class Runner:
         known = run is not None and not journal.unsure and stored <= set(journal.made)
         if known and not journal.made:
             if error is journal.clean or isinstance(error, RejectedError):
-                return self._finish(run_id, S.EXECUTING, S.FAILED, error)
+                return self._finish(run_id, S.EXECUTING, S.FAILED, error, node)
         elif known and error is journal.clean:
-            return self._compensate(run_id, journal, error)
-        return self._finish(run_id, S.EXECUTING, S.MANUAL_REQUIRED, error)
+            return self._compensate(run_id, journal, error, node)
+        return self._finish(run_id, S.EXECUTING, S.MANUAL_REQUIRED, error, node)
 
     def _compensate(
-        self, run_id: UUID, journal: _Journal, error: Exception
+        self,
+        run_id: UUID,
+        journal: _Journal,
+        error: Exception,
+        node: str | None = None,
     ) -> RunStatus:
         """만든 것을 거꾸로 지운다. 전부 없어진 것을 확인해야 COMPENSATED다."""
-        status = self._finish(run_id, S.EXECUTING, S.COMPENSATING, error)
+        status = self._finish(run_id, S.EXECUTING, S.COMPENSATING, error, node)
         if status != S.COMPENSATING:  # 다른 곳에서 먼저 끝냈다
             return status
 
@@ -582,7 +638,7 @@ class Runner:
                 log.error("되돌리기 기록 실패 (%s)", type(failed).__name__)
 
         new = S.MANUAL_REQUIRED if left else S.COMPENSATED
-        return self._finish(run_id, S.COMPENSATING, new)
+        return self._finish(run_id, S.COMPENSATING, new, node=node)
 
     def _finish(
         self,
@@ -590,6 +646,7 @@ class Runner:
         now: RunStatus,
         new: RunStatus,
         error: Exception | None = None,
+        node: str | None = None,
     ) -> RunStatus:
         """상태를 바꾼다. 그 사이 다른 곳에서 바꿨으면 지금 상태를 돌려준다."""
         # 오류 메시지에는 사용자가 쓴 글이 섞일 수 있어 종류만 남긴다
@@ -598,7 +655,7 @@ class Runner:
             log.error("실행 실패: %s -> %s (%s)", now, new, name)
         try:
             with self.db() as session:
-                store.set_status(session, run_id, now, new, error=name)
+                store.set_status(session, run_id, now, new, error=name, node=node)
         except InvalidTransition:
             with self.db() as session:
                 run = store.get_run(session, run_id)
@@ -626,8 +683,10 @@ class Runner:
         """외부 도구를 한 번 부르고 audit에 남긴다. 입력값과 오류 문구는 넣지 않는다."""
         started = time.monotonic()
         result, error = "error", None
+        retries = [0]
         try:
-            value = call()
+            with count_retries() as retries:
+                value = call()
             if stage == "find_existing":
                 result, external_id = (
                     "found" if value else "none",
@@ -652,6 +711,8 @@ class Runner:
                 "ms": round((time.monotonic() - started) * 1000),
                 "external_id": external_id,
                 "error": error,
+                "retries": retries[0],
+                "node": current_node(),
             }
             try:  # 기록에 실패해도 실행 결과는 그대로다
                 with self.db() as session:

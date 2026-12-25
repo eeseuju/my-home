@@ -6,6 +6,7 @@ from requests import ConnectTimeout, Response
 from globee.adapters.google_sheets import MAX_ROWS, GoogleSheet, open_sheet
 from globee.core import retry
 from globee.core.errors import LookupUnavailable
+from globee.core.toolcalls import collect_calls, summaries
 
 
 class FakeSession:
@@ -83,3 +84,21 @@ def test_warns_without_content_when_rows_are_cut(caplog, extra):
     assert len(rows) == MAX_ROWS
     assert [r.levelname for r in caplog.records] == ["WARNING"] * extra
     assert "비밀" not in caplog.text
+
+
+def test_reads_are_counted_without_tab_or_values():
+    session = FakeSession((503, {}), (200, TABLE), (403, {}))
+    sheet = GoogleSheet(session, "secret-id")
+    with collect_calls() as box:
+        sheet.rows("secret-tab")
+        with pytest.raises(LookupUnavailable):
+            sheet.rows("secret-tab")
+
+    [row] = summaries(box)
+    assert (row["tool"], row["calls"], row["failed"], row["retries"]) == (
+        "sheets.rows",
+        2,
+        1,
+        1,
+    )
+    assert "secret" not in str(row) and "파스타집" not in str(row)

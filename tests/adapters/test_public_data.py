@@ -6,6 +6,7 @@ from requests import ConnectionError as Disconnected
 from globee.adapters.public_data import PublicData
 from globee.core import retry
 from globee.core.errors import RejectedError, RetryableError
+from globee.core.toolcalls import collect_calls, summaries
 
 KEY = "secret-service-key"
 ITEM = (
@@ -182,6 +183,16 @@ def test_rents_keep_lot_for_comparison():
     ]
 
 
+def test_rents_are_counted():
+    data, _ = public(page("", 0))
+    with collect_calls() as box:
+        data.rents("오피스텔", "11110", "202606")
+
+    assert [(row["tool"], row["calls"]) for row in summaries(box)] == [
+        ("public_data.rents", 1)
+    ]
+
+
 def test_buildings_keep_use():
     item = (
         "<item><useAprDay>20160315</useAprDay><mainAtchGbCd>0</mainAtchGbCd>"
@@ -190,4 +201,19 @@ def test_buildings_keep_use():
     data, _ = public(page(item, 1))
     assert data.buildings("11110", "10100", False, 1, 0) == [
         {"built": 2016, "main": True, "purpose": "공동주택", "etc": "다세대주택"}
+    ]
+
+
+def test_each_lookup_is_counted_by_tool():
+    data, _ = public(page(ITEM, 1))
+    with collect_calls() as box:
+        data.trades("연립다세대", "11110", "202606")
+        data.buildings("11110", "10100", False, 1, 2)
+        with pytest.raises(RejectedError):
+            data.search_address("OO동 1-2")  # JSON이 아닌 답
+
+    assert [(row["tool"], row["calls"], row["failed"]) for row in summaries(box)] == [
+        ("public_data.trades", 1, 0),
+        ("public_data.buildings", 1, 0),
+        ("public_data.search_address", 1, 1),
     ]

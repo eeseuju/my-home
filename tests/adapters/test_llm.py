@@ -19,6 +19,7 @@ from globee.adapters.llm import (
     _make_strict_schema,
 )
 from globee.core.errors import InvalidInput, RejectedError, RetryableError
+from globee.core.toolcalls import collect_calls, summaries
 
 SECRET_KEY = "sk-test-super-secret-key-987654"
 INSTRUCTIONS = "매물 글에서 정보만 추출하세요. SECRET_INSTR_TOKEN"
@@ -571,3 +572,14 @@ def test_empty_check_reason_uses_default_feedback():
         "조건에 맞게 다시 답해 주세요." in part.get("text", "")
         for part in second_content
     )
+
+
+def test_extract_is_counted_once_even_when_asked_again():
+    good = ok_body({"address": "OO동", "deposit_manwon": 29000})
+    session = FakeSession([make_response(503), make_response(200, good)])
+
+    with collect_calls() as box:
+        OpenAILLM(session, SECRET_KEY, MODEL).extract(INSTRUCTIONS, USER_TEXT, Listing)
+
+    [row] = summaries(box)
+    assert (row["tool"], row["calls"], row["failed"]) == ("llm.extract", 1, 0)
