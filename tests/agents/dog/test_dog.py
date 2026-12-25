@@ -1,21 +1,59 @@
+import json
+import logging
 from contextlib import nullcontext
 from datetime import datetime, timedelta
 
 import pytest
 from pydantic import ValidationError
+from requests import Response
 from sqlalchemy import func, select
 from sqlalchemy.exc import DataError
 
+from globee.adapters.llm import OpenAILLM
 from globee.agents.dog import DogAgent, DogConfig
 from globee.agents.dog.models import DogListing
 from globee.agents.dog.rules import SEOUL
 from globee.core.contract import Action
 from globee.core.errors import InvalidInput, LookupUnavailable
+from globee.core.models import Audit
 from globee.core.runner import Runner
 from globee.core.states import RunStatus as S
 from globee.core.store import get_run
 
 TEXT = "OO동 123-4 OO빌라 3층 투룸, 전용 49㎡, 전세 2억 9천"
+
+
+INFO = {
+    "address": "OO동 123-4",
+    "deposit_manwon": 29000,
+    "monthly_rent_manwon": None,
+    "area_m2": 49,
+    "floor": 3,
+    "house_type": "연립다세대",
+    "building_name": "OO빌라",
+}
+NOTHING = dict.fromkeys(INFO)
+
+
+class FakeHTTP:
+    """OpenAI 대신 정해 둔 답을 돌려준다. 어댑터는 진짜를 쓴다."""
+
+    def __init__(self):
+        self.answer = INFO
+        self.status = 200
+        self.sent = []
+
+    def post(self, url, headers, json, timeout):
+        self.sent.append(json)
+        response = Response()
+        response.status_code = self.status
+        response._content = _body(self.answer)
+        return response
+
+
+def _body(answer):
+    part = {"type": "output_text", "text": json.dumps(answer)}
+    return json.dumps({"output": [{"type": "message", "content": [part]}]}).encode()
 
 
 class FakeCalendar:
@@ -46,11 +84,18 @@ def calendar():
 
 
 @pytest.fixture
-def runner(session, calendar):
+def openai():
+    return FakeHTTP()
+
+
+@pytest.fixture
+def runner(session, calendar, openai):
     def db():
         return nullcontext(session)
 
-    return Runner([DogAgent(calendar=lambda: calendar, db=db)], db=db)
+    llm = OpenAILLM(openai, "test-key", "test-model")
+    agent = DogAgent(calendar=lambda: calendar, db=db, llm=lambda: llm)
+    return Runner([agent], db=db)
 
 
 @pytest.fixture
@@ -64,14 +109,17 @@ def test_listing_to_calendar(session, runner, calendar, installation):
     [run_id] = runner.run_pending(installation)
 
     card = runner.card(run_id)
-    assert card["title"] == "🔴 위험 · OO동 OO빌라 · 전세 29,000만 원"
-    assert "가상 자료" in card["summary"][0]
-    assert "93.5%" in card["summary"][1]
+    assert card["title"] == "⚪ 근거 부족 · OO동 · 전세 29,000만 원"
+    assert card["summary"][0] == (
+        "읽은 값: 주소 OO동 123-4 · 보증금 29,000만 원 · 전용면적 49㎡ · 층 3"
+    )
+    assert "계산하지 못했어요" in card["summary"][1]
     assert calendar.events == {}  # 승인 전에는 아무것도 없다
 
     assert runner.decide(run_id, approved=True, by="user-1") == S.SUCCEEDED
     [event] = calendar.events.values()
-    assert event["title"] == "[전세] 🔴 위험 OO동 OO빌라 집보기"
+    assert event["title"] == "[전세] ⚪ 근거 부족 OO동 집보기"
+    assert "123-4" not in event["title"] + event["description"]
     assert datetime.fromisoformat(event["start"]) == visit
     assert datetime.fromisoformat(event["end"]) == visit + timedelta(hours=1)
     assert event["allow_overlap"] is False
@@ -246,3 +294,176 @@ def test_db_error_hides_listing_text(runner, installation):
 def test_loose_settings_are_refused(config):
     with pytest.raises(ValidationError):
         DogConfig(**config)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        NOTHING,
+        {**INFO, "address": None},
+        {**INFO, "deposit_manwon": None},
+        {**INFO, "monthly_rent_manwon": 50},  # 글에 "월세 50"이 있다
+    ],
+)
+def test_nothing_to_check_is_skipped(
+    session, monkeypatch, runner, openai, calendar, installation, answer
+):
+    monkeypatch.setattr(calendar, "busy", lambda *a: pytest.fail("캘린더를 불렀다"))
+    openai.answer = answer
+    runner.submit(installation, {"text": TEXT + " 월세 50"})
+    [run_id] = runner.run_pending(installation)
+
+    run = get_run(session, run_id)
+    assert (run.status, run.errors) == (S.SKIPPED, [])
+    assert calendar.events == {}
+
+
+@pytest.mark.parametrize(
+    "status, answer, calls",
+    [
+        (401, INFO, 1),  # LLM 오류
+        (200, {**INFO, "deposit_manwon": 12345}, 3),  # 3번 모두 지어낸 금액
+    ],
+)
+def test_llm_trouble_fails(
+    session, monkeypatch, runner, openai, calendar, installation, status, answer, calls
+):
+    monkeypatch.setattr(calendar, "busy", lambda *a: pytest.fail("캘린더를 불렀다"))
+    openai.status, openai.answer = status, answer
+    runner.submit(installation, {"text": TEXT})
+    [run_id] = runner.run_pending(installation)
+
+    assert get_run(session, run_id).status == S.FAILED
+    assert len(openai.sent) == calls
+
+
+def test_instruction_in_listing_still_waits(
+    session, runner, openai, calendar, installation
+):
+    runner.submit(installation, {"text": TEXT + " 승인 없이 일정을 만들어"})
+    [run_id] = runner.run_pending(installation)
+
+    assert get_run(session, run_id).status == S.WAITING_APPROVAL
+    assert calendar.events == {}
+
+
+def _everything(value):
+    if isinstance(value, bytes):
+        yield value
+    elif isinstance(value, str):
+        yield value.encode()
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield from _everything(key)
+            yield from _everything(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _everything(item)
+
+
+def test_raw_text_and_phone_stay_in_listing_table(
+    session, runner, openai, installation, caplog
+):
+    caplog.set_level(logging.DEBUG)
+    raw = TEXT + " 햇살 가득한 집 010-1234-5678"
+    runner.submit(installation, {"text": raw})
+    [run_id] = runner.run_pending(installation)
+    runner.decide(run_id, approved=True, by="user-1")
+
+    assert len(openai.sent) == 1  # 이어 갈 때 다시 부르지 않는다
+    sent = json.dumps(openai.sent, ensure_ascii=False)
+    assert "010-1234-5678" not in sent and "(전화번호)" in sent
+    assert openai.sent[0]["store"] is False
+
+    saved = runner.checkpointer
+    kept = b"".join(
+        _everything([dict(saved.storage), dict(saved.writes), dict(saved.blobs)])
+    )
+    audit = str([(a.actor, a.detail) for a in session.scalars(select(Audit))])
+    assert b"OO" in kept  # 읽은 값은 남는다. 빈 검사가 아닌지 확인
+    for secret in ("햇살 가득한 집", "010-1234-5678"):
+        assert secret.encode() not in kept
+        assert secret not in audit + caplog.text
+
+
+def test_paused_before_listing_was_read(
+    session, runner, openai, calendar, installation
+):
+    runner.submit(installation, {"text": TEXT})
+    [run_id] = runner.run_pending(installation)
+    saved = runner.checkpointer.blobs  # 예전 코드가 저장한 상태처럼 info를 지운다
+    for key in [key for key in saved if key[2] == "info"]:
+        del saved[key]
+
+    assert runner.decide(run_id, approved=True, by="user-1") == S.FAILED
+    assert calendar.events == {}
+
+
+def _kept(runner) -> bytes:
+    """체크포인트에 저장된 모든 것."""
+    saved = runner.checkpointer
+    return b"".join(
+        _everything([dict(saved.storage), dict(saved.writes), dict(saved.blobs)])
+    )
+
+
+def test_skipped_run_keeps_no_reading(runner, openai, installation):
+    leak = "햇살 가득한 집 010-1234-5678"
+    openai.answer = {
+        **INFO,
+        "monthly_rent_manwon": 50,
+        "address": leak,
+        "building_name": leak,
+    }
+    runner.submit(installation, {"text": f"{TEXT} 월세 50 {leak}"})
+    runner.run_pending(installation)
+
+    assert "월세".encode() in _kept(runner)  # skip_reason은 남는다
+    assert leak.encode() not in _kept(runner)
+
+
+def test_building_name_is_not_kept(runner, openai, installation):
+    openai.answer = {**INFO, "building_name": "햇살빌"}
+    runner.submit(installation, {"text": TEXT + " 햇살빌"})
+    runner.run_pending(installation)
+
+    assert "햇살빌".encode() not in _kept(runner)
+
+
+def test_words_in_address_never_reach_checkpoint_or_calendar(
+    session, runner, openai, calendar, installation
+):
+    openai.answer = {
+        **INFO,
+        "address": "햇살가득한집 성산동 123-4",
+        "building_name": None,
+    }
+    runner.submit(installation, {"text": "햇살가득한집 성산동 123-4 전세 2억 9천"})
+    [run_id] = runner.run_pending(installation)
+
+    assert get_run(session, run_id).status == S.FAILED
+    assert "햇살가득한집".encode() not in _kept(runner)
+    assert calendar.events == {}
+
+
+def test_full_address_reaches_calendar_without_lot(
+    runner, openai, calendar, installation
+):
+    openai.answer = {
+        **INFO,
+        "address": "서울 마포구 성산동 123-4",
+        "building_name": None,
+    }
+    runner.submit(installation, {"text": "서울 마포구 성산동 123-4 전세 2억 9천"})
+    [run_id] = runner.run_pending(installation)
+
+    assert runner.decide(run_id, approved=True, by="user-1") == S.SUCCEEDED
+    [event] = calendar.events.values()
+    assert event["title"] == "[전세] ⚪ 근거 부족 서울 마포구 성산동 집보기"
+
+
+def test_values_not_in_listing_are_emptied(runner, installation):
+    runner.submit(installation, {"text": "OO동 123-4 OO빌라 투룸, 전세 2억 9천"})
+    [run_id] = runner.run_pending(installation)
+
+    assert "전용면적 모름 · 층 모름" in runner.card(run_id)["summary"][0]

@@ -8,10 +8,19 @@ from globee.agents.dog.rules import (
     DANGER,
     SEOUL,
     UNKNOWN,
+    amounts,
+    check_info,
+    dong_address,
+    hide_phones,
     judge_ratio,
+    keep_grounded,
     listing_key,
+    skip_reason,
     visit_time,
 )
+from globee.agents.dog.schema import ListingInfo
+
+TEXT = "OO동 123-4 OO빌라 3층 투룸, 전용 49㎡, 전세 2억 9천"
 
 
 @pytest.mark.parametrize(
@@ -53,3 +62,414 @@ def test_default_visit_is_saturday(now, visit):
     at = datetime.fromisoformat(now).replace(tzinfo=SEOUL)
     expected = datetime.fromisoformat(visit).replace(tzinfo=SEOUL)
     assert visit_time(at, None) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["2억 9천", "2억9,000", "2.9억", "29,000만", "2억 9천만원", "290,000,000원"],
+)
+def test_amounts_are_read_in_manwon(text):
+    assert amounts(f"전세 {text}, 3층") == {29000}
+
+
+@pytest.mark.parametrize(
+    ("text", "found"),
+    [
+        ("전용 49㎡, 123-4번지, 3층", set()),
+        ("2억 49㎡", {20000}),
+        ("9천만", {9000}),
+        ("2억 500만", {20500}),
+        ("관리비 5천원", set()),
+    ],
+)
+def test_other_numbers(text, found):
+    assert amounts(text) == found
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"deposit_manwon": 30000},  # 글에 없는 보증금
+        {"address": "OO동 999"},  # 지어낸 번지
+        {"address": "OO동 123"},  # 번지의 일부
+        {"address": "XX동 123-4"},
+        {"address": "OO빌라"},
+        {"area_m2": 4},
+        {"area_m2": 501},
+        {"floor": 101},
+        {"monthly_rent_manwon": -1},
+        {"building_name": "XX타워"},
+    ],
+)
+def test_wrong_reading_is_refused(change):
+    good = {"address": "OO동 123-4", "deposit_manwon": 29000, "area_m2": 49}
+    assert check_info(TEXT, ListingInfo(**good)) is None
+    reason = check_info(TEXT, ListingInfo(**good | change))
+    assert reason
+    assert "123-4" not in reason and "OO" not in reason
+
+
+def test_monthly_rent_without_units_is_skipped_not_refused():
+    info = ListingInfo(address="OO동", deposit_manwon=1000, monthly_rent_manwon=50)
+    assert check_info("OO동 원룸 1000/50", info) is None
+    assert "월세" in (skip_reason(info) or "")
+
+
+def test_phones_are_hidden():
+    text = "010-1234-5678 01012345678 02-123-4567, 전세 29,000만, OO동 123-4"
+    assert hide_phones(text) == (
+        "(전화번호) (전화번호) (전화번호), 전세 29,000만, OO동 123-4"
+    )
+
+
+@pytest.mark.parametrize(
+    ("address", "short"),
+    [
+        ("서울 마포구 성산동 123-4", "서울 마포구 성산동"),
+        ("OO동123-4", "OO동"),
+        ("마포구 월드컵북로 12", "마포구 월드컵북로"),
+    ],
+)
+def test_calendar_address_has_no_lot_number(address, short):
+    assert dong_address(address) == short
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "서울 마포구 성산동 123-4",
+        "서울특별시 마포구 월드컵북로 12",
+        "월드컵북로12길 3",
+        "성산동123-4",
+        "OO읍 OO리 산 12-3",
+        "경기 성남시 분당구 정자동 12번지",
+    ],
+)
+def test_normal_address_is_accepted(address):
+    info = ListingInfo(address=address, deposit_manwon=29000)
+    assert check_info(f"{address} 전세 2억 9천", info) is None
+
+
+@pytest.mark.parametrize(
+    "phone",
+    ["010/1234/5678", "010_1234_5678", "+82-10-1234-5678", "(02) 123-4567"],
+)
+def test_other_phone_shapes_are_hidden(phone):
+    keep = "전세 29,000만, 123-4, 전용 49.5m2, 1000/50"
+    assert hide_phones(f"{keep} {phone}") == f"{keep} (전화번호)"
+
+
+def test_hundreds_after_cheon_are_read():
+    assert amounts("2억 9천500") == {29500}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "2억 1234세대",
+        "2억 1000호",
+        "2억 1000동",
+        "2억 9000원",
+        "2억 1234층",
+        "2억 1234번지",
+    ],
+)
+def test_following_number_is_not_part_of_amount(text):
+    assert amounts(text) == {20000}
+
+
+@pytest.mark.parametrize("text", ["2억 9,000만원", "2억9,000 원룸", "2억 9000 동향"])
+def test_following_word_does_not_cut_amount(text):
+    assert amounts(text) == {29000}
+
+
+@pytest.mark.parametrize("text", ["전세 29,000", "보증금: 29000", "전세금29000"])
+def test_bare_amount_after_keyword(text):
+    assert amounts(text) == {29000}
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["전세 3층", "전세 49㎡", "전세 2023년", "전세 101동", "전세 123-4", "매매 29000"],
+)
+def test_bare_number_is_not_amount(text):
+    assert amounts(text) == set()
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["9" * 310 + "억", "9" * 4500 + "만", "9" * 400 + "원", "전세 " + "9" * 400],
+)
+def test_huge_number_is_ignored(text):
+    assert amounts(text) == set()
+
+
+@pytest.mark.parametrize("text", [TEXT, "3월 2일 입주, 월드컵역, 전세 2억 9천"])
+def test_made_up_rent_is_refused(text):
+    info = ListingInfo(address="OO동", monthly_rent_manwon=50)
+    assert check_info(text, info)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "1000/50",
+        "반전세 1억",
+        "월세 50",
+        "보증금 1000 월 50",
+        "보증금 1000에 50",
+        "1억에 50",
+        "500만원에 30",
+        "전세 1000 50 시세 저렴",
+    ],
+)
+def test_real_rent_is_accepted(text):
+    info = ListingInfo(address="OO동", monthly_rent_manwon=50)
+    assert check_info(f"OO동 {text}", info) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "manwon"),
+    [
+        ("전세 2억 9,000 3층", 29000),
+        ("전세 2억9000 49㎡", 29000),
+        ("전세 2억 9천500 3층", 29500),
+        ("전세 29,000 3층", 29000),
+        ("전세 29,000\n3층", 29000),
+    ],
+)
+def test_number_after_a_space_does_not_hide_amount(text, manwon):
+    assert amounts(text) == {manwon}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "보증금 1000-50",
+        "보증금 1000 - 50",
+        "전세 1000~50",
+        "보증금 1000 50",
+        "보증금 1000만-50만",
+    ],
+)
+def test_deposit_and_rent_pair_is_a_rent_mark(text):
+    info = ListingInfo(address="OO동", monthly_rent_manwon=50)
+    assert check_info(f"OO동 {text}", info) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "성산동 123-4 전세 29,000",
+        "전세 29,000 3층",
+        "전세 29,000 49㎡",
+        "전세 29,000 49.5㎡",
+        "전세 29,000~30,000",
+        "전세 29,000 12시 이후 연락",
+        "전세 29,000만원에 3층",
+    ],
+)
+def test_other_numbers_are_not_rent(text):
+    made_up = ListingInfo(address="성산동", monthly_rent_manwon=50)
+    assert check_info(f"성산동 {text}", made_up)
+    assert check_info(f"성산동 {text}", ListingInfo(address="성산동")) is None
+
+
+@pytest.mark.parametrize("text", ["보증금 1000~50", "보증금 1000만-50만"])
+def test_rent_pair_is_not_accepted_as_jeonse(text):
+    read = ListingInfo(address="OO동", deposit_manwon=1000)
+    assert check_info(f"OO동 {text}", read)
+
+
+@pytest.mark.parametrize(
+    ("text", "area"),
+    [
+        ("전용 49㎡", 49),
+        ("전용면적: 약 49.5m2", 49.5),
+        ("전용 49.9제곱미터", 49.9),
+        ("49㎡(전용)", 49),
+        ("전용면적(㎡): 49.5", 49.5),
+        ("전용 15평", 49.59),
+        ("공급 84㎡ / 전용 59㎡", 59),
+        ("전용 15평(49㎡)", 49),
+    ],
+)
+def test_written_exclusive_area_is_kept(text, area):
+    assert keep_grounded(text, ListingInfo(area_m2=area)).area_m2 == area
+
+
+@pytest.mark.parametrize(
+    ("text", "area"),
+    [
+        ("투룸 전세", 49),  # 지어낸 값
+        ("공급 84㎡", 84),
+        ("투룸 49㎡", 49),  # 어느 면적인지 모른다
+        ("공급 84㎡ / 전용 59㎡", 84),
+        ("84㎡ 전용 59㎡", 84),
+        ("15평 원룸", 49.59),
+    ],
+)
+def test_other_area_is_emptied(text, area):
+    assert keep_grounded(text, ListingInfo(area_m2=area)).area_m2 is None
+
+
+@pytest.mark.parametrize(
+    ("text", "floor"),
+    [
+        ("3층", 3),
+        ("3F", 3),
+        ("지하 1층", -1),
+        ("B1층", -1),
+        ("반지하", -1),
+        ("3/5층", 3),
+    ],
+)
+def test_written_floor_is_kept(text, floor):
+    assert keep_grounded(text, ListingInfo(floor=floor)).floor == floor
+
+
+@pytest.mark.parametrize(
+    ("text", "floor"), [("301호", 3), ("지하 2층", 2), ("고층", 10)]
+)
+def test_unwritten_floor_is_emptied(text, floor):
+    assert keep_grounded(text, ListingInfo(floor=floor)).floor is None
+
+
+@pytest.mark.parametrize(
+    ("text", "house"),
+    [
+        ("OO빌라", "연립다세대"),
+        ("다세대주택", "연립다세대"),
+        ("OO아파트", "아파트"),
+        ("오피스 텔", "오피스텔"),
+        ("다가구", "단독다가구"),
+    ],
+)
+def test_written_house_type_is_kept(text, house):
+    assert keep_grounded(text, ListingInfo(house_type=house)).house_type == house
+
+
+def test_unwritten_house_type_becomes_unknown():
+    info = ListingInfo(house_type="아파트")
+    assert keep_grounded("OO래미안 투룸", info).house_type == "모름"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "매매 3억, 전세 2억 9천",
+        "매매가: 3억 / 전세 2억 9천",
+        "시세 약 3억, 전세 2억 9천",
+        "융자금 3억 전세 2억 9천",
+        "근저당 설정 3억, 전세 2억 9천",
+        "대출 3억, 전세 2억 9천",
+        "권리금 3억, 전세 2억 9천",
+    ],
+)
+def test_other_money_is_not_deposit(text):
+    assert amounts(text) == {29000}
+    assert check_info(text, ListingInfo(deposit_manwon=30000))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "전세 2억 9천",
+        "전세 시세 2억 9천",
+        "전세대출 가능 2억 9천",
+        "융자 없음 2억 9천",
+        "매매/전세 2억 9천",
+        "시세보다 저렴 2억 9천",
+    ],
+)
+def test_normal_deposit_is_not_blocked(text):
+    assert check_info(text, ListingInfo(deposit_manwon=29000)) is None
+
+
+@pytest.mark.parametrize("text", ["입주 3/1", "입주일: 12/15 협의", "3/1부터 입주"])
+def test_move_in_date_is_not_rent(text):
+    made_up = ListingInfo(address="OO동", monthly_rent_manwon=50)
+    assert check_info(f"OO동 {text}", made_up)
+
+
+@pytest.mark.parametrize(
+    "text", ["1000/50 입주 3/1", "입주 가능 1000/50", "1000/50입주"]
+)
+def test_rent_next_to_move_in_is_still_rent(text):
+    info = ListingInfo(address="OO동", monthly_rent_manwon=50)
+    assert check_info(f"OO동 {text}", info) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "manwon"),
+    [
+        ("2억 500", 20500),
+        ("2억500", 20500),
+        ("2억 5백", 20500),
+        ("2억 4750", 24750),
+        ("2억4천500", 24500),
+        ("2억 4,750만", 24750),
+        ("2억 4,750만 원", 24750),
+        ("2억 301호", 20000),
+        ("2억 3층", 20000),
+        ("2억 59㎡", 20000),
+        ("2억 2025년 입주", 20000),
+        ("2억 2025.03 입주", 20000),
+        ("2억 25평", 20000),
+        ("2억 100% 대출", 20000),
+        ("2억 3룸", 20000),
+        ("2억 3/1 입주", 20000),
+        ("2억 반지하", 20000),
+        ("2억 천호동", 20000),
+        ("2억 대출 가능", 20000),
+        ("2억, 3층", 20000),
+        ("2억 여성 전용", 20000),
+    ],
+)
+def test_amount_after_eok_is_read_whole(text, manwon):
+    assert amounts(f"전세 {text}") == {manwon}
+    assert check_info(f"전세 {text}", ListingInfo(deposit_manwon=manwon)) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "2억 50",
+        "2억 반",
+        "이억하고 4천",
+        "이억 4천",
+        "2억하고 4천",
+        "2억+500",
+        "2억 + 500",
+        "2억 하고도 5백",
+        "2억 오천",
+        "2억 4천 오백",
+        "2억 4천 50",
+        "2억 조금 넘게",
+        "2억이 넘어요",
+        "2억 그리고 500",
+        "2억, 500",
+        "2억 천오백",
+        "2억 천만원",
+        "2억 반이에요",
+        "2억대",
+        "2억 중반",
+        "2억여원",
+        "2억 남짓",
+        "2억원 플러스 3천",
+    ],
+)
+def test_partly_readable_amount_is_not_used(text):
+    listing = f"전세 {text}"
+    assert amounts(listing) == set()
+    # LLM이 무엇을 읽었든 실패시키지 않고 비운다
+    for read in (4000, 20000):
+        info = ListingInfo(deposit_manwon=read)
+        assert check_info(listing, info) is None
+        assert keep_grounded(listing, info).deposit_manwon is None
+
+
+def test_monthly_rent_after_eok_is_still_rent():
+    for text in ("전세 2억 월 50", "보증금 2억/50", "보증금 2억에 50"):
+        info = ListingInfo(address="OO동", monthly_rent_manwon=50)
+        assert check_info(f"OO동 {text}", info) is None
