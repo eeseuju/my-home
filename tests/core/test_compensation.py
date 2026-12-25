@@ -105,6 +105,22 @@ def undo_log(session, run_id):
     return [(row["action"], row["undone"], row["error"]) for row in rows]
 
 
+statuses_after = (S.COMPENSATING, S.COMPENSATED)
+
+
+def test_manual_required_has_the_failing_node(session, runner, agent, start):
+    agent.fail = {("do", "b"): ResultUnknownError}
+    run_id = start()
+
+    assert approve(runner, run_id) == S.MANUAL_REQUIRED
+    node = session.scalar(
+        select(Audit.node).where(
+            Audit.run_id == run_id, Audit.to_status == S.MANUAL_REQUIRED
+        )
+    )
+    assert node == "execute"
+
+
 def test_second_rejected_removes_the_first(session, runner, agent, start):
     agent.fail = {("do", "b"): RejectedError}
     run_id = start()
@@ -121,6 +137,12 @@ def test_second_rejected_removes_the_first(session, runner, agent, start):
         .order_by(Audit.id)
     )
     assert list(statuses)[-3:] == [S.EXECUTING, S.COMPENSATING, S.COMPENSATED]
+    failed_at = session.scalars(
+        select(Audit.node)
+        .where(Audit.run_id == run_id, Audit.to_status.in_(list(statuses_after)))
+        .order_by(Audit.id)
+    )
+    assert list(failed_at) == ["execute", "execute"]
 
 
 def test_undo_runs_backwards(runner, agent, start):
@@ -427,7 +449,7 @@ def test_every_tool_call_is_recorded(session, runner, agent, start):
         ("tool.a", "a", "undo", "ok", "id-a", None),
         ("tool.a", "a", "verify_undo", "absent", "id-a", None),
     ]
-    assert all(set(row) == {*keys, "ms"} and row["ms"] >= 0 for row in rows)
+    assert all(set(row) == {*keys, "ms", "retries"} and row["ms"] >= 0 for row in rows)
     assert SECRET not in str(rows)
 
 

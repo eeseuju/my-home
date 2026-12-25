@@ -11,6 +11,7 @@ from requests import RequestException, Response, Session
 
 from globee.core.errors import LookupUnavailable, RetryableError
 from globee.core.retry import retry_read
+from globee.core.toolcalls import tracked
 
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets.readonly"]
 API = "https://sheets.googleapis.com/v4/spreadsheets"
@@ -24,6 +25,7 @@ class GoogleSheet:
         self.session = session
         self.sheet_id = sheet_id
 
+    @tracked("sheets.rows")
     def rows(self, tab: str) -> list[dict[str, str]]:
         """탭의 줄을 {열 이름: 값}으로 돌려준다. 첫 줄이 열 이름이다. 빈 줄은 뺀다."""
         # 탭 이름의 작은따옴표는 두 번 적는다

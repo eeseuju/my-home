@@ -8,6 +8,7 @@ from requests import ConnectTimeout, ReadTimeout, Response
 
 from globee.adapters.google_calendar import EventOverlap, GoogleCalendar, event_id
 from globee.core.errors import LookupUnavailable, RejectedError, ResultUnknownError
+from globee.core.toolcalls import collect_calls, summaries
 
 CALENDAR = "test@group.calendar.google.com"
 DATA = {
@@ -296,3 +297,18 @@ def test_bad_all_day_times_are_not_sent(google, calendar, times):
     with pytest.raises(RejectedError):
         calendar.create({**ALL_DAY, **times}, "run-1")
     assert google.sent == []
+
+
+def test_reads_for_a_decision_are_counted(google, calendar):
+    with collect_calls() as box:
+        calendar.busy(START, END)
+        with pytest.raises(LookupUnavailable):
+            calendar.events(START, END)  # 가짜 구글은 목록을 모른다
+        calendar.find("run-1")  # 실행기가 따로 남기는 호출은 세지 않는다
+        calendar.event("abc12")  # 가짜 구글에 없는 일정
+
+    assert [(row["tool"], row["calls"]) for row in summaries(box)] == [
+        ("calendar.busy", 1),
+        ("calendar.events", 1),
+        ("calendar.event", 1),
+    ]

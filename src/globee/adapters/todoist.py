@@ -16,6 +16,7 @@ from globee.core.errors import (
     RetryableError,
 )
 from globee.core.retry import retry_read
+from globee.core.toolcalls import note_retry
 
 API = "https://api.todoist.com/api/v1"
 READ_TIMEOUT = 10
@@ -55,6 +56,8 @@ class Todoist:
         }
 
         for attempt in range(2):  # 결과를 모르면 조회해 보고, 없을 때만 한 번 더 보낸다
+            if attempt:
+                note_retry()
             response = self._send(
                 "POST",
                 f"{API}/sync",

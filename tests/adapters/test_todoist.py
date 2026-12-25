@@ -1,12 +1,17 @@
 """진짜 Todoist 대신 메모리에 할 일을 저장하는 가짜 Todoist로 시험한다."""
 
 import json
+from contextlib import nullcontext
+from functools import partial
+from uuid import uuid4
 
 import pytest
 from requests import ConnectTimeout, ReadTimeout, Response
 
 from globee.adapters.todoist import Todoist, open_todoist
+from globee.core import store
 from globee.core.errors import LookupUnavailable, RejectedError, ResultUnknownError
+from globee.core.runner import Runner
 
 DATA = {"title": "등기부등본 확인"}
 
@@ -165,6 +170,20 @@ def test_not_delivered_is_sent_once_more(server, todoist, fault):
     assert todoist.create(DATA, "run-1") == "task1"
     assert server.sent == ["POST", "GET", "POST"]
     assert server.commands[0]["uuid"] == server.commands[-1]["uuid"]
+
+
+def test_resent_write_is_recorded_as_one_retry(monkeypatch, server, todoist):
+    details = []
+    monkeypatch.setattr(
+        store, "record_tool", lambda _, __, detail: details.append(detail)
+    )
+    server.faults = [ConnectTimeout]
+    runner = Runner([], db=lambda: nullcontext())
+
+    create = partial(todoist.create, DATA, "run-1")
+    runner._call(uuid4(), "todo.create_task", "", "do", create)
+
+    assert [detail["retries"] for detail in details] == [1]
 
 
 def test_gives_up_after_second_try(server, todoist):

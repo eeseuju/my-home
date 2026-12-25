@@ -334,6 +334,7 @@ def test_run_detail_shows_tool_calls(client, run_id):
     audit = client.get(f"/runs/{run_id}").json()["audit"]
     calls = [row["detail"]["stage"] for row in audit if row["event"] == "tool"]
     assert calls == ["find_existing", "do", "verify"]
+    assert {row["node"] for row in audit if row["event"] == "tool"} == {"execute"}
 
 
 def test_runs_by_agent(client, ws, run_id):

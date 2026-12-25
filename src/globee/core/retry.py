@@ -4,6 +4,7 @@ import time
 from collections.abc import Callable
 
 from globee.core.errors import RetryableError
+from globee.core.toolcalls import note_retry
 
 WAITS = (1, 3)  # 초. 처음 한 번에 더해 두 번까지 다시 한다
 
@@ -15,4 +16,5 @@ def retry_read[T](read: Callable[[], T]) -> T:
             return read()
         except RetryableError:
             time.sleep(wait)
+            note_retry()
     return read()

@@ -22,6 +22,7 @@ from globee.core.errors import (
     RetryableError,
 )
 from globee.core.retry import retry_read
+from globee.core.toolcalls import note_retry, tracked
 
 SCOPES = [
     "https://www.googleapis.com/auth/calendar.events",
@@ -83,6 +84,7 @@ class GoogleCalendar:
         except (KeyError, TypeError, ValueError):
             raise LookupUnavailable("일정을 읽을 수 없습니다") from None
 
+    @tracked("calendar.event")
     def event(self, external_id: str) -> Event | None:
         """일정 하나. 없거나 지워졌으면 None."""
         found = self._get_by_id(external_id)
@@ -91,6 +93,7 @@ class GoogleCalendar:
         except (KeyError, TypeError, ValueError):
             raise LookupUnavailable("일정을 읽을 수 없습니다") from None
 
+    @tracked("calendar.busy")
     def busy(self, start: datetime, end: datetime) -> list[tuple[datetime, datetime]]:
         """바쁜 시간(시작, 끝)을 이른 순서로 돌려준다.
 
@@ -117,6 +120,7 @@ class GoogleCalendar:
             for slot in found["busy"]
         )
 
+    @tracked("calendar.events")
     def events(self, start: datetime, end: datetime) -> list[Event]:
         """기간에 걸친 일정을 이른 순서로 돌려준다. 반복 일정은 하나씩 펼친다.
 
@@ -184,6 +188,8 @@ class GoogleCalendar:
             body["transparency"] = "transparent"  # 구글의 기본값은 "바쁨"이다
         # 결과를 모르면 조회해 보고, 없을 때만 한 번 더 보낸다
         for resent in (False, True):
+            if resent:
+                note_retry()
             response = self._send("POST", self.url, WRITE_TIMEOUT, json=body)
             if response is not None and response.ok:
                 return external_id
@@ -349,6 +355,8 @@ class GoogleCalendar:
         url = f"{self.url}/{quote(target, safe='')}"
         headers = {"If-Match": body["etag"]}
         for resent in (False, True):
+            if resent:
+                note_retry()
             response = self._send(
                 "PUT", url, WRITE_TIMEOUT, params=KEEP_ALL, json=body, headers=headers
             )
