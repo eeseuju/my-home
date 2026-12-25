@@ -1,0 +1,89 @@
+"""글로브마다 어느 외부 서비스 계정을 여는지 정한다.
+
+에이전트는 여는 함수를 인자 없이 부른다. 그래서 core가 에이전트를 부르는 동안
+"지금 어느 글로브인지"를 적어 두고(in_globe), 여는 함수가 lookup으로 읽는다.
+연결이 있으면 그 값, 없고 주인이면 .env, 둘 다 아니면 열지 않는다.
+
+in_globe 밖(명령줄 시연 등)은 .env를 쓴다. 그래서 core가 에이전트를 부르는 곳은
+빠짐없이 in_globe 안이어야 한다.
+"""
+
+import os
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
+from contextvars import ContextVar
+from uuid import UUID
+
+from cryptography.fernet import Fernet, InvalidToken
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from globee.core.errors import LookupUnavailable, RejectedError
+from globee.core.models import Connection, Workspace
+
+LOCAL_OWNER = "demo-user"  # 로그인 전까지 시연에 쓰는 주인
+
+Database = Callable[[], AbstractContextManager[Session]]
+_current: ContextVar[tuple[Database, UUID] | None] = ContextVar("globe", default=None)
+
+
+class ConnectionMissing(RejectedError, LookupUnavailable, KeyError):
+    """이 글로브가 쓸 수 있는 연결이 없다. 밖에 쓴 것은 없다.
+
+    Todoist처럼 없어도 되는 도구는 KeyError로, 조회는 LookupUnavailable로 넘어간다.
+    """
+
+
+@contextmanager
+def in_globe(db: Database, workspace_id: UUID) -> Iterator[None]:
+    token = _current.set((db, workspace_id))
+    try:
+        yield
+    finally:
+        _current.reset(token)
+
+
+def owners() -> set[str]:
+    """.env의 값을 써도 되는 사람."""
+    listed = os.environ.get("GLOBE_OWNER_IDS", "").split(",")
+    return {LOCAL_OWNER, *(one.strip() for one in listed if one.strip())}
+
+
+def lookup(service: str) -> str | None:
+    """연결한 값. None이면 .env를 써도 된다. 둘 다 안 되면 ConnectionMissing."""
+    current = _current.get()
+    if current is None:
+        return None
+    db, workspace_id = current
+    with db() as session:
+        row = session.get(Connection, (workspace_id, service), populate_existing=True)
+        secret = row.secret if row else None
+        globe = session.get(Workspace, workspace_id)
+        owner = globe.owner_user_id if globe else None
+    if secret is None:
+        if owner in owners():
+            return None
+        raise ConnectionMissing(f"{service} 연결이 없어요")
+    try:
+        return _fernet().decrypt(secret.encode()).decode()
+    except InvalidToken:
+        raise ConnectionMissing(f"{service} 연결을 열 수 없어요") from None
+
+
+def save(session: Session, workspace_id: UUID, service: str, value: str) -> None:
+    """연결을 암호화해 넣거나 바꾼다. 누구의 글로브인지는 부르는 쪽이 확인한다."""
+    secret = _fernet().encrypt(value.encode()).decode()
+    session.execute(
+        insert(Connection)
+        .values(workspace_id=workspace_id, service=service, secret=secret)
+        .on_conflict_do_update(
+            index_elements=["workspace_id", "service"], set_={"secret": secret}
+        )
+    )
+
+
+def _fernet() -> Fernet:
+    try:
+        return Fernet(os.environ.get("CONNECTION_ENCRYPTION_KEY", ""))
+    except ValueError:
+        raise ConnectionMissing("연결 암호화 키가 없거나 틀려요") from None

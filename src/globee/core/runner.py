@@ -19,6 +19,7 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from sqlalchemy.orm import Session
 
 from globee.core import outbox, store
+from globee.core.connections import in_globe
 from globee.core.contract import (
     Action,
     Agent,
@@ -185,7 +186,8 @@ class Runner:
         agent, ctx = self._load(installation_id)
         # 넘기기는 사용자가 보낸 입력을 처리할 때만 연다. 보내는 곳은 서버가 정한다
         ctx = replace(ctx, handoff=partial(self._handoff, installation_id))
-        accepted_id = agent.accept(ctx, payload)
+        with self._as_globe(ctx):
+            accepted_id = agent.accept(ctx, payload)
         if agent.run_on_accept:
             self.run_pending(installation_id)
         return accepted_id
@@ -229,7 +231,8 @@ class Runner:
             raise NoView
         _, ctx = self._load(installation_id, enabled_only=False)
         try:
-            found = show(ctx, query)
+            with self._as_globe(ctx):
+                found = show(ctx, query)
             if not isinstance(found, dict):
                 raise TypeError
             sent = json.dumps(found, ensure_ascii=False, allow_nan=False)
@@ -259,7 +262,8 @@ class Runner:
             raise HandoffRefused("넘길 수 없는 곳이에요") from None
         try:
             # 이 ctx에는 handoff가 없어 두 글로브가 한 번에 주고받지 못한다
-            accepted_id = agent.accept(ctx, dict(payload))
+            with self._as_globe(ctx):
+                accepted_id = agent.accept(ctx, dict(payload))
         except InvalidInput:
             raise HandoffRefused("받는 곳에서 접수하지 않았어요") from None
         except Exception as error:
@@ -288,7 +292,8 @@ class Runner:
                 continue
             try:
                 _, ctx = self._load(row.id, enabled_only=False)
-                checked = _check_records(list(islice(ask(ctx), MAX_RECORDS)))
+                with self._as_globe(ctx):
+                    checked = _check_records(list(islice(ask(ctx), MAX_RECORDS)))
             except Exception as error:
                 # 오류 문구에는 카드 내용이 섞일 수 있어 종류만 남긴다
                 log.error("기록 읽기 실패: %s (%s)", row.agent, type(error).__name__)
@@ -301,11 +306,13 @@ class Runner:
     def questions(self, installation_id: UUID) -> list[Question]:
         """답을 기다리는 질문. 질문하지 않는 에이전트면 비어 있다."""
         agent, ctx = self._load(installation_id)
-        return agent.questions(ctx) if isinstance(agent, Asks) else []
+        with self._as_globe(ctx):
+            return agent.questions(ctx) if isinstance(agent, Asks) else []
 
     def overview(self, installation_id: UUID) -> list[str]:
         agent, ctx = self._load(installation_id)
-        return agent.overview(ctx) if isinstance(agent, Asks) else []
+        with self._as_globe(ctx):
+            return agent.overview(ctx) if isinstance(agent, Asks) else []
 
     def run_pending(
         self, installation_id: UUID, failed: list | None = None
@@ -316,20 +323,24 @@ class Runner:
         """
         agent, ctx = self._load(installation_id)
         started: list[UUID] = []
-        for item in agent.collect(ctx):
-            try:
-                started.append(self._start(agent, ctx, item, failed))
-            except Exception as error:
-                if failed is not None:
-                    failed.append(item)
-                log.error("실행 시작 실패: %s (%s)", agent.name, type(error).__name__)
+        with self._as_globe(ctx):
+            for item in agent.collect(ctx):
+                try:
+                    started.append(self._start(agent, ctx, item, failed))
+                except Exception as error:
+                    if failed is not None:
+                        failed.append(item)
+                    log.error(
+                        "실행 시작 실패: %s (%s)", agent.name, type(error).__name__
+                    )
         return started
 
     def card(self, run_id: UUID) -> dict:
         """승인을 기다리는 실행의 승인 카드."""
         run = self._waiting_run(run_id)
         agent, ctx = self._load(run.installation_id)
-        return self._waiting_card(run_id, *self._graph(agent, ctx, run_id))
+        with self._as_globe(ctx):
+            return self._waiting_card(run_id, *self._graph(agent, ctx, run_id))
 
     def decide(
         self,
@@ -344,8 +355,9 @@ class Runner:
         if approved:  # 거절은 에이전트가 꺼져 있어도 할 수 있다
             agent, ctx = self._load(run.installation_id)
             journal = _Journal()
-            graph, config = self._graph(agent, ctx, run_id, journal)
-            card = self._waiting_card(run_id, graph, config)
+            with self._as_globe(ctx):
+                graph, config = self._graph(agent, ctx, run_id, journal)
+                card = self._waiting_card(run_id, graph, config)
             if choice not in (card["choices"] or [None]):
                 raise InvalidInput("고를 수 없는 값입니다")
 
@@ -370,7 +382,8 @@ class Runner:
 
         if new != S.EXECUTING:
             return new  # 그래프를 이어서 돌리지 않으므로 외부는 바뀌지 않는다
-        return self._resume(agent, graph, config, run_id, choice, journal)
+        with self._as_globe(ctx):
+            return self._resume(agent, graph, config, run_id, choice, journal)
 
     def retry(self, run_id: UUID) -> UUID:
         """끝난 실행의 일을 다음 attempt로 다시 실행한다. 승인도 새로 받는다.
@@ -390,24 +403,25 @@ class Runner:
             )
         if latest and latest.id != run_id:
             return latest.id
-        # collect가 돌려준 일을 다시 한다(탐지견의 새 방문 시각도 여기로 온다).
-        # 없으면 에이전트가 허락한 때에만 멈춘 지점의 지난번 대상을 쓴다.
-        # 끝난 일을 스스로 닫는 에이전트를 옛 대상으로 돌리면 닫은 일이 되살아난다
-        item = next(
-            (
-                found
-                for found in agent.collect(ctx)
-                if agent.business_key(found) == run.business_key
-            ),
-            None,
-        )
-        if item is None and getattr(agent, "retry_saved_item", False):
-            graph, config = self._graph(agent, ctx, run_id)
-            item = graph.get_state(config).values.get("item")
-        if item is None:
-            raise RetryUnavailable
-        # 동시에 두 번 눌러도 attempt가 같아 실행은 하나만 생긴다
-        return self._start(agent, ctx, {**item, "attempt": run.attempt + 1})
+        with self._as_globe(ctx):
+            # collect가 돌려준 일을 다시 한다(탐지견의 새 방문 시각도 여기로 온다).
+            # 없으면 에이전트가 허락한 때에만 멈춘 지점의 지난번 대상을 쓴다.
+            # 끝난 일을 스스로 닫는 에이전트를 옛 대상으로 돌리면 닫은 일이 되살아난다
+            item = next(
+                (
+                    found
+                    for found in agent.collect(ctx)
+                    if agent.business_key(found) == run.business_key
+                ),
+                None,
+            )
+            if item is None and getattr(agent, "retry_saved_item", False):
+                graph, config = self._graph(agent, ctx, run_id)
+                item = graph.get_state(config).values.get("item")
+            if item is None:
+                raise RetryUnavailable
+            # 동시에 두 번 눌러도 attempt가 같아 실행은 하나만 생긴다
+            return self._start(agent, ctx, {**item, "attempt": run.attempt + 1})
 
     def run_scheduled(self, name: str) -> None:
         """에이전트의 켜진 설치를 모두 실행한다. 하나가 실패해도 나머지는 계속한다.
@@ -428,7 +442,9 @@ class Runner:
             off = store.find_enabled_installations(session, name, enabled=False)
         for installation_id in off:
             try:
-                cleanup(self._load(installation_id, enabled_only=False)[1])
+                _, ctx = self._load(installation_id, enabled_only=False)
+                with self._as_globe(ctx):
+                    cleanup(ctx)
             except Exception as error:
                 log.error("정기 정리 실패: %s (%s)", name, type(error).__name__)
 
@@ -578,9 +594,14 @@ class Runner:
             raise RejectedError("맡길 에이전트가 이 글로브에 없습니다")
         try:
             agent, ctx = self._load(row.id)
-            return agent.accept(ctx, payload)
+            with self._as_globe(ctx):
+                return agent.accept(ctx, payload)
         except InvalidInput as error:  # 접수하지 않은 것이 분명하다
             raise RejectedError(str(error)) from None
+
+    def _as_globe(self, ctx: PlatformContext) -> AbstractContextManager[None]:
+        """에이전트를 부르는 곳은 모두 이 안이어야 주인의 .env가 남에게 열리지 않는다."""
+        return in_globe(self.db, UUID(ctx.workspace_id))
 
     def _graph(
         self,
