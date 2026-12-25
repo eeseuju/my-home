@@ -82,6 +82,7 @@ INSTRUCTIONS = """전세 매물 글에서 값을 읽는다. 위험한지는 판�
 
 ASKING = "알려 주실 것이 있어요"  # 알림으로 나가므로 고정 문구만 쓴다
 _NOT_ASKED = "지금 묻는 질문이 아니에요"
+_TIME_KEPT = "📌 이미 받은 매물이라 방문 시각은 그대로예요"
 _BAD_REQUEST = "올바른 요청이 아니에요"
 _NOT_FOUND = "매물을 찾을 수 없어요"  # 없는 것과 다른 글로브의 것을 가리지 않는다
 # ASCII까지만 링크로 본다. 뒤에 붙은 한글은 매물 글일 수 있다
@@ -215,6 +216,23 @@ class DogAgent:
             # 가장 최근 실행이 실패했을 때만 다시 실행한다. 거절이나 성공은 그대로 둔다.
             # 지웠다가 다시 넣은 글은 옛 실행과 번호가 겹치지 않게 그 다음부터 센다
             latest = _latest_run(session, key)
+            # 답을 기다리는 매물의 방문 시각은 바꾸지 않는다. 말없이 무시하지 않고 알린다
+            if (
+                visit_at
+                and not new
+                and (
+                    (latest and latest.status == RunStatus.WAITING_APPROVAL)
+                    or session.scalar(
+                        select(DogAsk.step)
+                        .filter_by(listing_id=listing_id)
+                        .where(DogAsk.field.is_not(None))
+                    )
+                    is not None
+                )
+                and visit_at
+                != session.scalar(select(DogListing.visit_at).filter_by(id=listing_id))
+            ):
+                raise InvalidInput(_TIME_KEPT)
             if latest and (new or latest.status == RunStatus.FAILED):
                 _next_attempt(session, key, latest.attempt, visit_at=visit_at)
             # 보증금을 모른다고 해서 닫은 질문은 같은 글을 다시 넣으면 다시 묻는다

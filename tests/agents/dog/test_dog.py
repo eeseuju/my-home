@@ -381,6 +381,21 @@ def test_retry_button_takes_the_newly_sent_visit_time(
     assert datetime.fromisoformat(event["start"]) == visit
 
 
+def test_new_visit_time_while_waiting_is_refused_with_a_notice(runner, installation):
+    visit = (datetime.now(SEOUL) + timedelta(days=3)).replace(microsecond=0)
+    sent = {"text": TEXT, "visit_at": visit.isoformat()}
+    runner.submit(installation, sent)
+    [run_id] = runner.run_pending(installation)
+
+    later = (visit + timedelta(days=1)).isoformat()
+    with pytest.raises(InvalidInput, match="방문 시각은 그대로"):
+        runner.submit(installation, {"text": TEXT, "visit_at": later})
+    runner.submit(installation, sent)  # 같은 시각이나 시각 없이 다시 넣는 것은 그대로
+    runner.submit(installation, {"text": TEXT})
+    card = runner.card(run_id)
+    assert any(f"{visit:%H:%M}" in line for line in card["planned"])
+
+
 @pytest.mark.parametrize(
     "answer",
     [
