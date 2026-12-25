@@ -170,12 +170,15 @@ class Runner:
         approval_base_url: str = "",
         bot_agents: tuple[str, ...] = (),
         bot_owner: str = "",
+        feedback: Callable[[str, bool], object] | None = None,
     ) -> None:
         self.agents = {agent.name: agent for agent in agents}
         self.db = db
         # 안 주면 메모리에 둔다. 그러면 서버를 껐다 켠 뒤에는 이어 갈 수 없다
         self.checkpointer = checkpointer or InMemorySaver()
         self.send = send  # 없으면 알림은 outbox에 쌓이기만 한다
+        # ("dog:<실행 번호>", 승인했는지). 사람의 결정을 LLM 기록에 표시한다
+        self.feedback = feedback
         self.approval_base_url = approval_base_url
         self.bot_agents = bot_agents  # 봇 글로브를 고르는 기준. 비면 봇을 안 쓴다
         self.bot_owner = bot_owner  # 봇이 맡는 글로브의 주인
@@ -368,9 +371,22 @@ class Runner:
             actor = "core" if decision == "expired" else by
             store.set_status(session, run_id, S.WAITING_APPROVAL, new, actor=actor)
 
+        if new != S.EXPIRED:  # 만료는 사람의 판단이 아니다
+            self._mark(run, approved)
         if new != S.EXECUTING:
             return new  # 그래프를 이어서 돌리지 않으므로 외부는 바뀌지 않는다
         return self._resume(agent, graph, config, run_id, choice, journal)
+
+    def _mark(self, run: Run, approved: bool) -> None:
+        if self.feedback is None:
+            return
+        try:
+            with self.db() as session:
+                row = store.get_installation(session, run.installation_id)
+            if row is not None:
+                self.feedback(f"{row.agent}:{run.id}", approved)
+        except Exception as error:  # 결정은 이미 저장했다
+            log.warning("결정 표시 실패 (%s)", type(error).__name__)
 
     def retry(self, run_id: UUID) -> UUID:
         """끝난 실행의 일을 다음 attempt로 다시 실행한다. 승인도 새로 받는다.

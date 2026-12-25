@@ -17,6 +17,7 @@ import discord
 from discord import app_commands
 from discord.ext import tasks
 
+from globee.adapters.tracing import decision_feedback
 from globee.agents import AGENTS
 from globee.bot.desk import Desk, Prompt
 from globee.core.contract import Asks
@@ -435,7 +436,9 @@ def main() -> None:
     approvers = read_ids(approved)
     if not token or not (guild.isdigit() and channel.isdigit() and approvers):
         sys.exit(f"DISCORD_BOT_TOKEN과 {', '.join(names)}를 .env에 적어 주세요")
-    runner = Runner(AGENTS, checkpointer=open_checkpointer())
+    runner = Runner(
+        AGENTS, checkpointer=open_checkpointer(), feedback=decision_feedback()
+    )
     desk = Desk(runner, install())
     run_bot(desk, token, int(guild), int(channel), approvers)
 
