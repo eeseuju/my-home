@@ -1,6 +1,8 @@
 """구글시트 읽기. Muse가 저장한 레시피와 관심 목록을 가져온다. 쓰지는 않는다."""
 
+import logging
 import os
+import time
 from urllib.parse import quote
 
 from google.auth.exceptions import GoogleAuthError
@@ -14,6 +16,8 @@ SCOPES = ["https://www.googleapis.com/auth/spreadsheets.readonly"]
 API = "https://sheets.googleapis.com/v4/spreadsheets"
 READ_TIMEOUT = 10
 MAX_ROWS = 1000
+WAITS = (1, 3)  # 초. 처음 한 번에 더해 두 번까지 다시 읽는다
+logger = logging.getLogger(__name__)
 
 
 class GoogleSheet:
@@ -24,9 +28,13 @@ class GoogleSheet:
     def rows(self, tab: str) -> list[dict[str, str]]:
         """탭의 줄을 {열 이름: 값}으로 돌려준다. 첫 줄이 열 이름이다. 빈 줄은 뺀다."""
         # 탭 이름의 작은따옴표는 두 번 적는다
-        area = quote("'" + tab.replace("'", "''") + f"'!A1:Z{MAX_ROWS + 1}", safe="")
+        area = quote(
+            "'" + tab.replace("'", "''") + f"'!A1:Z{MAX_ROWS + 2}", safe=""
+        )  # 한 줄 더
         url = f"{API}/{quote(self.sheet_id, safe='')}/values/{area}"
-        for _ in range(3):  # 처음 1번 + 다시 2번
+        for wait in (0, *WAITS):
+            if wait:
+                time.sleep(wait)
             try:
                 response = self.session.get(url, timeout=READ_TIMEOUT)
             except (RequestException, GoogleAuthError):
@@ -40,13 +48,15 @@ class GoogleSheet:
         try:
             table = response.json().get("values", [])
             names = [str(name).strip() for name in table[0]] if table else []
+            if len(table) > MAX_ROWS + 1:  # 첫 줄은 열 이름이다
+                logger.warning("구글시트가 %d행을 넘어 뒤를 읽지 않았습니다", MAX_ROWS)
             found = [
                 {
                     name: str(value).strip()
                     for name, value in zip(names, line, strict=False)
                     if name
                 }
-                for line in table[1:]
+                for line in table[1 : MAX_ROWS + 1]
             ]
         except (ValueError, TypeError, AttributeError):
             raise LookupUnavailable("구글시트의 내용을 읽을 수 없습니다") from None
