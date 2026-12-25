@@ -79,7 +79,8 @@ def create_app(runner: Runner, check_token: CheckToken) -> FastAPI:
         finally:
             scheduler.shutdown()  # 돌고 있는 작업은 끝내고 끈다
 
-    app = FastAPI(title="Globee", lifespan=lifespan)
+    # 추적을 켜면 FastAPI가 요청 주소까지 보내서 끈다
+    app = FastAPI(title="Globee", lifespan=lifespan, telemetry={"tracing": False})
     _add_error_handlers(app)
 
     def current_user(sent: Token) -> str:

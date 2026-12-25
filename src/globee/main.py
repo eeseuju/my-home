@@ -4,6 +4,7 @@ import logging
 import os
 
 from globee.adapters.discord import open_discord
+from globee.adapters.tracing import start_tracing
 from globee.agents import AGENTS
 from globee.core.api import create_app
 from globee.core.auth import fixed_token, keycloak
@@ -20,6 +21,8 @@ def notify(agent: str, content: str) -> None:
     open_discord(agent).notify(content)
 
 
+if endpoint := os.environ.get("PHOENIX_COLLECTOR_ENDPOINT"):
+    start_tracing(endpoint)
 runner = Runner(
     AGENTS,
     checkpointer=open_checkpointer(),

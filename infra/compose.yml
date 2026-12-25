@@ -1,0 +1,24 @@
+# 내 컴퓨터에서만 쓰는 로그인 서버와 LLM 기록 화면. 밖에서는 접속할 수 없다(127.0.0.1)
+name: globee
+services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.4
+    command: start-dev --import-realm
+    environment: # 개발용 관리자. 배포에는 쓰지 않는다
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+    ports: ["127.0.0.1:8080:8080"]
+    volumes:
+      - keycloak-data:/opt/keycloak/data
+      - ./keycloak/globee-realm.json:/opt/keycloak/data/import/globee-realm.json:ro
+  phoenix:
+    image: docker.io/arizephoenix/phoenix:version-23.3.0
+    environment:
+      PHOENIX_WORKING_DIR: /data
+      PHOENIX_ENABLE_AUTH: "false"
+      PHOENIX_TELEMETRY_ENABLED: "false"
+    ports: ["127.0.0.1:6006:6006"]
+    volumes: ["phoenix-data:/data"]
+volumes:
+  keycloak-data:
+  phoenix-data:
