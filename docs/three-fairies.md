@@ -6,7 +6,7 @@
 정리 요정 ──(확정된 계획을 맡김)──▶ 캘린더 요정 ──승인──▶ Google Calendar + Discord 카드
    ▲ 구글시트의 관심 목록
 냉장고 요정 ──승인──▶ 재고 DB, Discord 레시피 카드
-   ▲ 영수증, 구글시트의 레시피
+   ▲ 영수증, 레시피: 구글시트 먼저 → 만들 것이 3개 미만이면 식품안전나라 레시피 DB
 
 버튼과 명령어: Discord ◀▶ bot/app.py ◀▶ bot/desk.py ◀▶ core의 Runner ◀▶ 요정
 ```

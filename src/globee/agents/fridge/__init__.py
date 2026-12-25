@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from globee.adapters.discord import Discord, open_discord
+from globee.adapters.food_recipes import FoodRecipes, open_food_recipes
 from globee.adapters.google_sheets import GoogleSheet, open_sheet
 from globee.adapters.llm import ALLOWED_IMAGE_TYPES, ImageInput, OpenAILLM, open_llm
 from globee.agents.fridge import rules, store
@@ -47,6 +48,8 @@ log = logging.getLogger(__name__)
 MAX_ATTEMPTS = 3
 MAX_IMAGE = 8 * 1024 * 1024
 NEW_RECIPES = 5  # 한 번에 LLM으로 읽을 새 레시피
+ENOUGH = 3  # 만들 수 있는 레시피가 이보다 적으면 공공 레시피 DB에서 더 찾는다
+SEARCH_NAMES = 3  # 공공 레시피 DB에 물어볼 재고 이름 수
 MART, NO_MART, REROLL = "들러요", "안 들러요", "다른 레시피"
 STOP = {"stop": "오늘은 요리 안 할래요"}
 LEVELS = {"enough": "충분", "low": "조금", "finished": "다 씀", "unsure": "모름"}
@@ -88,9 +91,10 @@ class FridgeAgent:
         llm: Callable[[], OpenAILLM] = open_llm,
         db: Callable[[], AbstractContextManager[Session]] = transaction,
         now: Callable[[], datetime] = lambda: datetime.now(SEOUL),
+        recipes: Callable[[], FoodRecipes] = open_food_recipes,
     ) -> None:
         self.sheet, self.discord, self.llm, self.db = sheet, discord, llm, db
-        self.now = now
+        self.now, self.recipes = now, recipes
 
     # ---------- 접수와 답 ----------
 
@@ -289,12 +293,15 @@ class FridgeAgent:
             return {}
 
         def sync(state: FridgeState) -> dict:
-            self._sync(ctx, mine)
+            self._sync(ctx, mine)  # 1차: 내가 모은 구글시트
             return {}
 
         def begin(state: FridgeState) -> dict:
             """마트 답을 적고, 애매한 재료가 있으면 먼저 묻는 단계로 보낸다."""
             visits = state["choice"] == MART
+            # 2차: 모자라면 공공 레시피 DB. 첫 질문이 늦게 뜨지 않게 답을 받은 뒤에 찾는다
+            if state["choice"] in (MART, NO_MART):
+                self._search_public(ctx, mine)
             with self.db() as session:
                 fits = self._fits(session, mine, config)
                 names = rules.names_to_ask(fits, config.max_buy if visits else 0)
@@ -331,6 +338,7 @@ class FridgeAgent:
                             "buy": [vars(n) for n in buy],
                             "steps": row.steps if row else "",
                             "url": row.source_url if row else "",
+                            "public": one.recipe.public,
                         }
                     )
             return {"options": options, "seen": bool(shown)}
@@ -433,11 +441,43 @@ class FridgeAgent:
             return
         with self.db() as session:
             known = store.known_recipes(session, mine)
-            names = store.list_stock(session, mine)
         found = {r["sheet_key"]: r for row in rows if (r := rules.read_recipe(row))}
-        new = [r for key, r in found.items() if key not in known][:NEW_RECIPES]
+        self._save_new(mine, [r for key, r in found.items() if key not in known])
+
+    def _search_public(self, ctx: PlatformContext, mine: UUID) -> None:
+        """시트 레시피로 만들 수 있는 것이 모자라면, 재고 이름으로 공공 레시피 DB를 찾는다.
+
+        읽기만 하고, 안 되면 시트 레시피만으로 추천한다.
+        """
+        config: FridgeConfig = ctx.config
+        with self.db() as session:
+            ready = rules.cookable(self._fits(session, mine, config), config.max_buy)
+            stock = store.list_stock(session, mine)
+            known = store.known_recipes(session, mine)
+        names = rules.names_to_search(stock)[:SEARCH_NAMES]
+        if len(ready) >= ENOUGH or not names:
+            return
+        try:
+            client = self.recipes()
+            rows = [row for name in names for row in client.search(name)]
+        except ToolError as error:
+            log.warning("공공 레시피 DB를 읽지 못했습니다 (%s)", type(error).__name__)
+            return
+        found = {r["sheet_key"]: r for row in rows if (r := rules.read_public(row))}
+        fresh = [r for key, r in found.items() if key not in known]
+        # 공공 레시피는 재료가 많다. 지금 재고로 만들기 쉬운 것부터 LLM에 넘긴다
+        fresh.sort(
+            key=lambda r: (rules.extra_needed(r["ingredients"], stock), r["title"])
+        )
+        self._save_new(mine, fresh)
+
+    def _save_new(self, mine: UUID, new: list[dict]) -> None:
+        """새 레시피의 재료와 조리 순서를 LLM으로 정리해 저장한다."""
+        new = new[:NEW_RECIPES]
         if not new:
             return
+        with self.db() as session:
+            names = store.list_stock(session, mine)
 
         def check(answer: RecipesOut) -> str | None:
             if sorted(r.number for r in answer.recipes) != list(range(1, len(new) + 1)):
@@ -526,6 +566,7 @@ class FridgeAgent:
         lines = [
             f"{n}. {o['title']} - "
             + (f"살 것: {_names(o['buy'])}" if o["buy"] else "있는 재료로 가능")
+            + (" (식품안전나라 레시피)" if o.get("public") else "")
             for n, o in enumerate(options, start=1)
         ]
         return ApprovalCard(
