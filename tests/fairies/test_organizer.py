@@ -118,7 +118,7 @@ def test_gift_is_marked_only_after_it_is_ready(world):
         urlsplit(url).hostname
         for url in re.findall(r"https?://[^\s)>\]]+", " ".join(buy.lines))
     }
-    assert "search.shopping.naver.com" in hosts
+    assert hosts == {"search.shopping.naver.com"}
     assert world.calendar.items["bday"].title == "엄마 생일"
     world.press(buy, "선물 준비 완료")
     world.press(world.card(), "캘린더에 넣기")
