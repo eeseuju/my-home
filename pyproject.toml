@@ -5,6 +5,7 @@ description = "글로비: AI 요정에게 스케쥴링 태스크를 맡기는 HI
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "apscheduler>=3.11,<4",
+    "cryptography>=46",
     "discord-py>=2.6",
     "fastapi>=0.168.4",
     "google-auth[requests]>=2.63.7",

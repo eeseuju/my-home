@@ -1,0 +1,438 @@
+"""멘탈리티제련소. 하소연을 정리하고 할 일 세금 고지서를 만든다."""
+
+import re
+from collections.abc import Callable
+from contextlib import AbstractContextManager
+from datetime import datetime, time, timedelta
+from typing import Any, Literal, TypedDict
+from uuid import UUID
+
+from langgraph.graph import END, START, StateGraph
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from globee.adapters.discord import Discord, open_discord
+from globee.adapters.google_calendar import GoogleCalendar, open_calendar
+from globee.adapters.llm import OpenAILLM, open_llm
+from globee.adapters.todoist import Todoist, open_todoist
+from globee.agents.forge import store
+from globee.agents.forge.models import ForgeReport
+from globee.agents.forge.rules import (
+    HELP_MESSAGE,
+    find_slot,
+    pick_steps,
+    tax_blocks,
+)
+from globee.core.contract import (
+    Action,
+    AgentConfig,
+    ApprovalCard,
+    PlatformContext,
+    Question,
+    Record,
+    Step,
+)
+from globee.core.db import transaction
+from globee.core.errors import InvalidInput, RejectedError
+from globee.core.states import RunStatus
+
+_HHMM = r"([01]\d|2[0-3]):[0-5]\d"
+_OPEN = time(8, 0)
+_CLOSE = time(23, 0)
+_NOTICE_INPUT = (
+    "글은 LLM 회사(OpenAI)에 전달되고, 할 일 제목은 Todoist 서버에 저장돼요."
+)
+
+
+class ForgeConfig(AgentConfig):
+    max_blocks: int = Field(default=6, ge=1, le=6)
+    window: str = "19:00-22:00"
+    humor: Literal["gentle", "off"] = "gentle"
+    report_days: int = Field(default=7, ge=1, le=30)
+    todo_title_mode: Literal["action", "neutral"] = "action"
+
+    @field_validator("window")
+    @classmethod
+    def _check_window(cls, value: str) -> str:
+        if not re.fullmatch(f"{_HHMM}-{_HHMM}", value):
+            raise ValueError("window는 HH:MM-HH:MM 모양이어야 합니다")
+        opens, closes = (time.fromisoformat(part) for part in value.split("-"))
+        if opens < _OPEN or closes > _CLOSE:
+            raise ValueError("window는 08:00~23:00 안이어야 합니다")
+        start_min = opens.hour * 60 + opens.minute
+        end_min = closes.hour * 60 + closes.minute
+        if end_min - start_min < 60:
+            raise ValueError("window는 60분 이상이어야 합니다")
+        return value
+
+
+class ForgeState(TypedDict, total=False):
+    # 원문, 문장 분류, KPT, 한마디는 넣지 않는다. 상태는 Checkpointer에 저장된다
+    item: dict  # collect가 돌려준 대상 (business_key, attempt, submission_id)
+    report_id: str
+    skip_reason: str | None  # ""이면 조용히 끝내고, 글자가 있으면 알림에 쓴다
+    blocks: int
+    excuse_pct: int
+    start: str
+    end: str
+    titles: list[str]  # 승인에 꼭 필요한 할 일 제목만 예외로 둔다
+    todo_title_mode: str
+    humor: str
+
+
+class ForgeAgent:
+    name = "forge"
+    title = "멘탈리티제련소"
+    schedule: str | None = "0 * * * *"  # 원문 24시간 약속: 매시간 + 23시간 기준 삭제
+    run_on_startup = True  # 앱이 꺼져 있던 동안 밀린 삭제를 켜자마자 돌린다
+    run_on_accept = True
+    # 대상에는 접수 번호뿐이다. 지운 글은 다시 읽지 못해 되살아나지 않는다
+    retry_saved_item = True
+    has_overview = False  # 현황 글이 없어 `/현황`에 넣지 않는다
+    config_model: type[BaseModel] = ForgeConfig
+    notices: dict[RunStatus, str] = {
+        RunStatus.WAITING_APPROVAL: "확인할 고지서가 있어요. 웹에서 봐 주세요.",
+        RunStatus.SUCCEEDED: "할 일 세금 고지서를 처리했어요.",
+        RunStatus.COMPENSATED: "만들다 실패해서 되돌렸어요.",
+        RunStatus.MANUAL_REQUIRED: "직접 확인할 항목이 있어요. 웹에서 봐 주세요.",
+        RunStatus.SKIPPED: "",
+        RunStatus.REJECTED: "",
+        RunStatus.EXPIRED: "",
+    }
+
+    def __init__(
+        self,
+        todoist: Callable[[], Todoist] = open_todoist,
+        calendar: Callable[[], GoogleCalendar] = open_calendar,
+        discord: Callable[[], Discord] = lambda: open_discord("forge"),
+        llm: Callable[[], OpenAILLM] = open_llm,
+        db: Callable[[], AbstractContextManager[Session]] = transaction,
+    ) -> None:
+        self.todoist = todoist
+        self.calendar = calendar
+        self.discord = discord
+        self.llm = llm
+        self.db = db
+
+    def accept(self, ctx: PlatformContext, payload: dict) -> str:
+        if "question" in payload:
+            return store.answer(ctx, payload, db=self.db)
+        if "report" in payload or "action" in payload:
+            return store.manage(ctx, payload, self.db, days=ctx.config.report_days)
+        return store.accept(ctx, payload, db=self.db)
+
+    def questions(self, ctx: PlatformContext) -> list[Question]:
+        return store.questions(ctx, db=self.db)
+
+    def overview(self, ctx: PlatformContext) -> list[str]:
+        """core는 questions와 overview가 둘 다 있어야 질문을 읽는다(Asks)."""
+        return []
+
+    def collect(self, ctx: PlatformContext) -> list[dict]:
+        store.purge(ctx.installation_id, db=self.db)
+        return store.pending(ctx.installation_id, db=self.db)
+
+    def business_key(self, item: dict) -> str:
+        return item["business_key"]
+
+    def build_graph(self, ctx: PlatformContext) -> StateGraph:
+        config: ForgeConfig = ctx.config
+
+        def extract(state: ForgeState) -> dict:
+            submission_id = state["item"]["submission_id"]
+            report_id = store.extract(
+                ctx.installation_id,
+                submission_id,
+                llm=self.llm,
+                db=self.db,
+                targets=ctx.handoff_targets,
+                days=config.report_days,
+            )
+            report, body = store.load_report(ctx.installation_id, report_id, db=self.db)
+            if report.safety_stop or body is None:
+                return {"report_id": report_id, "skip_reason": ""}
+            if report.move_state in ("asked", "moving", "moved"):
+                return {"report_id": report_id, "skip_reason": ""}
+            if not body["candidates"]:
+                return {"report_id": report_id, "skip_reason": ""}
+            return {"report_id": report_id, "skip_reason": None}
+
+        def plan(state: ForgeState) -> dict:
+            report, body = store.load_report(
+                ctx.installation_id, state["report_id"], db=self.db
+            )
+            if report.safety_stop or body is None:
+                return {"skip_reason": ""}
+            blocks = tax_blocks(
+                report.excuse_chars,
+                report.counted_chars,
+                max_blocks=config.max_blocks,
+            )
+            steps = pick_steps(body["candidates"], blocks)
+            if not steps:
+                return {"skip_reason": ""}
+            actual = len(steps)
+            now = datetime.now(store.SEOUL)
+            busy = self.calendar().busy(now, now + timedelta(days=2))
+            slot = find_slot(busy, now, config.window, actual * 10)
+            if slot is None:
+                return {"skip_reason": "빈 시간이 없어요"}
+            titles = (
+                [f"제련 {i}/{actual}" for i in range(1, actual + 1)]
+                if config.todo_title_mode == "neutral"
+                else steps
+            )
+            excuse_pct = (
+                round(100 * report.excuse_chars / report.counted_chars)
+                if report.counted_chars
+                else 0
+            )
+            return {
+                "skip_reason": None,
+                "blocks": actual,
+                "excuse_pct": excuse_pct,
+                "start": slot.isoformat(),
+                "end": (slot + timedelta(minutes=actual * 10)).isoformat(),
+                "titles": titles,
+                "todo_title_mode": config.todo_title_mode,
+                "humor": config.humor,
+            }
+
+        def approval(state: ForgeState) -> dict:
+            ctx.request_approval(self.approval_card(state))
+            return {}
+
+        def apply(state: ForgeState) -> dict:
+            start = datetime.fromisoformat(state["start"])
+            if start <= datetime.now(store.SEOUL):
+                raise RejectedError("시간이 지났어요. 다시 실행해 주세요")
+            steps: list[Step] = [
+                Step("todo.create_task", {"title": title}, item=str(i))
+                for i, title in enumerate(state["titles"], 1)
+            ]
+            steps.append(
+                Step(
+                    "calendar.create_event",
+                    {
+                        "title": "제련 실행",
+                        "start": state["start"],
+                        "end": state["end"],
+                        "description": "",
+                    },
+                )
+            )
+            steps.append(
+                Step(
+                    "discord.post_message",
+                    {
+                        "content": (
+                            f"🧾 할 일 세금 고지서 · 10분 × {state['blocks']}칸"
+                            f" · 시작 {start:%Y-%m-%d %H:%M}"
+                        )
+                    },
+                )
+            )
+            ctx.execute(steps)
+            return {}
+
+        graph = StateGraph(ForgeState)
+        graph.add_node("extract", extract)
+        graph.add_node("plan", plan)
+        graph.add_node("approval", approval)
+        graph.add_node("apply", apply)
+        graph.add_edge(START, "extract")
+        graph.add_conditional_edges(
+            "extract",
+            lambda state: "plan" if state["skip_reason"] is None else END,
+            ["plan", END],
+        )
+        graph.add_conditional_edges(
+            "plan",
+            lambda state: "approval" if state["skip_reason"] is None else END,
+            ["approval", END],
+        )
+        graph.add_edge("approval", "apply")
+        graph.add_edge("apply", END)
+        return graph
+
+    def approval_card(self, state: ForgeState) -> ApprovalCard:
+        start = datetime.fromisoformat(state["start"])
+        end = datetime.fromisoformat(state["end"])
+        planned = [
+            *(f"할 일: {title}" for title in state["titles"]),
+            f"캘린더: 제련 실행 ({start:%H:%M}~{end:%H:%M})",
+            "디스코드: 고지서 (칸 수와 시각만)",
+        ]
+        return ApprovalCard(
+            title=f"🧾 할 일 세금 고지서 · 10분 × {state['blocks']}칸",
+            summary=[
+                f"핑계 비중 {state['excuse_pct']}%",
+                f"시작 {start:%Y-%m-%d %H:%M}",
+            ],
+            planned=planned,
+            approve_label="고지서 받기",
+            reject_label="거절",
+        )
+
+    def chat_card(self, card: dict) -> dict:
+        """채팅방에 올릴 승인 카드. 핑계 비중과 할 일 제목을 뺀다."""
+        rest = [line for line in card["planned"] if not line.startswith("할 일: ")]
+        count = len(card["planned"]) - len(rest)
+        return card | {
+            "summary": [s for s in card["summary"] if s.startswith("시작 ")],
+            "planned": [f"할 일 {count}개 (제목은 웹에서 확인)", *rest],
+        }
+
+    def records(self, ctx: PlatformContext) -> list[Record]:
+        """지난 정리 결과(최대 50건). 원문, 문장, KPT, 한마디는 넣지 않는다."""
+        key_id = store.Keys().key_id
+        with self.db() as session:
+            reports = session.scalars(
+                select(ForgeReport)
+                .where(
+                    ForgeReport.installation_id == UUID(ctx.installation_id),
+                    ForgeReport.key_id == key_id,
+                )
+                .order_by(ForgeReport.created_at.desc())
+                .limit(50)
+            ).all()
+            return [_record(report) for report in reports]
+
+    def view(self, ctx: PlatformContext, query: dict[str, str]) -> dict[str, Any]:
+        """정리 결과 상세 또는 목록. 읽기만 하고 실행을 만들지 않는다."""
+        if "report_id" in query:
+            try:
+                report_id = str(UUID(query["report_id"]))
+            except ValueError:
+                raise InvalidInput("올바른 정리 번호가 아니에요") from None
+            try:
+                report, body = store.load_report(
+                    ctx.installation_id, report_id, db=self.db
+                )
+            except RejectedError:
+                raise InvalidInput("정리 결과를 찾을 수 없어요") from None
+            if report.safety_stop:
+                return {
+                    "id": str(report.id),
+                    "safety_stop": True,
+                    "message": HELP_MESSAGE,
+                    "kept": False,
+                    "move_state": None,
+                    "created_at": report.created_at.isoformat(),
+                }
+            if report.move_state == "moved":
+                return {
+                    "id": str(report.id),
+                    "safety_stop": False,
+                    "move_state": "moved",
+                    "move_at": report.move_at.isoformat() if report.move_at else None,
+                    "created_at": report.created_at.isoformat(),
+                }
+            config: ForgeConfig = ctx.config
+            blocks = tax_blocks(
+                report.excuse_chars,
+                report.counted_chars,
+                max_blocks=config.max_blocks,
+            )
+            detail = dict(body) if body else {}
+            if config.humor == "off":
+                detail["quip"] = ""
+            return {
+                "id": str(report.id),
+                "safety_stop": False,
+                "kept": report.kept,
+                "move_state": report.move_state,
+                "excuse_chars": report.excuse_chars,
+                "counted_chars": report.counted_chars,
+                "blocks": blocks,
+                "created_at": report.created_at.isoformat(),
+                "delete_after": (
+                    report.delete_after.isoformat() if report.delete_after else None
+                ),
+                **detail,
+            }
+
+        kept_only: bool | None = None
+        if "kept" in query:
+            if query["kept"] not in ("true", "false"):
+                raise InvalidInput("kept 값은 true 또는 false여야 합니다")
+            kept_only = query["kept"] == "true"
+        key_id = store.Keys().key_id
+        stmt = select(ForgeReport).where(
+            ForgeReport.installation_id == UUID(ctx.installation_id),
+            ForgeReport.key_id == key_id,
+        )
+        if kept_only is not None:
+            stmt = stmt.where(ForgeReport.kept.is_(kept_only))
+        with self.db() as session:
+            reports = session.scalars(
+                stmt.order_by(ForgeReport.created_at.desc()).limit(50)
+            ).all()
+            return {
+                "reports": [_summary(report) for report in reports],
+                "notice": _NOTICE_INPUT,
+            }
+
+    def actions(self, ctx: PlatformContext) -> dict[str, Action]:
+        found = [
+            self.todoist().create_task_action(),
+            self.calendar().create_event_action(),
+            self.discord().post_message_action(),
+        ]
+        return {action.name: action for action in found}
+
+
+def _excuse_pct(report: ForgeReport) -> int:
+    return (
+        round(100 * report.excuse_chars / report.counted_chars)
+        if report.counted_chars
+        else 0
+    )
+
+
+def _record(report: ForgeReport) -> Record:
+    if report.safety_stop:
+        return Record(
+            id=str(report.id),
+            title="할 일 만들기를 멈췄어요",
+            summary="도움 안내를 보여 드렸어요",
+            status="안전 중단",
+            at=report.created_at,
+        )
+    if report.move_state == "moved":
+        return Record(
+            id=str(report.id),
+            title="다른 방으로 넘긴 글",
+            summary="원래 방에서는 글을 지웠어요",
+            status="넘김",
+            at=report.move_at or report.created_at,
+        )
+    pct = _excuse_pct(report)
+    if report.move_state in ("asked", "moving"):
+        status = "넘길지 묻는 중"
+    elif report.kept:
+        status = "일기"
+    else:
+        status = "정리 완료"
+    return Record(
+        id=str(report.id),
+        title=f"제련 기록 · 핑계 비중 {pct}%",
+        summary=f"핑계 글자 {report.excuse_chars}자 / 기준 {report.counted_chars}자",
+        status=status,
+        at=report.created_at,
+    )
+
+
+def _summary(report: ForgeReport) -> dict[str, Any]:
+    return {
+        "id": str(report.id),
+        "safety_stop": report.safety_stop,
+        "kept": report.kept,
+        "move_state": report.move_state,
+        "excuse_pct": 0 if report.safety_stop else _excuse_pct(report),
+        "created_at": report.created_at.isoformat(),
+        "delete_after": (
+            report.delete_after.isoformat() if report.delete_after else None
+        ),
+    }

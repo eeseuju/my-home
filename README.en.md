@@ -317,6 +317,17 @@ Give a neighborhood (dong) and a housing type to see sales and new jeonse contra
 uv run --env-file .env python -m globee.agents.dog 천호동 빌라
 ```
 
+### Mentality Forge
+
+It sorts out a venting post and makes a to-do "tax bill". The automated tests use fake external services, and it has **not been checked against the real services yet.**
+
+`.env` needs `FORGE_ENCRYPTION_KEY`, `FORGE_HMAC_KEY` (see `.env.example` for how to create them), `LLM_API_KEY`, `LLM_MODEL`, `TODOIST_TOKEN`, `GOOGLE_SERVICE_ACCOUNT_FILE`, `GOOGLE_CALENDAR_ID` and `DISCORD_WEBHOOK_FORGE`. Install it with `PUT /workspaces/{ws}/agents/forge`, then send `{"text": "what happened today"}` to `POST /workspaces/{ws}/agents/forge/trigger`. Read the results at `GET /workspaces/{ws}/agents/forge/view`. Chat cards show only the number of blocks and the times; see the task titles on the web.
+
+- The text you submit is deleted within 24 hours. If the server was off, it is deleted when the server starts. Nothing is deleted while the forge is turned off.
+- Results are deleted after 7 days (`report_days`). Results kept as a diary stay until you delete them.
+- To keep, unkeep or delete, send `{"report": "<report id>", "action": "keep"}` (`unkeep`, `delete`) to the same `trigger`. Reject a bill that is waiting for approval before deleting it.
+- Deleting removes the text, the result and the checkpoint data of its finished runs. Calendar events, Todoist tasks, run records and audit logs remain. Runs in `MANUAL_REQUIRED` also keep their data.
+
 ### Start Keycloak and Phoenix (optional)
 
 A login server (Keycloak) and an LLM usage dashboard (Phoenix) for your own machine only. The agents work without them. Start Docker first, then run:

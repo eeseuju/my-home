@@ -19,8 +19,8 @@
 | 멈춘 실행 정리 | API 서버의 스케줄러가 5분마다 `Runner.close_stale()`을 부름 | 같음 |
 | 승인 만료 | 24시간이 지난 승인 대기를 스케줄러가 5분마다 `EXPIRED`로 바꿈 | 같음 |
 | 캘린더 어댑터 | `adapters/google_calendar.py` 한 파일 | `adapters/calendar/`(`port.py`, `google.py`) |
-| 등록된 에이전트 | `dog`, `calendar`, `organizer`, `fridge` | `dog`, `workout`, `fridge`, `reviver`, `forge` |
-| 방해 금지 | `AgentConfig`를 물려받은 설정(`dog`)은 `quiet_hours`, 세 요정은 기본 23:00~08:00. 알림(웹훅)은 API 서버가 1분마다 보냄. 봇 토큰이 있으면 봇 글로브에 설치된 모든 에이전트의 승인 요청과, 봇 카드가 있는 실행의 결과는 웹훅으로 보내지 않음 | 에이전트별 `quiet_hours` (운동은 23:00~06:30) |
+| 등록된 에이전트 | `dog`, `calendar`, `organizer`, `fridge`, `forge` | `dog`, `workout`, `fridge`, `reviver`, `forge` |
+| 방해 금지 | `AgentConfig`를 물려받은 설정(`dog`, `forge`)은 `quiet_hours`, 세 요정은 기본 23:00~08:00. 알림(웹훅)은 API 서버가 1분마다 보냄. 봇 토큰이 있으면 봇 글로브에 설치된 모든 에이전트의 승인 요청과, 봇 카드가 있는 실행의 결과는 웹훅으로 보내지 않음 | 에이전트별 `quiet_hours` (운동은 23:00~06:30) |
 | 날씨 | 없음 | `adapters/open_meteo.py`, `core/weather.py`, `GET /workspaces/{ws}/weather` |
 
 ---
@@ -41,6 +41,8 @@
 | 2 | 모임코스매니저 | | 원정린 | | |
 | 2 | 프로젝트소생기 | `reviver` | 이승주 | 매일 09:00 또는 직접 실행 | GitHub(활동 읽기, 기록 쓰기), Linear, Discord (초안) |
 | 2 | 멘탈리티제련소 | `forge` | 이승주 | 웹에서 글 제출 | Todoist, Calendar, Discord 고지서 (초안) |
+
+제련소(`forge`)는 설정값 `FORGE_ENCRYPTION_KEY`, `FORGE_HMAC_KEY`로 글을 잠가 저장한다. 원문은 24시간 안에, 정리 결과는 `report_days`(기본 7일) 뒤에 지우고, 일기로 보관한 것은 직접 지울 때까지 남긴다. 제련소를 끈 동안에는 기한이 지나도 지우지 않는다. 지우면 끝난 실행의 checkpoint도 지운다. 캘린더 일정, Todoist 할 일, 실행 기록, 감사로그는 남는다. 실제 서비스로는 아직 확인하지 않았다.
 
 ### 에이전트 통합 전체 흐름
 
@@ -377,7 +379,7 @@ erDiagram
 | `GET /workspaces/{ws}/runs` | 실행 목록, 에이전트·상태로 거르기 | 글로브 주인 |
 | `GET /workspaces/{ws}/records` | 에이전트들의 기록 카드를 최신순으로. `?agent=`로 거르기 | 글로브 주인 |
 | `GET /runs/{run_id}` | 실행 상세와 감사로그 요약 | 글로브 주인 |
-| `POST /runs/{run_id}/retry` | `FAILED`·`COMPENSATED`·`EXPIRED` 실행을 새 attempt로 다시 실행. 에이전트가 `collect`로 그 일을 다시 주지 않으면 409(`retry_saved_item`을 켠 `dog`만 지난번 대상으로 실행) | 글로브 주인 |
+| `POST /runs/{run_id}/retry` | `FAILED`·`COMPENSATED`·`EXPIRED` 실행을 새 attempt로 다시 실행. 에이전트가 `collect`로 그 일을 다시 주지 않으면 409(`retry_saved_item`을 켠 `dog`, `forge`만 지난번 대상으로 실행) | 글로브 주인 |
 | `GET /approvals/{run_id}` | 승인 카드 | 글로브 주인 |
 | `POST /approvals/{run_id}/decision` | 승인·거절, 선택값(`choice`) | 글로브 주인 |
 | `GET /workspaces/{ws}/weather` | 글로브 위치의 지금 날씨 (스노우볼·창문 연출용). Open-Meteo를 30분 캐시해서 돌려준다 | 글로브 주인 |
