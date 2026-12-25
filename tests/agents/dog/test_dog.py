@@ -1237,7 +1237,7 @@ def test_missing_todoist_token_fails_before_writing(
     ],
 )
 def test_link_only_is_refused(session, runner, installation, text):
-    with pytest.raises(InvalidInput, match="링크는 열 수 없어요"):
+    with pytest.raises(InvalidInput, match="링크는 열지 않아요"):
         runner.submit(installation, {"text": text})
     assert session.scalar(select(func.count()).select_from(DogListing)) == 0
 
