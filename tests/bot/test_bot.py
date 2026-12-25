@@ -622,3 +622,23 @@ def test_chat_takes_a_listing(session):
     said = desk.chat("망원동 12-3 전세 2억")
     assert said.startswith("'붙여 넣은 전월세 매물 글 검사하기'(으)로 접수했어요")
     assert session.query(DogListing).count() == 1
+
+
+def test_two_posts_at_once_send_a_card_once(prompt):
+    """10초 반복과 명령 뒤의 올리기가 겹쳐도 카드는 한 번만 올라간다."""
+    sent, posted = [], []
+
+    async def send(text, **more):
+        await asyncio.sleep(0.01)
+        sent.append(text)
+
+    async def go():
+        desk = FakeDesk(prompt)
+        desk.pending = lambda: [] if posted else [prompt]
+        desk.mark_posted = posted.append
+        bot = Bot(desk, 1, 2, 7)
+        bot.get_partial_messageable = lambda *a, **k: SimpleNamespace(send=send)
+        await asyncio.wait_for(asyncio.gather(bot.post_now(), bot.post_now()), 5)
+
+    asyncio.run(go())
+    assert len(sent) == 1 and posted == [prompt.id]

@@ -119,6 +119,7 @@ class Bot(discord.Client):
         self.channel_id, self.approver = channel, approver
         self.tree = app_commands.CommandTree(self)
         self.busy = asyncio.Lock()  # 실행은 한 번에 하나씩 한다
+        self.posting = asyncio.Lock()  # 카드 올리기도 한 번에 하나씩 한다
         add_commands(self)
 
     def allowed(self, interaction: discord.Interaction) -> bool:
@@ -149,16 +150,22 @@ class Bot(discord.Client):
         await self.wait_until_ready()
 
     async def post_now(self) -> None:
-        channel = self.get_partial_messageable(self.channel_id, guild_id=self.guild_id)
-        try:
-            for prompt in await self.call(self.desk.pending):
-                await channel.send(
-                    make_text(prompt), view=make_view(prompt), allowed_mentions=NOBODY
-                )
-                # 올린 직후 꺼지면 같은 카드가 한 번 더 올라올 수 있다. 답은 한 번만 받는다
-                await self.call(self.desk.mark_posted, prompt.id)
-        except Exception as error:  # 한 번 실패해도 다음 차례에 다시 한다
-            log.error("카드를 올리지 못했습니다 (%s)", type(error).__name__)
+        # 올렸다고 적기 전에 또 읽으면 같은 카드가 두 번 올라간다. busy와는 다른 잠금이다
+        async with self.posting:
+            channel = self.get_partial_messageable(
+                self.channel_id, guild_id=self.guild_id
+            )
+            try:
+                for prompt in await self.call(self.desk.pending):
+                    await channel.send(
+                        make_text(prompt),
+                        view=make_view(prompt),
+                        allowed_mentions=NOBODY,
+                    )
+                    # 올린 직후 꺼지면 같은 카드가 한 번 더 올라올 수 있다. 답은 한 번만 받는다
+                    await self.call(self.desk.mark_posted, prompt.id)
+            except Exception as error:  # 한 번 실패해도 다음 차례에 다시 한다
+                log.error("카드를 올리지 못했습니다 (%s)", type(error).__name__)
 
     async def tell(self, interaction: discord.Interaction, text: str) -> None:
         """본인에게만 답한다. 못 보내도 일은 이미 끝났으니 다음 처리를 이어 간다."""
