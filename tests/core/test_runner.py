@@ -181,3 +181,21 @@ def test_other_globe_does_not_take_my_input(runner, install, start):
     start("my-home의 글")
 
     assert runner.run_pending(install("KANT")) == []
+
+
+def test_retry_uses_the_saved_item_after_a_failed_start(
+    session, monkeypatch, runner, agent, start
+):
+    def broken(ctx):
+        raise RuntimeError
+
+    with monkeypatch.context() as m:
+        m.setattr(agent, "approval_card", broken)
+        run_id = start()
+    assert get_run(session, run_id).status == S.FAILED
+    monkeypatch.setattr(agent, "collect", lambda ctx: [])
+    monkeypatch.setattr(agent, "retry_saved_item", True, raising=False)
+
+    new_id = runner.retry(run_id)
+    assert get_run(session, new_id).status == S.WAITING_APPROVAL
+    assert get_run(session, new_id).attempt == 2

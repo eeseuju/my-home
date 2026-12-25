@@ -367,11 +367,16 @@ erDiagram
 
 | 경로 | 설명 | 권한 |
 | --- | --- | --- |
+| `POST /workspaces` | 글로브 만들기 (`name`). 로그인한 사용자가 주인 | 로그인한 사용자 |
 | `GET /workspaces/{ws}/agents` | 글로브에 설치된 에이전트 | 글로브 주인 |
+| `PUT /workspaces/{ws}/agents/{name}` | 에이전트 설치. 이미 있으면 그대로 | 글로브 주인 |
 | `PATCH /workspaces/{ws}/agents/{name}` | 보낸 설정만 바꾸기(`config`), 켜기·끄기(`enabled`) | 글로브 주인 |
 | `POST /workspaces/{ws}/agents/{name}/trigger` | 사용자 입력 접수. 접수 ID를 돌려준다 | 글로브 주인 |
+| `GET /workspaces/{ws}/agents/{name}/questions` | 에이전트가 지금 묻는 질문과 고를 것. 답은 `trigger`로 | 글로브 주인 |
 | `GET /workspaces/{ws}/runs` | 실행 목록, 에이전트·상태로 거르기 | 글로브 주인 |
+| `GET /workspaces/{ws}/records` | 에이전트들의 기록 카드를 최신순으로. `?agent=`로 거르기 | 글로브 주인 |
 | `GET /runs/{run_id}` | 실행 상세와 감사로그 요약 | 글로브 주인 |
+| `POST /runs/{run_id}/retry` | `FAILED`·`COMPENSATED`·`EXPIRED` 실행을 새 attempt로 다시 실행. 에이전트가 `collect`로 그 일을 다시 주지 않으면 409(`retry_saved_item`을 켠 `dog`만 지난번 대상으로 실행) | 글로브 주인 |
 | `GET /approvals/{run_id}` | 승인 카드 | 글로브 주인 |
 | `POST /approvals/{run_id}/decision` | 승인·거절, 선택값(`choice`) | 글로브 주인 |
 | `GET /workspaces/{ws}/weather` | 글로브 위치의 지금 날씨 (스노우볼·창문 연출용). Open-Meteo를 30분 캐시해서 돌려준다 | 글로브 주인 |

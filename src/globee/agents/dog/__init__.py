@@ -89,6 +89,8 @@ class DogAgent:
     title = "전세사기탐지"
     schedule: str | None = "*/5 * * * *"
     run_on_accept = False  # 접수만 하고, 실행은 5분 스케줄이 한다
+    # 대상에는 키와 방문 시각뿐이고 글은 다시 읽는다. 글이 없으면 카드 전에 실패한다
+    retry_saved_item = True
     config_model: type[BaseModel] = DogConfig
 
     def __init__(
@@ -117,19 +119,22 @@ class DogAgent:
                 .values(**key, raw_text=text, visit_at=visit_at)
                 .on_conflict_do_nothing(index_elements=list(key))
             )
-            # 이번 시도가 실패했을 때만 다시 실행한다. 거절이나 성공은 그대로 둔다
-            session.execute(
-                update(DogListing)
-                .where(
-                    DogListing.installation_id == key["installation_id"],
-                    DogListing.business_key == key["business_key"],
-                    select(Run.id)
-                    .where(*_THIS_ATTEMPT, Run.status == RunStatus.FAILED)
-                    .exists(),
+            # 가장 최근 실행이 실패했을 때만 다시 실행한다. 거절이나 성공은 그대로 둔다.
+            # "다시 실행" 버튼으로 만든 실행도 있어 번호는 최근 실행 다음으로 정한다
+            latest = session.execute(
+                select(Run.attempt, Run.status)
+                .filter_by(**key)
+                .order_by(Run.attempt.desc())
+                .limit(1)
+            ).first()
+            if latest and latest.status == RunStatus.FAILED:
+                session.execute(
+                    update(DogListing)
+                    .filter_by(**key)
+                    .where(DogListing.attempt <= latest.attempt)
+                    .values(attempt=latest.attempt + 1, visit_at=visit_at)
+                    .execution_options(synchronize_session=False)
                 )
-                .values(attempt=DogListing.attempt + 1, visit_at=visit_at)
-                .execution_options(synchronize_session=False)
-            )
             listing_id = session.scalar(select(DogListing.id).filter_by(**key))
         return str(listing_id)
 

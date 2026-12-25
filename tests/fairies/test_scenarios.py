@@ -6,10 +6,12 @@
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import select
+from fastapi.testclient import TestClient
+from sqlalchemy import func, select, update
 
+from globee.core.api import create_app
 from globee.core.errors import RejectedError, ResultUnknownError
-from globee.core.models import AgentInstallation, Audit, Run
+from globee.core.models import AgentInstallation, Approval, Audit, Run
 from globee.core.states import RunStatus as S
 
 
@@ -212,3 +214,25 @@ def test_moving_warns_only_about_busy_events(world, ask, busy, all_day):
     world.desk.submit("calendar", request)
     lines = world.card().lines
     assert any("다른 일정이 있어요" in line for line in lines) is busy
+
+
+def expire_and_retry(world, run_id):
+    """승인 시간이 지나게 한 뒤 API로 다시 실행한다."""
+    world.session.execute(update(Approval).values(expires_at=func.now()))
+    assert world.runner.expire_approvals() == [run_id]
+    world.cards()
+    token = "t" * 32
+    api = TestClient(create_app(world.runner, token=token, user="user-1"))
+    return api.post(
+        f"/runs/{run_id}/retry", headers={"Authorization": f"Bearer {token}"}
+    )
+
+
+def test_expired_calendar_request_is_not_run_again(world, ask):
+    [run] = ask()
+
+    response = expire_and_retry(world, run)
+
+    assert (response.status_code, response.json()["code"]) == (409, "RETRY_UNAVAILABLE")
+    assert world.session.scalars(select(Run.id)).all() == [run]
+    assert [p for p in world.cards() if p.buttons] == []

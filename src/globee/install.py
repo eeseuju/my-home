@@ -6,13 +6,13 @@
 import os
 from uuid import UUID
 
-from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
+from globee.core import store
 from globee.core.db import transaction
 from globee.core.models import AgentInstallation, Workspace
-from globee.demo import OWNER
 
+OWNER = "demo-user"  # 로그인 전까지 시연에 쓰는 주인
 FAIRIES = ("calendar", "organizer", "fridge")
 
 
@@ -26,11 +26,7 @@ def bot_agents() -> tuple[str, ...]:
 def install(db=transaction) -> UUID:
     """글로브의 ID를 돌려준다."""
     with db() as session:
-        globe = session.scalar(
-            select(Workspace.id)
-            .where(Workspace.owner_user_id == OWNER)
-            .order_by(Workspace.id)
-        )
+        globe = store.find_bot_globe(session, OWNER, FAIRIES)
         if globe is None:
             row = Workspace(owner_user_id=OWNER, name="시연")
             session.add(row)

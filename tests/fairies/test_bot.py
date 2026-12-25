@@ -1,18 +1,19 @@
 """봇이 누른 사람과 장소를 확인하는지. Discord에는 접속하지 않는다."""
 
 import asyncio
+from contextlib import nullcontext
 from datetime import datetime
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from globee.bot import Bot, make_modal, make_text, make_view, read_fields
 from globee.core.errors import RejectedError
-from globee.core.models import AgentInstallation, Outbox
+from globee.core.models import AgentInstallation, Outbox, Workspace
 from globee.desk import Prompt
-from globee.install import FAIRIES, bot_agents, install
+from globee.install import FAIRIES, OWNER, bot_agents, install
 
 
 class FakeDesk:
@@ -230,6 +231,7 @@ def webhook(world, bots):
     sent: list[str] = []
     world.runner.send = lambda agent, text: sent.append(text)
     world.runner.bot_agents = bots
+    world.runner.bot_owner = "user-1"
     return sent
 
 
@@ -310,3 +312,30 @@ def test_saved_result_is_posted_even_if_turned_off(world):
     world.desk.pending()  # 결과를 적었지만 아직 올리지 않았다
     turn(world, False)
     assert [p.lines for p in world.cards()] == [["🙅 하지 않았어요. 바뀐 것은 없어요"]]
+
+
+# 글로브 ID는 무작위라, 새로 만든 글로브가 원래 것보다 앞설 수 있다
+FIRST_ID = UUID(int=1)
+
+
+def test_install_keeps_the_globe_with_fairies(session):
+    def db():
+        return nullcontext(session)
+
+    mine = install(db)
+    session.add(Workspace(id=FIRST_ID, owner_user_id=OWNER, name="새 글로브"))
+    session.flush()
+    assert install(db) == mine
+    assert session.query(AgentInstallation).count() == len(FAIRIES)
+
+
+def test_fairy_in_another_globe_goes_to_webhook(world):
+    sent = webhook(world, FAIRIES)
+    world.session.add(Workspace(id=FIRST_ID, owner_user_id="user-1", name="새 글로브"))
+    world.session.flush()
+    other = AgentInstallation(workspace_id=FIRST_ID, agent="fridge")
+    world.session.add(other)
+    world.session.flush()
+    world.runner.submit(other.id, {"cook": True})
+    world.runner.send_notifications(NOON)
+    assert sent == ["[냉장고 요정] 승인을 기다려요. 24시간 안에 결정해 주세요."]

@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 import pytest
 from pydantic import ValidationError
 from requests import Response
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import DataError
 
 from globee.adapters.llm import OpenAILLM
@@ -15,7 +15,7 @@ from globee.agents.dog.models import DogListing
 from globee.agents.dog.rules import SEOUL
 from globee.core.contract import Action
 from globee.core.errors import InvalidInput, LookupUnavailable
-from globee.core.models import Audit
+from globee.core.models import Approval, Audit
 from globee.core.runner import Runner
 from globee.core.states import RunStatus as S
 from globee.core.store import get_run
@@ -467,3 +467,64 @@ def test_values_not_in_listing_are_emptied(runner, installation):
     [run_id] = runner.run_pending(installation)
 
     assert "전용면적 모름 · 층 모름" in runner.card(run_id)["summary"][0]
+
+
+def test_retry_button_and_sending_again_do_not_collide(
+    session, monkeypatch, runner, installation
+):
+    past = datetime(2020, 1, 1, tzinfo=SEOUL)
+    with monkeypatch.context() as m:
+        m.setattr("globee.agents.dog.visit_time", lambda now, wanted: past)
+        runner.submit(installation, {"text": TEXT})
+        [first] = runner.run_pending(installation)
+        second = runner.retry(first)  # 버튼으로 다시 했는데 또 실패
+    assert get_run(session, second).status == S.FAILED
+
+    runner.submit(installation, {"text": TEXT})
+    [third] = runner.run_pending(installation)
+    assert get_run(session, third).attempt == 3
+    assert runner.retry(first) == third  # 뒤의 실행이 있으면 새로 만들지 않는다
+
+
+def test_retry_button_takes_the_newly_sent_visit_time(
+    session, monkeypatch, runner, calendar, installation
+):
+    past = datetime(2020, 1, 1, tzinfo=SEOUL)
+    with monkeypatch.context() as m:
+        m.setattr("globee.agents.dog.visit_time", lambda now, wanted: past)
+        runner.submit(installation, {"text": TEXT})
+        [first] = runner.run_pending(installation)
+    visit = (datetime.now(SEOUL) + timedelta(days=3)).replace(microsecond=0)
+    runner.submit(installation, {"text": TEXT, "visit_at": visit.isoformat()})
+
+    second = runner.retry(first)  # 스케줄보다 버튼이 먼저
+    assert runner.run_pending(installation) == []
+    assert runner.decide(second, approved=True, by="user-1") == S.SUCCEEDED
+    [event] = calendar.events.values()
+    assert datetime.fromisoformat(event["start"]) == visit
+
+
+def expired_run(session, runner, installation):
+    runner.submit(installation, {"text": TEXT})
+    [run_id] = runner.run_pending(installation)
+    session.execute(update(Approval).values(expires_at=func.now()))
+    assert runner.expire_approvals() == [run_id]
+    return run_id
+
+
+def test_expired_listing_is_run_again(session, runner, calendar, installation):
+    second = runner.retry(expired_run(session, runner, installation))
+
+    assert get_run(session, second).status == S.WAITING_APPROVAL
+    assert calendar.events == {}
+
+
+def test_deleted_listing_is_not_run_again(session, runner, calendar, installation):
+    first = expired_run(session, runner, installation)
+    session.execute(delete(DogListing))
+
+    second = get_run(session, runner.retry(first))
+
+    # 글이 없으면 승인 카드까지 가지 않는다
+    assert (second.status, second.errors) == (S.FAILED, ["RejectedError"])
+    assert calendar.events == {}

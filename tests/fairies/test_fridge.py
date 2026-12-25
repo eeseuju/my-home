@@ -5,11 +5,15 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import func, select, update
 
 from globee.agents.fridge import rules, store
 from globee.agents.fridge.models import FridgeReceipt
 from globee.agents.fridge.rules import Need, Recipe, Stock
+from globee.core.api import create_app
 from globee.core.errors import RejectedError
+from globee.core.models import Approval, Run
 
 NOW = datetime(2026, 12, 24, 18, tzinfo=ZoneInfo("Asia/Seoul"))
 PNG = b"\x89PNG\r\n\x1a\nxx"
@@ -276,3 +280,32 @@ def test_unsure_ingredients_count_as_missing_when_choosing():
     found = rules.fit(recipe, {}, NOW, 7, 30)
     assert rules.cookable([found], 1) == []
     assert rules.cookable([found], 2) == [found]
+
+
+def expire_and_retry(world, run_id):
+    """승인 시간이 지나게 한 뒤 API로 다시 실행한다."""
+    world.session.execute(update(Approval).values(expires_at=func.now()))
+    assert world.runner.expire_approvals() == [run_id]
+    world.cards()
+    token = "t" * 32
+    api = TestClient(create_app(world.runner, token=token, user="user-1"))
+    return api.post(
+        f"/runs/{run_id}/retry", headers={"Authorization": f"Bearer {token}"}
+    )
+
+
+def test_expired_offer_is_not_run_again(kitchen):
+    fill(kitchen)
+    kitchen.desk.submit("fridge", {"cook": True})
+    kitchen.press(kitchen.card(), "안 들러요")
+    kitchen.card()  # 추천 카드
+    [run_id] = kitchen.session.scalars(
+        select(Run.id).where(Run.status == "WAITING_APPROVAL")
+    )
+    before = len(kitchen.session.scalars(select(Run.id)).all())
+
+    response = expire_and_retry(kitchen, run_id)
+
+    assert (response.status_code, response.json()["code"]) == (409, "RETRY_UNAVAILABLE")
+    assert len(kitchen.session.scalars(select(Run.id)).all()) == before
+    assert [p for p in kitchen.cards() if p.buttons] == []
