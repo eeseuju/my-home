@@ -8,6 +8,8 @@ from sqlalchemy.orm import Session
 from globee.core.db import engine, migrate
 from globee.core.models import AgentInstallation, Workspace
 
+pytest_plugins = ["tests.fairies_world"]
+
 
 @pytest.fixture
 def session():

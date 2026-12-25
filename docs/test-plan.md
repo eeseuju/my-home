@@ -16,7 +16,7 @@
 | T7 | 카드 거절 | COMPENSATED | 일정이 원래대로 | `test_t7_card_fails_and_calendar_is_restored` | |
 | T8 | 카드 거절 + 복원 실패 | MANUAL_REQUIRED | 일정 변경이 남음 | `test_t8_restore_fails` | 주입 |
 
-시험 파일: `tests/fairies/test_scenarios.py`, T5b는 `tests/fairies/test_bot.py`.
+시험 파일: `tests/integration/test_fairies_scenarios.py`, T5b는 `tests/test_bot.py`.
 
 ## 실제 서비스로 할 때
 

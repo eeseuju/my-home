@@ -70,11 +70,11 @@
 
 | 파일 | 확인하는 것 |
 | --- | --- |
-| `fairies/conftest.py` | 가짜 캘린더·Discord·시트·LLM |
-| `fairies/test_organizer.py` | 모임, 선물, 빈 주말의 처음부터 끝까지 |
-| `fairies/test_fridge.py` | 영수증, 저녁, 구매, 차감, 재료 판단 규칙 |
-| `fairies/test_scenarios.py` | T1~T8 |
-| `fairies/test_bot.py` | 승인자 확인, 버튼과 입력 창, 설치 |
+| `fairies_world.py` | 가짜 캘린더·Discord·시트·LLM |
+| `agents/organizer/test_organizer.py` | 모임, 선물, 빈 주말의 처음부터 끝까지 |
+| `agents/fridge/test_fridge.py` | 영수증, 저녁, 구매, 차감, 재료 판단 규칙 |
+| `integration/test_fairies_scenarios.py` | T1~T8 |
+| `test_bot.py` | 승인자 확인, 버튼과 입력 창, 설치 |
 | `adapters/test_google_sheets.py` | 시트 읽기와 오류 |
 
 ## 다른 문서
