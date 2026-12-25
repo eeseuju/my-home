@@ -21,6 +21,7 @@ from discord.ext import tasks
 from globee.adapters.tracing import start_tracing
 from globee.agents import AGENTS
 from globee.bot.desk import Desk, Prompt
+from globee.core import words
 from globee.core.contract import Asks
 from globee.core.db import open_checkpointer
 from globee.core.outbox import SEOUL
@@ -30,7 +31,6 @@ from globee.install import install
 log = logging.getLogger(__name__)
 MAX_IMAGE = 8 * 1024 * 1024
 MAX_CHAT = 4000  # /쓰기 입력 창과 같다
-TOO_LONG = "글이 너무 길어요. /쓰기로 넣어 주세요"
 BUTTON = re.compile(r"globee:(b|p|m):([0-9a-f-]{36}):(\d+)")  # 버튼, 고르기, 입력 창
 WRITE = re.compile(r"globee:w:([a-z0-9_-]+)")  # /쓰기 입력 창
 NOBODY = discord.AllowedMentions.none()
@@ -159,16 +159,22 @@ class Bot(discord.Client):
         self.tree.copy_global_to(guild=guild)
         await self.tree.sync(guild=guild)
         self.post_cards.start()
+        self.heartbeat.start()
 
-    @tasks.loop(seconds=10)
-    async def post_cards(self) -> None:
-        try:  # busy를 기다리지 않는다. 긴 일을 하는 중에도 살아 있다
+    # 글 올리기와 따로 돈다. 올리기가 3분 넘게 걸려도 살아 있다고 적는다
+    @tasks.loop(seconds=30)
+    async def heartbeat(self) -> None:
+        try:  # busy도 기다리지 않는다
             await asyncio.to_thread(self.desk.beat)
         except Exception as error:
             log.error("살아 있음을 적지 못했습니다 (%s)", type(error).__name__)
+
+    @tasks.loop(seconds=10)
+    async def post_cards(self) -> None:
         # 스스로 올릴 때만 방해 금지를 지킨다. 명령이나 버튼 뒤에는 바로 올린다
         await self.post_now(datetime.now(SEOUL).time())
 
+    @heartbeat.before_loop
     @post_cards.before_loop
     async def _wait_login(self) -> None:
         await self.wait_until_ready()
@@ -216,9 +222,7 @@ class Bot(discord.Client):
 
     async def run_command(self, interaction: discord.Interaction, work, *args) -> None:
         if not self.allowed(interaction):
-            await interaction.response.send_message(
-                "이 명령을 쓸 권한이 없어요", ephemeral=True
-            )
+            await interaction.response.send_message(words.NO_COMMAND, ephemeral=True)
             return
         if not interaction.response.is_done():  # 사진을 읽느라 먼저 했을 수 있다
             await interaction.response.defer(ephemeral=True, thinking=True)
@@ -226,7 +230,7 @@ class Bot(discord.Client):
             said = await self.call(work, *args)
         except Exception as error:
             log.error("명령 실패 (%s)", type(error).__name__)
-            said = "지금은 할 수 없어요. 잠시 뒤 다시 해 주세요"
+            said = words.LATER
         await self.tell(
             interaction, "\n".join(said) if isinstance(said, list) else said
         )
@@ -240,9 +244,7 @@ class Bot(discord.Client):
         fields: dict[str, str] | None = None,
     ) -> None:
         if not self.allowed(interaction):
-            await interaction.response.send_message(
-                "이 명령을 쓸 권한이 없어요", ephemeral=True
-            )
+            await interaction.response.send_message(words.NO_COMMAND, ephemeral=True)
             return
         await interaction.response.send_modal(make_write_modal(agent, title, fields))
 
@@ -261,7 +263,7 @@ class Bot(discord.Client):
         # 긴 글은 Discord가 message.txt 파일로 바꿔 보낸다
         filed = any(a.filename == "message.txt" for a in message.attachments)
         if len(text) > MAX_CHAT or (not text and filed):
-            said: str | None = TOO_LONG
+            said: str | None = words.TOO_LONG
         elif not text or text.startswith("/"):
             return
         else:
@@ -269,7 +271,7 @@ class Bot(discord.Client):
                 said = await self.call(self.desk.chat, text)
             except Exception as error:  # 적은 글은 로그에 남기지 않는다
                 log.error("채팅 처리 실패 (%s)", type(error).__name__)
-                said = "지금은 할 수 없어요. 잠시 뒤 다시 해 주세요"
+                said = words.LATER
         if said is None:
             return
         try:
@@ -295,16 +297,12 @@ class Bot(discord.Client):
             return  # 명령어는 tree가 처리한다
         if not self.allowed(interaction):
             log.warning("허가되지 않은 사람이 카드를 눌렀습니다")
-            await interaction.response.send_message(
-                "이 카드에 답할 권한이 없어요", ephemeral=True
-            )
+            await interaction.response.send_message(words.NO_CARD, ephemeral=True)
             return
         kind, prompt_id, number = found[1], UUID(found[2]), int(found[3])
         prompt = await asyncio.to_thread(self.desk.prompt, prompt_id)
         if prompt is None:
-            await interaction.response.send_message(
-                "이미 끝난 카드예요", ephemeral=True
-            )
+            await interaction.response.send_message(words.CLOSED, ephemeral=True)
             return
         button: int | None = number
         fields: dict[str, str] = {}
@@ -327,7 +325,7 @@ class Bot(discord.Client):
             )
         except Exception as error:  # 승인은 이미 처리됐을 수 있어 버튼을 남긴다
             log.error("답 처리 실패 (%s)", type(error).__name__)
-            said = "⚠️ 처리됐는지 확인하지 못했어요. 카드나 /현황을 확인해 주세요"
+            said = words.UNSURE
         await self.tell(interaction, said)
         if not said.startswith("⚠️") and interaction.message is not None:
             try:  # 답한 카드의 버튼을 지운다. 못 지워도 답은 한 번만 받는다
@@ -369,9 +367,7 @@ def add_commands(bot: Bot) -> None:
         payload: dict = {"text": 내용 or ""}
         if 사진 is not None and bot.allowed(interaction):
             if 사진.size > MAX_IMAGE:
-                await interaction.response.send_message(
-                    "8MB 이하의 사진만 받아요", ephemeral=True
-                )
+                await interaction.response.send_message(words.BIG_PHOTO, ephemeral=True)
                 return
             # 내려받기가 Discord의 3초 제한보다 길 수 있다
             await interaction.response.defer(ephemeral=True, thinking=True)
@@ -379,9 +375,7 @@ def add_commands(bot: Bot) -> None:
                 data = await 사진.read()
             except Exception as error:
                 log.error("사진을 읽지 못했습니다 (%s)", type(error).__name__)
-                await interaction.followup.send(
-                    "사진을 읽지 못했어요. 다시 올려 주세요", ephemeral=True
-                )
+                await interaction.followup.send(words.BAD_PHOTO, ephemeral=True)
                 return
             payload = {
                 "image": base64.b64encode(data).decode(),

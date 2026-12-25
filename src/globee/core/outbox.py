@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
-from globee.core import store
+from globee.core import store, words
 from globee.core.contract import ASKING, Agent, AgentConfig
 from globee.core.errors import RetryableError
 from globee.core.states import RunStatus as S
@@ -22,15 +22,6 @@ from globee.core.states import RunStatus as S
 log = logging.getLogger(__name__)
 SEOUL = ZoneInfo("Asia/Seoul")
 MAX_TRIES = 3
-LINES = {
-    S.WAITING_APPROVAL: "승인을 기다려요. 24시간 안에 결정해 주세요.",
-    S.SUCCEEDED: "승인한 일을 마쳤어요.",
-    S.SKIPPED: "이번에는 진행하지 않았어요.",
-    S.FAILED: "처리하지 못했어요.",
-    S.EXPIRED: "승인 시간이 지나 진행하지 않았어요.",
-    S.COMPENSATED: "도중에 실패해서 만든 것을 모두 되돌렸어요.",
-    S.MANUAL_REQUIRED: "⚠️ 자동으로 끝내지 못했어요. 직접 확인해 주세요.",
-}
 
 # (에이전트 이름, 글). 못 보내면 예외, 잠깐 안 받는 것이면 RetryableError
 Send = Callable[[str, str], object]
@@ -117,23 +108,23 @@ def _send_one(
         notices = getattr(agent, "notices", None)
         line = notices.get(event) if isinstance(notices, dict) else None
         if not isinstance(line, str):  # 안 적었거나 잘못 적었으면 기본 문구
-            line = LINES[event]
+            line = words.NOTICE[event]
         if not line.strip():
             if event != S.MANUAL_REQUIRED:  # 사람이 꼭 확인해야 해서 끌 수 없다
                 session.delete(notice)  # 에이전트가 끈 알림. 쌓아 두지 않는다
                 return
-            line = LINES[event]
+            line = words.NOTICE[event]
         if is_quiet(agent, config, now):
             return
 
         text = f"[{agent.title}] {line}"
         reason = notice.payload.get("skip_reason")
         if reason == ASKING:
-            text = f"[{agent.title}] {ASKING}. 질문에 답해 주세요."
+            text = f"[{agent.title}] {words.ASKED}"
         elif reason:
-            text += f" 이유: {reason}"
+            text += words.REASON + str(reason)
         if dead:
-            text += " (봇이 꺼져 있어 여기로 알려요)"
+            text += words.BOT_OFF
         if notice.kind == "approval_request" and _is_url(base_url):
             text += f"\n{base_url.rstrip('/')}/approvals/{notice.run_id}"
 

@@ -67,12 +67,12 @@ def test_write_ask_answer_approve_and_record(
     assert "보증금" in asked.title and "123-4" not in asked.title
     assert [b["label"] for b in asked.buttons] == ["직접 적기"]
     # 질문이 있다는 것은 웹훅이 한 번 알린다. 질문 자체는 봇만 올린다
-    assert sent == ["[전세사기탐지] 알려 주실 것이 있어요. 질문에 답해 주세요."]
+    assert sent == ["[전세사기탐지] 🙋 알려 주실 것이 있어요. 질문에 답해 주세요."]
 
     wrong = desk.answer(asked.id, 0, "discord:1", fields={"answer": "몰루"})
     assert wrong.startswith("⚠️")
     said = desk.answer(asked.id, 0, "discord:1", fields={"answer": "2억 9천"})
-    assert said == "답을 받았어요"
+    assert said == "💌 답 받았어요!"
     [card] = turn()
     assert card.title.startswith("🔴")
     shown = "\n".join([card.title, *card.lines])
@@ -80,10 +80,10 @@ def test_write_ask_answer_approve_and_record(
     # 웹이 보는 승인 카드에는 번지가 그대로 있다
     [run_id] = store.waiting_runs(session, installation)
     assert "OO동 123-4" in runner.card(run_id)["summary"][0]
-    assert desk.answer(card.id, 0, "discord:1").startswith("✅")
+    assert desk.answer(card.id, 0, "discord:1").startswith("✨")
     session.flush()
     [result] = turn()
-    assert result.lines == ["✅ 끝났어요"]
+    assert result.lines == ["✨ 다 했어요!"]
     assert "123-4" not in result.title
     assert turn() == []
     assert len(sent) == 1 and len(calendar.events) == 1
@@ -92,7 +92,7 @@ def test_write_ask_answer_approve_and_record(
     assert "OO동" in shown and "29,000" in shown
     for private in ("123-4", "햇살", "투룸"):
         assert private not in shown
-    assert desk.overview("dog") == ["보여 줄 것이 없어요"]
+    assert desk.overview("dog") == ["🫧 지금은 보여 줄 것이 없어요"]
 
 
 def test_area_candidates_can_also_be_typed(bot, openai):  # noqa: F811
@@ -104,7 +104,7 @@ def test_area_candidates_can_also_be_typed(bot, openai):  # noqa: F811
     assert asked.buttons[2]["form"] and list(asked.fields) == ["answer"]
 
     assert desk.answer(asked.id, 2, "discord:1", fields={"answer": "15평"}) == (
-        "답을 받았어요"
+        "💌 답 받았어요!"
     )
     [card] = turn()
     assert "49.59㎡(직접 입력)" in card.lines[0]

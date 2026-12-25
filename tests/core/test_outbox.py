@@ -96,7 +96,7 @@ def test_request_and_result(session, runner, sender, install):
     runner.send_notifications(NOON)
     [(name, content)] = sender.sent
     assert name == "fake"
-    assert content.startswith("[연습용] 승인을 기다려요")
+    assert content.startswith("[연습용] 🕯️ 이대로 해도 될까요?")
     assert content.endswith(f"\nhttps://web.example/approvals/{run_id}")
     assert "비밀" not in content
 
@@ -430,16 +430,24 @@ def finished(session, installation, status, skip_reason=None):
     "status, notices, sent",
     [
         (S.FAILED, {S.FAILED: "못 읽었어요."}, "[연습용] 못 읽었어요."),
-        (S.FAILED, {S.SUCCEEDED: ""}, "[연습용] 처리하지 못했어요."),  # 안 적은 상태
+        (
+            S.FAILED,
+            {S.SUCCEEDED: ""},
+            "[연습용] 🥲 하지 못했어요. 아무것도 바뀌지 않았어요",
+        ),  # 안 적은 상태
         (S.SUCCEEDED, {S.SUCCEEDED: ""}, None),
         (S.SUCCEEDED, {S.SUCCEEDED: " \n "}, None),
         # 잘못 적은 문구 때문에 알림이 막히면 안 된다
-        (S.FAILED, {S.FAILED: None}, "[연습용] 처리하지 못했어요."),
-        (S.FAILED, None, "[연습용] 처리하지 못했어요."),
+        (
+            S.FAILED,
+            {S.FAILED: None},
+            "[연습용] 🥲 하지 못했어요. 아무것도 바뀌지 않았어요",
+        ),
+        (S.FAILED, None, "[연습용] 🥲 하지 못했어요. 아무것도 바뀌지 않았어요"),
         (
             S.MANUAL_REQUIRED,
             {S.MANUAL_REQUIRED: ""},
-            "[연습용] ⚠️ 자동으로 끝내지 못했어요. 직접 확인해 주세요.",
+            "[연습용] 🆘 끝까지 못 했어요. 직접 확인해 주세요",
         ),
         (
             S.MANUAL_REQUIRED,
@@ -463,7 +471,7 @@ def test_custom_skip_line_keeps_reason(session, agent, runner, sender, install):
     agent.notices = {S.SKIPPED: "이번엔 쉬어요."}
     finished(session, install(), S.SKIPPED, "빈 시간이 없어요")
     runner.send_notifications(NOON)
-    assert sender.sent[0][1] == "[연습용] 이번엔 쉬어요. 이유: 빈 시간이 없어요"
+    assert sender.sent[0][1] == "[연습용] 이번엔 쉬어요.\n이유: 빈 시간이 없어요"
 
 
 def test_turned_off_request_is_removed(session, agent, runner, sender, install):

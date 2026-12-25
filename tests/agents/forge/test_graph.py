@@ -580,7 +580,7 @@ def test_bot_card_hides_titles_and_diary(session, db, install):
     web = json.dumps(runner.card(run_id), ensure_ascii=False)
     assert "목차 세 줄 적기" in web and "핑계 비중" in web  # 웹은 그대로다
 
-    assert desk.answer(card.id, 0, "discord:1").startswith("✅")
+    assert desk.answer(card.id, 0, "discord:1").startswith("✨")
     desk.pending()  # 결과 글도 bot_prompts에 적힌다
     saved = json.dumps(
         list(session.scalars(select(BotPrompt.payload))), ensure_ascii=False
