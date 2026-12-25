@@ -17,7 +17,10 @@ FAIRIES = ("calendar", "organizer", "fridge")
 
 
 def bot_agents() -> tuple[str, ...]:
-    """봇이 카드와 결과를 올리는 에이전트들. 봇을 안 쓰면 비어 있다."""
+    """봇 글로브를 고르는 기준. 봇을 안 쓰면 비어 있다.
+
+    봇은 고른 글로브에 설치된 에이전트를 모두 맡는다.
+    """
     # .env.example의 예시 글자를 그대로 둔 것은 봇을 안 쓰는 것으로 본다
     token = os.environ.get("DISCORD_BOT_TOKEN", "")
     return () if token in ("", "your-bot-token") else FAIRIES

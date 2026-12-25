@@ -9,7 +9,10 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from globee.agents import AGENTS
+from globee.agents.fake import FakeAgent
 from globee.bot import Bot, make_modal, make_text, make_view, read_fields
+from globee.core.contract import Record
 from globee.core.errors import RejectedError
 from globee.core.models import AgentInstallation, Outbox, Workspace
 from globee.desk import Prompt
@@ -19,6 +22,7 @@ from globee.install import FAIRIES, OWNER, bot_agents, install
 class FakeDesk:
     def __init__(self, prompt):
         self.shown, self.answers = prompt, []
+        self.runner = SimpleNamespace(agents={a.name: a for a in AGENTS})
 
     def prompt(self, prompt_id):
         return self.shown
@@ -199,7 +203,65 @@ def test_commands_are_registered(prompt):
     async def go():
         return {c.name for c in Bot(FakeDesk(prompt), 1, 2, 7).tree.get_commands()}
 
-    assert asyncio.run(go()) == {"정리", "일정", "저녁", "영수증", "재고", "현황"}
+    names = {"정리", "일정", "저녁", "영수증", "재고", "현황", "쓰기", "기록"}
+    assert asyncio.run(go()) == names
+
+
+def test_command_choices_come_from_agents(prompt):
+    async def go():
+        tree = Bot(FakeDesk(prompt), 1, 2, 7).tree
+        return {
+            name: {c.value for c in tree.get_command(name).parameters[0].choices}
+            for name in ("현황", "쓰기", "기록")
+        }
+
+    assert asyncio.run(go()) == {
+        "현황": {"calendar", "organizer", "fridge"},
+        "쓰기": {"calendar", "fridge", "dog"},
+        "기록": {"calendar", "organizer", "fridge", "dog"},
+    }
+
+
+@pytest.mark.parametrize("who", [7, 8])
+def test_write_modal_is_only_for_approver(who):
+    written = []
+    one = click(
+        "globee:w:dog",
+        user=who,
+        components=[{"components": [{"custom_id": "text", "value": "매물 글"}]}],
+    )
+
+    async def go():
+        desk = FakeDesk(None)
+        desk.write = lambda *args: written.append(args) or "받았어요"
+        await Bot(desk, 1, 2, 7).on_interaction(one)
+
+    asyncio.run(go())
+    assert written == ([("dog", "매물 글")] if who == 7 else [])
+    assert len(one.response.sent) == 1
+
+
+def test_lost_reply_still_removes_buttons_and_posts(prompt, caplog):
+    edits, posted = [], []
+
+    async def edit(**more):
+        edits.append(more)
+
+    async def lost(*args, **more):
+        raise OSError("비밀 내용")
+
+    async def go():
+        desk = FakeDesk(prompt)
+        desk.pending = lambda: posted.append(1) or []
+        one = click(f"globee:b:{prompt.id}:1")
+        one.message = SimpleNamespace(edit=edit)
+        one.followup = SimpleNamespace(send=lost)
+        await Bot(desk, 1, 2, 7).on_interaction(one)
+        return desk
+
+    assert len(asyncio.run(go()).answers) == 1
+    assert edits == [{"view": None}] and posted == [1]
+    assert "OSError" in caplog.text and "비밀 내용" not in caplog.text
 
 
 def test_install_twice_makes_one(session):
@@ -252,9 +314,8 @@ def test_webhook_skips_what_the_bot_shows(world):
     assert world.session.query(Outbox).count() == 0
 
 
-@pytest.mark.parametrize("bots", [(), ("calendar",)])
-def test_webhook_sends_all_for_agents_without_bot(world, bots):
-    sent = approve_dinner(world, webhook(world, bots), NOON)
+def test_webhook_sends_all_without_bot(world):
+    sent = approve_dinner(world, webhook(world, ()), NOON)
     # 마지막은 이어지는 레시피 카드의 승인 요청이다
     assert [("승인을 기다려요" in text) for text in sent] == [True, False, True]
 
@@ -339,3 +400,48 @@ def test_fairy_in_another_globe_goes_to_webhook(world):
     world.runner.submit(other.id, {"cook": True})
     world.runner.send_notifications(NOON)
     assert sent == ["[냉장고 요정] 승인을 기다려요. 24시간 안에 결정해 주세요."]
+
+
+def add_fake(world, workspace_id):
+    """세 요정이 아닌 에이전트를 등록하고 설치한다."""
+    world.runner.agents["fake"] = FakeAgent()
+    row = AgentInstallation(workspace_id=workspace_id, agent="fake")
+    world.session.add(row)
+    world.session.flush()
+    return row.id
+
+
+def test_any_agent_in_the_bot_globe_is_shown_once(world):
+    sent = webhook(world, FAIRIES)
+    add_fake(world, world.globe)
+    world.desk.write("fake", "메모")  # write_payload가 없으면 받지 않는다
+    assert world.cards() == []
+    world.runner.agents["fake"].write_payload = {}
+    world.desk.write("fake", "메모")
+    card = world.card()
+    world.runner.send_notifications(NOON)  # 승인 요청은 봇이 올렸다
+    world.press(card, card.buttons[0]["label"])
+    world.session.flush()
+    world.runner.send_notifications(NOON)
+    assert sent == []
+    assert [p.lines for p in world.cards()] == [["✅ 끝났어요"]]
+
+
+def test_any_agent_in_another_globe_goes_to_webhook(world):
+    sent = webhook(world, FAIRIES)
+    world.session.add(Workspace(id=FIRST_ID, owner_user_id="user-1", name="새 글로브"))
+    world.session.flush()
+    other = add_fake(world, FIRST_ID)
+    world.runner.submit(other, {"text": "메모"})
+    assert world.cards() == []
+    world.runner.send_notifications(NOON)
+    assert sent == ["[연습용] 승인을 기다려요. 24시간 안에 결정해 주세요."]
+
+
+def test_records_and_empty_overview(world):
+    add_fake(world, world.globe)
+    assert world.desk.records() == ["아직 기록이 없어요"]
+    assert world.desk.overview("fake") == ["보여 줄 것이 없어요"]
+    record = Record("1", "제목", "요약", "끝", NOON)
+    world.runner.agents["fake"].records = lambda ctx: [record]
+    assert world.desk.records("fake") == ["[끝] 제목 — 요약"]

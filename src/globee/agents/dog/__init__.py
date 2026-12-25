@@ -129,6 +129,7 @@ class DogAgent:
     run_on_accept = False  # 접수만 하고, 실행은 5분 스케줄이 한다
     # 대상에는 키와 방문 시각뿐이고 글은 다시 읽는다. 글이 없으면 카드 전에 실패한다
     retry_saved_item = True
+    write_payload: dict = {}  # 매물 글
     config_model: type[BaseModel] = DogConfig
 
     def __init__(

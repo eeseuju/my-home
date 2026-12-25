@@ -97,7 +97,8 @@ def _send_one(
         # 꺼진 것은 봇이 보지 않으니 여기서 알린다
         if (
             enabled
-            and name in bot_agents
+            and bot_agents  # 비어 있으면 봇을 안 쓴다
+            and name in agents  # 봇은 그 글로브의 등록된 에이전트를 모두 맡는다
             # 봇은 글로브 하나만 맡는다. 봇이 나중에 켜질 수 있어 보낼 때마다 본다
             and globe == store.find_bot_globe(session, bot_owner, bot_agents)
             and (

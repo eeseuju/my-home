@@ -75,6 +75,8 @@ class CalendarAgent:
     title = "캘린더 요정"
     schedule: str | None = "*/5 * * * *"  # 다른 요정이 맡긴 요청을 놓치지 않게
     run_on_accept = True
+    write_payload = {"kind": "text"}
+    runs_after_answer = True  # 다른 요정이 맡긴 일을 곧바로 한다
     config_model: type[BaseModel] = CalendarConfig
 
     def __init__(

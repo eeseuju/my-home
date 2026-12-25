@@ -136,7 +136,7 @@ class Runner:
         self.checkpointer = checkpointer or InMemorySaver()
         self.send = send  # 없으면 알림은 outbox에 쌓이기만 한다
         self.approval_base_url = approval_base_url
-        self.bot_agents = bot_agents  # 봇이 카드를 올리는 에이전트
+        self.bot_agents = bot_agents  # 봇 글로브를 고르는 기준. 비면 봇을 안 쓴다
         self.bot_owner = bot_owner  # 봇이 맡는 글로브의 주인
 
     def submit(self, installation_id: UUID, payload: dict) -> str:
