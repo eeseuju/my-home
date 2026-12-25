@@ -10,13 +10,16 @@ from uuid import uuid4
 
 import pytest
 from langgraph.graph import END, START, StateGraph
+from langgraph.graph.state import CompiledStateGraph
 from sqlalchemy import create_engine, make_url, select, text
 from sqlalchemy.orm import sessionmaker
 
 from globee.agents.fake import FakeAgent
-from globee.core import store
+from globee.core import retry, store
 from globee.core.db import migrate
+from globee.core.errors import RejectedError, RetryableError
 from globee.core.models import AgentInstallation, Audit, Workspace
+from globee.core.retry import retry_read
 from globee.core.runner import Runner
 from globee.core.states import RunStatus as S
 from globee.core.toolcalls import collect_calls, summaries, tracked
@@ -145,7 +148,7 @@ def test_only_names_and_numbers_are_saved(session, agent, start):
     agent.before = swallowed
     [row] = lookups(session, start())
 
-    assert set(row) == {"tool", "result", "calls", "failed", "ms", "errors"}
+    assert set(row) == {"tool", "result", "calls", "failed", "retries", "ms", "errors"}
     assert SECRET not in str(row)
 
 
@@ -166,7 +169,10 @@ def test_parallel_nodes_lose_no_count():
 
     with collect_calls() as box:
         graph.compile().invoke({"x": 1})
-    assert counts(summaries(box)) == [("test.read", 4000, 0)]
+    rows = summaries(box)  # 노드마다 한 줄
+    assert sorted((row["node"], row["calls"]) for row in rows) == [
+        (f"n{number}", 500) for number in range(8)
+    ]
 
 
 def test_parallel_threads_share_one_box():
@@ -244,3 +250,151 @@ def test_two_runs_at_once_do_not_mix(db, agent):
     with db() as session:
         saved = session.scalars(select(Audit.detail).where(Audit.event == "lookup"))
         assert sorted(row["calls"] for row in saved) == [3, 7]
+
+
+def nodes(session, run_id, event):
+    return session.execute(
+        select(Audit.node, Audit.detail, Audit.to_status)
+        .where(Audit.run_id == run_id, Audit.event == event)
+        .order_by(Audit.id)
+    ).all()
+
+
+def test_node_name_is_recorded_only_inside_nodes(session, runner, agent, start):
+    run_id = start()
+    runner.decide(run_id, approved=True, by="user-1")
+
+    assert [row.node for row in nodes(session, run_id, "lookup")] == [
+        "plan",
+        "execute",
+    ]
+    assert {row.node for row in nodes(session, run_id, "tool")} == {"execute"}
+    assert all("node" not in row.detail for row in nodes(session, run_id, "tool"))
+    status = {row.to_status: row.node for row in nodes(session, run_id, "status")}
+    assert status.pop(S.WAITING_APPROVAL) == "approval"
+    assert set(status.values()) == {None}
+
+
+def flaky(failures):
+    """failures번 실패한 뒤 성공하는 조회."""
+    left = [failures]
+
+    @tracked("test.flaky")
+    def call():
+        def once():
+            if left[0]:
+                left[0] -= 1
+                raise RetryableError(SECRET)
+            return "ok"
+
+        return retry_read(once)
+
+    return call
+
+
+@pytest.mark.parametrize(("failures", "retries"), [(0, 0), (2, 2), (9, 2)])
+def test_retries_are_counted(
+    monkeypatch, session, runner, agent, start, failures, retries
+):
+    monkeypatch.setattr(retry, "WAITS", (0, 0))
+    agent.before = lambda state: flaky(failures)()
+    run_id = start()
+    [row] = nodes(session, run_id, "lookup")
+    assert row.detail["retries"] == retries
+    assert row.detail["failed"] == (failures > 2)
+
+
+def test_retries_inside_an_action_are_counted(
+    monkeypatch, session, runner, agent, start
+):
+    monkeypatch.setattr(retry, "WAITS", (0, 0))
+    original = agent.actions
+
+    def actions(ctx):
+        made = original(ctx)
+        for action in made.values():
+            do = action.do
+
+            def retried(data, marker, do=do):
+                flaky(2)()  # 도구 안의 조회가 다시 시도한 것도 그 호출의 횟수다
+                return do(data, marker)
+
+            action.do = retried
+        return made
+
+    agent.actions = actions
+    run_id = start()
+    runner.decide(run_id, approved=True, by="user-1")
+    rows = [row.detail for row in nodes(session, run_id, "tool")]
+    assert {(row["stage"] == "do", row["retries"]) for row in rows} == {
+        (True, 2),
+        (False, 0),
+    }
+
+
+def test_node_names_and_retries_of_two_runs_do_not_mix(monkeypatch):
+    monkeypatch.setattr(retry, "WAITS", (0, 0))
+    together = threading.Barrier(2)
+
+    def run(node, failures):
+        def work(state):
+            together.wait(5)
+            flaky(failures)()
+            together.wait(5)
+            return {}
+
+        graph = StateGraph(dict)
+        graph.add_node(node, work)
+        graph.add_edge(START, node)
+        graph.add_edge(node, END)
+        with collect_calls() as box:
+            graph.compile().invoke({})
+        return [(row["node"], row["retries"]) for row in summaries(box)]
+
+    with ThreadPoolExecutor(2) as pool:
+        first, second = pool.map(run, ["first", "second"], [1, 2])
+    assert (first, second) == ([("first", 1)], [("second", 2)])
+
+
+def reject(state):
+    raise RejectedError(SECRET)
+
+
+@pytest.mark.parametrize(("when", "node"), [("before", "plan"), ("after", "execute")])
+def test_failed_status_has_the_failing_node(session, runner, agent, start, when, node):
+    setattr(agent, when, reject)
+    run_id = start()
+    if when == "after":
+        assert runner.decide(run_id, approved=True, by="user-1") == S.FAILED
+
+    status = {row.to_status: row.node for row in nodes(session, run_id, "status")}
+    assert status[S.FAILED] == node
+
+
+def test_unknown_failing_node_still_fails_the_run(
+    monkeypatch, session, runner, agent, start
+):
+    def broken(self, *args, **kwargs):
+        raise OSError
+
+    monkeypatch.setattr(CompiledStateGraph, "get_state", broken)
+    agent.before = reject
+    run_id = start()
+
+    assert store.get_run(session, run_id).status == S.FAILED
+    assert nodes(session, run_id, "status")[-1].node is None
+
+
+def test_approval_opens_even_if_the_checkpoint_cannot_be_read(
+    monkeypatch, session, runner, start
+):
+    def broken(self, *args, **kwargs):
+        raise OSError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CompiledStateGraph, "get_state", broken)
+        run_id = start()
+
+    assert store.get_run(session, run_id).status == S.WAITING_APPROVAL
+    assert nodes(session, run_id, "status")[-1].node is None
+    assert runner.decide(run_id, approved=True, by="user-1") == S.SUCCEEDED

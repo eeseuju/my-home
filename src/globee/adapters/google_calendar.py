@@ -22,7 +22,7 @@ from globee.core.errors import (
     RetryableError,
 )
 from globee.core.retry import retry_read
-from globee.core.toolcalls import tracked
+from globee.core.toolcalls import note_retry, tracked
 
 SCOPES = [
     "https://www.googleapis.com/auth/calendar.events",
@@ -178,6 +178,8 @@ class GoogleCalendar:
             body["transparency"] = "transparent"  # 구글의 기본값은 "바쁨"이다
         # 결과를 모르면 조회해 보고, 없을 때만 한 번 더 보낸다
         for resent in (False, True):
+            if resent:
+                note_retry()
             response = self._send("POST", self.url, WRITE_TIMEOUT, json=body)
             if response is not None and response.ok:
                 return external_id
@@ -338,6 +340,8 @@ class GoogleCalendar:
         url = f"{self.url}/{quote(target, safe='')}"
         headers = {"If-Match": body["etag"]}
         for resent in (False, True):
+            if resent:
+                note_retry()
             response = self._send(
                 "PUT", url, WRITE_TIMEOUT, params=KEEP_ALL, json=body, headers=headers
             )

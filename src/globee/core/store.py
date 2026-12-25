@@ -97,6 +97,7 @@ def set_status(
     error: str | None = None,
     idle: timedelta | None = None,
     skip_reason: str = "",
+    node: str | None = None,
 ) -> None:
     """지금 상태가 now일 때만 new로 바꾸고, 감사로그와 알림을 함께 남긴다.
 
@@ -119,7 +120,12 @@ def set_status(
         raise InvalidTransition(f"{now} 상태가 아닙니다")
     session.add(
         Audit(
-            run_id=run_id, event="status", from_status=now, to_status=new, actor=actor
+            run_id=run_id,
+            event="status",
+            from_status=now,
+            to_status=new,
+            actor=actor,
+            node=node,
         )
     )
     session.flush()
@@ -227,7 +233,11 @@ def record_tool(
     session: Session, run_id: UUID, detail: dict, event: str = "tool"
 ) -> None:
     """외부 도구를 부른 결과를 남긴다. tool은 한 번, lookup은 도구별로 모은 것이다."""
-    session.add(Audit(run_id=run_id, event=event, actor="core", detail=detail))
+    detail = dict(detail)
+    node = detail.pop("node", None)
+    session.add(
+        Audit(run_id=run_id, event=event, actor="core", node=node, detail=detail)
+    )
     session.flush()
 
 
@@ -369,6 +379,7 @@ def list_audit(session: Session, run_id: UUID) -> list[dict]:
             Audit.from_status,
             Audit.to_status,
             Audit.actor,
+            Audit.node,
             Audit.detail,
         )
         .where(Audit.run_id == run_id)

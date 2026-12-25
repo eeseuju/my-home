@@ -15,7 +15,7 @@ from requests import RequestException, Response, Session
 
 from globee.core.errors import InvalidInput, RejectedError, RetryableError
 from globee.core.log import current_run
-from globee.core.toolcalls import tracked
+from globee.core.toolcalls import note_retry, tracked
 
 API_URL = "https://api.openai.com/v1/responses"
 MAX_ATTEMPTS = 3
@@ -244,6 +244,8 @@ class OpenAILLM:
         feedback: str | None = None
 
         for attempt in range(1, MAX_ATTEMPTS + 1):
+            if attempt > 1:
+                note_retry()
             payload: dict[str, Any] = {
                 "model": self.model,
                 "instructions": instructions,
