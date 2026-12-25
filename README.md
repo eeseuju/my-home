@@ -389,6 +389,8 @@ uv run --env-file .env uvicorn globee.main:app
 | `DELETE /workspaces/{ws}/memos/{memo_id}` | 메모 떼기 |
 | `GET /workspaces/{ws}/snacks` | 남은 간식. 친밀도가 오르는 일 하나에 1개 |
 | `POST /workspaces/{ws}/agents/{name}/snack` | 간식 하나를 주고 그 요정의 친밀도 올리기 |
+| `GET /workspaces/{ws}/overview` | 내가 할 일(승인, 질문, 실패), 요정 상태, 간식, 최근 기록 10개 |
+| `GET /workspaces/{ws}/agents/{name}/overview` | 그 요정의 현황 글(Discord `/현황`과 같음) |
 | `GET /workspaces/{ws}/records` | 에이전트들의 기록 카드, 최신순 |
 | `GET /runs/{run_id}` | 실행 상세와 감사로그 |
 | `POST /runs/{run_id}/retry` | 실패·되돌림·만료로 끝난 실행을 다시 실행 (승인도 새로) |

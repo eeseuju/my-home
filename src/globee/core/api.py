@@ -200,6 +200,30 @@ def create_app(
             "affinity": runner.affinity(row),
         }
 
+    @app.get("/workspaces/{ws}/overview")
+    def home(ws: UUID, me: User) -> dict:
+        """화면 하나에 보여 줄 것: 내가 할 일, 요정별 상태, 간식, 최근 기록."""
+        with runner.db() as session:
+            check_globe(session, ws, me)
+            rows = store.list_installations(session, ws)
+            snacks_left = store.count_snacks(session, ws)
+        shown = [
+            {k: v for k, v in show_agent(row).items() if k != "config"} for row in rows
+        ]
+        return {**runner.home(ws), "agents": shown, "snacks": snacks_left}
+
+    @app.get("/workspaces/{ws}/agents/{name}/overview")
+    def agent_overview(ws: UUID, name: str, me: User) -> dict:
+        """Discord `/현황`과 같은 줄."""
+        installation = find_installation(ws, name, me)
+        try:
+            return {"lines": runner.overview(installation.id)}
+        except InvalidInput:  # 꺼진 요정
+            raise
+        except Exception as error:  # 외부 서비스. 문구에는 내용이 섞일 수 있다
+            log.error("현황 읽기 실패: %s (%s)", name, type(error).__name__)
+            raise ApiError(503, "VIEW_UNAVAILABLE", "지금은 볼 수 없어요") from None
+
     @app.get("/workspaces/{ws}/snacks")
     def snacks(ws: UUID, me: User) -> dict[str, int]:
         with runner.db() as session:

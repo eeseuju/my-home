@@ -305,6 +305,61 @@ class Runner:
         agent, ctx = self._load(installation_id)
         return agent.questions(ctx) if isinstance(agent, Asks) else []
 
+    def home(self, workspace_id: UUID) -> dict:
+        """글로브의 할 일과 최근 기록. 원문과 카드 내용은 넣지 않는다.
+
+        한 요정이 실패해도 나머지는 담고, 실패한 요정 이름은 unavailable에 적는다.
+        """
+        with self.db() as session:
+            rows = store.list_installations(session, workspace_id)
+            approvals = store.list_runs(session, workspace_id, S.WAITING_APPROVAL)
+            failed_runs = store.list_unresolved_runs(session, workspace_id)
+            # 기록 카드가 없는 요정은 실행 목록으로 보여 준다. 무엇을 했는지는 모른다
+            recent = [
+                {
+                    "agent": run["agent"],
+                    "at": run["created_at"],
+                    "what": None,
+                    "result": run["status"],
+                }
+                for row in rows
+                if not hasattr(self.agents.get(row.agent), "records")
+                for run in store.list_runs(session, workspace_id, agent=row.agent)
+            ]
+        records, unavailable = self.records(workspace_id)
+        recent += [
+            {
+                "agent": r["agent"],
+                "at": r["at"],
+                "what": r["title"],
+                "result": r["status"],
+            }
+            for r in records
+        ]
+        recent.sort(key=lambda one: one["at"], reverse=True)
+
+        questions = []
+        for row in rows:
+            if not row.enabled or row.agent not in self.agents:
+                continue
+            try:
+                questions += [
+                    {"agent": row.agent, "id": q.id, "title": q.title}
+                    for q in self.questions(row.id)
+                ]
+            except Exception as error:  # 질문 내용이 섞일 수 있어 종류만 남긴다
+                log.error("질문 읽기 실패: %s (%s)", row.agent, type(error).__name__)
+                unavailable.append(row.agent)
+        return {
+            "todo": {
+                "approvals": approvals,
+                "questions": questions,
+                "failed": failed_runs,
+            },
+            "recent": recent[:10],
+            "unavailable": sorted(set(unavailable)),
+        }
+
     def overview(self, installation_id: UUID) -> list[str]:
         agent, ctx = self._load(installation_id)
         return agent.overview(ctx) if isinstance(agent, Asks) else []

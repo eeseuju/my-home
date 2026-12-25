@@ -389,6 +389,8 @@ A Keycloak that has already been started does not import the realm file again. W
 | `DELETE /workspaces/{ws}/memos/{memo_id}` | Remove a memo |
 | `GET /workspaces/{ws}/snacks` | Snacks left, one per thing that raised affinity |
 | `POST /workspaces/{ws}/agents/{name}/snack` | Give one snack to raise that agent's affinity |
+| `GET /workspaces/{ws}/overview` | Your to-dos (approvals, questions, failures), agent state, snacks, last 10 records |
+| `GET /workspaces/{ws}/agents/{name}/overview` | That agent's status lines (same as Discord `/현황`) |
 | `GET /workspaces/{ws}/records` | Record cards from all agents, newest first |
 | `GET /runs/{run_id}` | Run details and audit log |
 | `POST /runs/{run_id}/retry` | Run a failed, rolled back or expired run again (needs a new approval) |
