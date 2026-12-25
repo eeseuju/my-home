@@ -2,7 +2,7 @@
 
 import copy
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from urllib.parse import unquote
 
 import pytest
@@ -572,3 +572,12 @@ def test_all_day_moved_by_a_person_is_not_restored(google, calendar):
     google.edit("meet", start={"date": "2026-12-25"})
     with pytest.raises(RejectedError):
         calendar.restore(external_id)
+
+
+def test_free_events_are_listed_but_not_busy(google, calendar):
+    google.add(timed("free", "표시만", "14:00", "15:00", transparency="transparent"))
+    start = datetime.fromisoformat("2026-12-26T00:00:00+09:00")
+
+    found = calendar.events(start, start + timedelta(days=1))
+
+    assert {e.id: e.busy for e in found} == {"meet": True, "free": False}

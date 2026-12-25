@@ -48,6 +48,7 @@ class Event:
     start: datetime
     end: datetime  # 종일 일정은 마지막 날의 다음 날 0시
     all_day: bool
+    busy: bool = True  # "한가함"이거나 거절한 초대면 False
 
 
 def event_id(marker: str) -> str:
@@ -417,6 +418,7 @@ def _event(item: dict) -> Event:
         start=_time(item["start"]),
         end=_time(item["end"]),
         all_day="date" in item["start"],
+        busy=_is_busy(item),
     )
 
 

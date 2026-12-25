@@ -192,3 +192,23 @@ def test_calendar_command_does_not_start_the_organizer(world, ask):
     world.desk.submit("calendar", {"kind": "cancel", "event_id": "meet"})
     world.press(world.card(), "캘린더에 넣기")
     assert world.llm.asked == []
+
+
+@pytest.mark.parametrize(
+    ("busy", "all_day"), [(False, False), (True, False), (True, True)]
+)
+def test_moving_warns_only_about_busy_events(world, ask, busy, all_day):
+    start = (world.clock + timedelta(days=3)).replace(hour=21)
+    end = start + timedelta(hours=1)
+    world.calendar.add("other", "다른 것", start, all_day=all_day)
+    world.calendar.items["other"].busy = busy
+    request = {
+        "kind": "update",
+        "event_id": "meet",
+        "title": "민지 만나기",
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+    }
+    world.desk.submit("calendar", request)
+    lines = world.card().lines
+    assert any("다른 일정이 있어요" in line for line in lines) is busy

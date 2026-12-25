@@ -220,7 +220,7 @@ class CalendarAgent:
                         overlap = bool(calendar.busy(start, end))
                     else:
                         overlap = any(
-                            other.id != state["event_id"] and not other.all_day
+                            other.id != state["event_id"] and other.busy
                             for other in calendar.events(start, end)
                         )
                 except LookupUnavailable:  # 쓰기 직전에 어댑터가 다시 확인한다
