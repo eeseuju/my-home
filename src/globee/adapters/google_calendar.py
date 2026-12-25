@@ -148,7 +148,7 @@ class GoogleCalendar:
         raise LookupUnavailable("일정이 너무 많아 끝까지 읽지 못했습니다")
 
     def create(self, data: dict, marker: str) -> str:
-        """data: title, start, end(ISO 형식 글자), description(선택), allow_overlap(선택)
+        """data: title, start, end(ISO 형식 글자), description, location, allow_overlap(선택)
 
         그 시간에 다른 일정이 있으면 만들지 않는다. 사람이 겹치는 것을 보고도
         승인했을 때만 allow_overlap을 True로 준다.
@@ -160,6 +160,7 @@ class GoogleCalendar:
             "id": external_id,
             "summary": data["title"],
             "description": data.get("description", ""),
+            "location": data.get("location", ""),
             "start": {"dateTime": data["start"], "timeZone": "Asia/Seoul"},
             "end": {"dateTime": data["end"], "timeZone": "Asia/Seoul"},
         }
