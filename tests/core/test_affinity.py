@@ -221,3 +221,34 @@ def test_two_clicks_at_90_use_one_snack(real_db, monkeypatch):  # noqa: F811
     assert sorted(codes) == [200, 409]
     with sessions.begin() as session:
         assert store.count_snacks(session, workspace) == 8
+
+
+def test_work_waits_while_a_snack_is_being_given(real_db, monkeypatch):  # noqa: F811
+    sessions, installation = real_db
+    with sessions.begin() as session:
+        row = session.get_one(AgentInstallation, installation)
+        workspace, agent = row.workspace_id, row.agent
+        owner = session.get_one(Workspace, workspace).owner_user_id
+        for number in range(9):
+            store.add_affinity(session, installation, "write", str(number), 10)
+    runner = Runner([FakeAgent()], db=sessions.begin)
+    read, waited = runner.affinity, []
+    work = threading.Thread(target=runner._earn, args=(installation, "write", "new"))
+
+    def finish_work_meanwhile(found):  # 점수를 본 직후에 일이 끝난다
+        shown = read(found)
+        if not waited:
+            work.start()
+            work.join(0.5)
+            waited.append(work.is_alive())
+        return shown
+
+    monkeypatch.setattr(runner, "affinity", finish_work_meanwhile)
+    client = client_for(runner, owner)
+
+    given = client.post(f"/workspaces/{workspace}/agents/{agent}/snack")
+    work.join(10)
+
+    assert given.status_code == 200 and waited == [True]  # 간식이 끝날 때까지 기다린다
+    with sessions.begin() as session:
+        assert len(store.list_affinity(session, installation)) == 11

@@ -3,7 +3,7 @@
 from datetime import timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import case, func, or_, select, type_coerce, update
+from sqlalchemy import ScalarSelect, case, func, or_, select, type_coerce, update
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.orm import Session
 
@@ -526,6 +526,9 @@ def add_affinity(
     session: Session, installation_id: UUID, reason: str, key: str, points: int
 ) -> None:
     """같은 key가 이미 있으면 아무것도 하지 않는다."""
+    # 일로 오르는 것도 간식과 같은 잠금을 잡는다. 안 그러면 간식이 가득 찬 점수에 쓰인다
+    mine = select(AgentInstallation.workspace_id).filter_by(id=installation_id)
+    lock_globe(session, mine.scalar_subquery())
     session.execute(
         insert(AffinityEvent)
         .values(
@@ -561,10 +564,15 @@ def count_snacks(session: Session, workspace_id: UUID) -> int:
     return earned - given
 
 
-def lock_globe(session: Session, workspace_id: UUID) -> None:
-    """트랜잭션이 끝날 때까지 글로브 줄을 잠근다."""
+def lock_globe(session: Session, workspace_id: UUID | ScalarSelect) -> None:
+    """트랜잭션이 끝날 때까지 글로브 줄을 잠근다. 잠그는 순서는 글로브 다음에 친밀도다.
+
+    FOR NO KEY UPDATE라서, 이 글로브를 가리키는 줄(설치, 메모)을 넣는 쪽은 안 막는다.
+    """
     session.execute(
-        select(Workspace.id).where(Workspace.id == workspace_id).with_for_update()
+        select(Workspace.id)
+        .where(Workspace.id == workspace_id)
+        .with_for_update(key_share=True)
     )
 
 
