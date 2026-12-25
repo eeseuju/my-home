@@ -18,7 +18,7 @@ from langgraph.types import Command, interrupt
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from sqlalchemy.orm import Session
 
-from globee.core import outbox, store
+from globee.core import outbox, settings, store
 from globee.core.affinity import SEOUL, score
 from globee.core.connections import in_globe
 from globee.core.contract import (
@@ -454,11 +454,24 @@ class Runner:
             log.error("친밀도를 올리지 못했습니다 (%s)", type(error).__name__)
 
     def affinity_rule(self, installation: AgentInstallation) -> AgentConfig:
-        """이 설치의 친밀도 설정. 저장한 설정이 틀리면 그 에이전트의 기본값."""
+        """이 설치의 친밀도 설정. 설치 설정 > 요정이 따로 정한 값 > 관리자 기본값 순이다.
+
+        저장한 설정이 틀리면 뒤의 것으로 넘어간다.
+        """
         model = getattr(
             self.agents.get(installation.agent), "config_model", AgentConfig
         )
-        for values in (installation.config, {}):
+        with self.db() as session:
+            chosen = settings.value(session, settings.AFFINITY, {})
+        base = AgentConfig.model_fields
+        shared = {
+            name: value
+            for name, value in chosen.items()
+            if name in base
+            and getattr(model, "model_fields", base)[name].default == base[name].default
+        }
+        own = installation.config
+        for values in ({**shared, **own}, own, shared, {}):
             try:
                 loaded = model(**values)
             except Exception as error:

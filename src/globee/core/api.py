@@ -23,12 +23,14 @@ from pydantic import (
     StrictBool,
     StrictInt,
     StringConstraints,
+    model_validator,
 )
 from sqlalchemy.exc import DataError
 
-from globee.core import settings, store
+from globee.core import settings, store, words
 from globee.core.affinity import MAX_SCORE
 from globee.core.auth import CheckToken, LoginUnavailable
+from globee.core.contract import AgentConfig
 from globee.core.errors import InvalidInput
 from globee.core.models import AgentInstallation, Memo, Run
 from globee.core.runner import (
@@ -87,6 +89,21 @@ class AgentChange(BaseModel):
     config: dict = Field(default_factory=dict)  # 바꿀 칸만
 
 
+class AffinityDefaults(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # 다섯 칸을 함께 보낸다
+
+    affinity_points: StrictInt
+    affinity_first_day: StrictInt
+    affinity_first_loss: StrictInt
+    affinity_second_day: StrictInt
+    affinity_second_loss: StrictInt
+
+    @model_validator(mode="after")
+    def _same_limits_as_agents(self) -> "AffinityDefaults":
+        AgentConfig(**dict(self))
+        return self
+
+
 class SettingsChange(BaseModel):
     model_config = ConfigDict(extra="forbid")  # 보낸 것만 바꾼다
 
@@ -95,6 +112,13 @@ class SettingsChange(BaseModel):
         Annotated[StrictInt, Field(ge=0, le=settings.MAX_DAILY_LLM_LIMIT)] | None
     ) = None
     starter_agents: Annotated[list[str], Field(min_length=1)] | None = None
+    affinity: AffinityDefaults | None = None
+    words: dict[str, str | None] | None = None  # null이면 기본 글로
+    # OpenAI 모델 이름 모양만 본다. 빈 글이면 .env의 값으로 돌아간다
+    llm_model: (
+        Annotated[str, StringConstraints(pattern=r"^([a-z][A-Za-z0-9._:-]{1,63})?$")]
+        | None
+    ) = None
 
 
 class NewMemo(BaseModel):
@@ -254,6 +278,11 @@ def create_app(
             settings.AUTO_CREATE_GLOBE: auto_create,
             settings.DAILY_LLM_LIMIT: settings.DEFAULT_DAILY_LLM_LIMIT,
             settings.STARTER_AGENTS: list(starter),
+            settings.AFFINITY: AgentConfig().model_dump(
+                include=set(AffinityDefaults.model_fields)
+            ),
+            settings.WORDS: {},
+            settings.LLM_MODEL: os.environ.get("LLM_MODEL", ""),
         }
         shown = {}
         for name, default in defaults.items():
@@ -266,6 +295,10 @@ def create_app(
             }
         shown[settings.STARTER_AGENTS]["value"] = list(chosen_starter(session))
         shown[settings.STARTER_AGENTS]["choices"] = list(starter)
+        shown[settings.WORDS]["default"] = words.DEFAULTS
+        shown[settings.LLM_MODEL]["value"] = (
+            shown[settings.LLM_MODEL]["value"] or defaults[settings.LLM_MODEL]
+        )
         return shown
 
     @app.get("/admin/settings")
@@ -283,6 +316,19 @@ def create_app(
                 dict.fromkeys(new[settings.STARTER_AGENTS])
             )
         with runner.db() as session:
+            if settings.WORDS in new:
+                merged = settings.value(session, settings.WORDS, {})
+                for key, text in (body.words or {}).items():
+                    if key not in words.DEFAULTS:
+                        raise InvalidInput(f"없는 문구예요: {key}")
+                    if text is None:
+                        merged = {k: v for k, v in merged.items() if k != key}
+                        continue
+                    try:
+                        merged = {**merged, key: words.check(key, text)}
+                    except ValueError as error:
+                        raise InvalidInput(str(error)) from None
+                new[settings.WORDS] = merged
             for name, value in new.items():
                 settings.change(session, name, value, me)
             return show_settings(session)
@@ -301,6 +347,9 @@ def create_app(
         if agent:
             try:  # 직접 정하지 않은 칸은 기본값으로 채워 보여 준다
                 config = check_config(agent, config).model_dump(mode="json")
+                rule = runner.affinity_rule(row)  # 관리자 기본값까지 반영한 값
+                shared = rule.model_dump(include=set(AffinityDefaults.model_fields))
+                config |= {k: v for k, v in shared.items() if k in config}
             except InvalidInput:  # 꼭 필요한 설정을 아직 안 넣었다
                 pass
         return {

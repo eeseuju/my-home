@@ -7,12 +7,19 @@ from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
 from globee.adapters.llm import OpenAILLM
-from globee.core import connections, quota, settings
+from globee.core import connections, quota, settings, words
 from globee.core.api import create_app
 from globee.core.auth import fixed_token
-from globee.core.models import LlmUsage, SettingChange, Workspace
+from globee.core.errors import InvalidInput
+from globee.core.models import (
+    AgentInstallation,
+    LlmUsage,
+    SettingChange,
+    Workspace,
+)
 from globee.core.quota import QuotaExceeded
 from globee.core.runner import Runner
+from globee.core.states import RunStatus
 from tests.fake_agent import FakeAgent
 
 TOKEN = "t" * 32
@@ -142,3 +149,82 @@ def test_over_the_limit_the_ai_is_not_called(session, db):
         pytest.raises(QuotaExceeded),
     ):
         llm.extract("지시", "글", Probe)
+
+
+AFFINITY = {
+    "affinity_points": 3,
+    "affinity_first_day": 4,
+    "affinity_first_loss": 1,
+    "affinity_second_day": 9,
+    "affinity_second_loss": 2,
+}
+
+
+def test_affinity_defaults_yield_to_installation(client, session, install, db):
+    assert change(client, affinity=AFFINITY).status_code == 200
+    runner = Runner([FakeAgent()], db=db)
+    row = session.get(AgentInstallation, install())
+    assert runner.affinity_rule(row).affinity_points == 3
+    row.config = {"affinity_points": 7}
+    rule = runner.affinity_rule(row)
+    assert (rule.affinity_points, rule.affinity_first_day) == (7, 4)
+    row.config = {"affinity_first_day": 20, "affinity_second_day": 30}
+    rule = runner.affinity_rule(row)
+    assert (rule.affinity_first_day, rule.affinity_points) == (20, 3)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"affinity": {**AFFINITY, "affinity_points": 0}},
+        {"affinity": {**AFFINITY, "affinity_second_day": 4}},
+        {"affinity": {"affinity_points": 3}},
+        {"words": {"NOPE": "x"}},
+        {"words": {"ACCEPTED": " "}},
+        {"words": {"ACCEPTED": "{token}"}},
+        {"words": {"MARKET_AGAIN": "다시 해 주세요"}},
+        {"llm_model": "no spaces"},
+    ],
+)
+def test_bad_new_values_are_refused(client, session, body):
+    assert change(client, **body).status_code == 422
+    assert session.query(SettingChange).count() == 0
+
+
+def test_words_change_and_reset(client, session):
+    try:
+        change(client, words={"ACCEPTED": "받았어요", "RESULT.FAILED": "못 했어요"})
+        change(client, words={"BOT_OFF": "(꺼짐)"})
+        words.load(session)
+        assert words.ACCEPTED == "받았어요"
+        assert words.RESULT[RunStatus.FAILED] == "못 했어요"
+        assert words.BOT_OFF == " (꺼짐)"  # 앞 공백은 지킨다
+        change(client, words={"ACCEPTED": None})
+        words.load(session)
+        assert words.ACCEPTED == words.DEFAULTS["ACCEPTED"]
+        assert words.BOT_OFF == " (꺼짐)"
+    finally:
+        words.apply({})
+
+
+def test_model_name_is_used(client, session, db, monkeypatch):
+    monkeypatch.setenv("LLM_MODEL", "env-model")
+    shown = client("boss").get("/admin/settings").json()["llm_model"]
+    assert shown["value"] == "env-model"
+    changed = change(client, llm_model="gpt-next").json()["llm_model"]
+    assert changed["value"] == "gpt-next"
+    sent = []
+
+    class Http:
+        def post(self, *args, **kwargs):
+            sent.append(kwargs["json"]["model"])
+            raise InvalidInput("그만")
+
+    llm = OpenAILLM(Http(), "key", "env-model")
+    with (
+        connections.in_globe(db, globe_of(session, "demo-user")),
+        pytest.raises(InvalidInput),
+    ):
+        llm.extract("지시", "글", Probe)
+    assert sent == ["gpt-next"]
+    assert change(client, llm_model="").json()["llm_model"]["value"] == "env-model"

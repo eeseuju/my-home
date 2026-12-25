@@ -23,6 +23,10 @@ DayLoss = Annotated[int, Field(ge=0, le=MAX_SCORE)]  # 하루에 깎는 점수. 
 _HHMM = r"([01]\d|2[0-3]):[0-5]\d"
 
 
+# 물어보느라 건너뛴 실행의 skip_reason. 알림 문구가 "진행하지 않았어요"가 되지 않게 구분한다
+ASKING = "알려 주실 것이 있어요"
+
+
 class AgentConfig(BaseModel):
     """모든 에이전트 설정의 공통 칸. config_model이 물려받는다."""
 

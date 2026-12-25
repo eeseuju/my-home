@@ -10,6 +10,9 @@ from globee.core.models import SettingChange
 AUTO_CREATE_GLOBE = "auto_create_globe"
 DAILY_LLM_LIMIT = "daily_llm_limit"
 STARTER_AGENTS = "starter_agents"
+AFFINITY = "affinity"  # AgentConfig의 affinity_ 칸 전부
+WORDS = "words"  # {문구 이름: 바꾼 글}
+LLM_MODEL = "llm_model"  # 빈 글이면 .env의 LLM_MODEL
 # 주인이 아닌 사람 한 명의 하루 AI 호출. 비용이 주인의 키로 나가서 작게 잡았다
 DEFAULT_DAILY_LLM_LIMIT = 20
 MAX_DAILY_LLM_LIMIT = 1000
