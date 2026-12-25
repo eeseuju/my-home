@@ -216,7 +216,9 @@ def test_rejection_removes_the_record(server, discord, db, marker, status):
         discord.post(DATA, marker)
     assert record(db, marker) is None
     assert discord.find(marker) is None
-    assert discord.post(DATA, marker) == "msg1"  # 올라간 적이 없으니 다시 보낼 수 있다
+    assert (
+        discord.post(DATA, marker) == "wh123:msg1"
+    )  # 올라간 적이 없으니 다시 보낼 수 있다
 
 
 def test_save_failure_does_not_post_twice(server, db, marker):
@@ -433,6 +435,7 @@ def test_clear_answer_is_not_read_again(server, discord, waits, status):
 
 
 CHANNEL = "https://discord.com/api/v10/channels/42"
+OTHER = "https://discord.com/api/v10/channels/43"
 
 
 def use_bot(monkeypatch, token="fake.bot-token", channel="42"):
@@ -457,7 +460,8 @@ def test_bot_posts_finds_and_undoes(monkeypatch, server, db, marker):
     assert bot.find(marker) == message_id and bot.exists(message_id)
     bot.delete(message_id)
     assert not bot.exists(message_id)
-    one = f"{CHANNEL}/messages/{message_id}"
+    assert message_id == "ch42:msg1"
+    one = f"{CHANNEL}/messages/msg1"
     assert urls == [
         ("POST", f"{CHANNEL}/messages"),
         ("GET", one),
@@ -483,3 +487,69 @@ def test_without_bot_the_webhook_is_used(monkeypatch, setting):
     monkeypatch.setenv("DISCORD_WEBHOOK_FRIDGE", URL)
     found = open_discord("fridge")
     assert found.post_url == URL and "Authorization" not in found.session.headers
+
+
+@pytest.fixture
+def places(monkeypatch, db):
+    """웹훅과 채널마다 따로 글을 가진 가짜. open_discord가 만드는 접속을 바꿔 낀다."""
+    found = {URL: FakeDiscord(), CHANNEL: FakeDiscord(), OTHER: FakeDiscord()}
+
+    def request(method, url, **more):
+        base = next(b for b in found if url == b or url.startswith(f"{b}/"))
+        return found[base].request(method, url, **more)
+
+    monkeypatch.setattr(
+        "globee.adapters.discord.Session",
+        lambda: SimpleNamespace(headers={}, request=request),
+    )
+
+    def opened(bot_channel="", webhook=True):
+        use_bot(monkeypatch, token="fake.bot-token" if bot_channel else "")
+        monkeypatch.setenv("DISCORD_CHANNEL_ID", bot_channel)
+        if webhook:
+            monkeypatch.setenv("DISCORD_WEBHOOK_FRIDGE", URL)
+        client = open_discord("fridge")
+        client.db = db
+        return client
+
+    return SimpleNamespace(at=found, opened=opened)
+
+
+def test_webhook_post_is_checked_and_deleted_after_bot_is_set(places, marker):
+    posted = places.opened().post(DATA, marker)
+    bot = places.opened("42")
+    assert bot.find(marker) == posted and bot.exists(posted)
+    bot.delete(posted)
+    assert places.at[URL].messages == {} and places.at[CHANNEL].sent == []
+
+
+def test_bot_post_is_found_after_the_channel_changes(places, marker):
+    posted = places.opened("42").post(DATA, marker)
+    for later in (places.opened("43"), places.opened("43", webhook=False)):
+        assert later.exists(posted)
+    later.delete(posted)
+    assert places.at[CHANNEL].messages == {}
+
+
+@pytest.mark.parametrize(
+    ("first", "then"),
+    [
+        ({}, {"bot_channel": "42", "webhook": False}),  # 웹훅 주소를 뺐다
+        ({"bot_channel": "42"}, {}),  # 봇을 뺐다
+    ],
+)
+def test_unreachable_post_is_not_called_missing(places, marker, first, then):
+    posted = places.opened(**first).post(DATA, marker)
+    later = places.opened(**then)
+    with pytest.raises(LookupUnavailable):
+        later.exists(posted)
+    with pytest.raises(RejectedError):
+        later.delete(posted)
+    assert sum(len(one.messages) for one in places.at.values()) == 1
+
+
+def test_old_record_without_place_goes_to_the_webhook(places, marker):
+    places.opened().post(DATA, marker)  # 가짜 웹훅에 msg1이 생긴다
+    assert places.opened("42").exists("msg1")
+    with pytest.raises(LookupUnavailable):
+        places.opened("42", webhook=False).exists("msg1")

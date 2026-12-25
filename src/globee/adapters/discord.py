@@ -69,6 +69,12 @@ class Discord:
         self.url = webhook_url.rstrip("/")
         self.post_url = self.url + post_path
         self.db = db
+        parts = self.url.split("/")
+        self.bot = bool(post_path)
+        # 저장하는 글 ID 앞에 적는 "올린 곳". 채널 번호나 웹훅 번호라 비밀이 아니다
+        self.place = f"ch{parts[-1]}" if self.bot else f"wh{parts[-2]}"
+        # 웹훅으로 올린 글을 찾을 때 쓴다. 봇이면 open_discord가 넣어 준다
+        self.webhook: Discord | None = None if self.bot else self
 
     def post(self, data: dict, marker: str) -> str:
         """data: content"""
@@ -109,6 +115,7 @@ class Discord:
         message_id = _message_id(response)
         if message_id is None:
             raise ResultUnknownError(unknown)
+        message_id = f"{self.place}:{message_id}"
 
         try:
             with self.db() as db:
@@ -150,11 +157,32 @@ class Discord:
             raise LookupUnavailable("글이 올라갔는지 확인할 수 없습니다")
         return post.message_id
 
+    def _at(self, external_id: str) -> "tuple[Discord, str] | None":
+        """그 글을 올린 쪽과 글 주소. 지금 설정으로 닿을 수 없으면 None.
+
+        다른 곳에 물으면 "없는 글"이라고 답해서, 지운 것으로 잘못 알게 된다.
+        """
+        place, _, message_id = external_id.rpartition(":")
+        if not place:  # 올린 곳을 적기 전의 글은 웹훅이 올렸다
+            found = self.webhook
+        else:
+            known = (self, self.webhook)
+            found = next((d for d in known if d and d.place == place), None)
+            if found is None and self.bot and place.startswith("ch"):  # 채널을 바꿨다
+                url = f"{BOT_API}/{place[2:]}"
+                found = Discord(self.session, url, self.db, "/messages")
+        if found is None:
+            return None
+        return found, f"{found.url}/messages/{message_id}"
+
     def exists(self, external_id: str) -> bool:
-        url = f"{self.url}/messages/{external_id}"
+        at = self._at(external_id)
+        if at is None:
+            raise LookupUnavailable("어디에 올린 글인지 몰라 확인하지 못했습니다")
+        client, url = at
 
         def once() -> Response:
-            response = self._send("GET", url, READ_TIMEOUT)
+            response = client._send("GET", url, READ_TIMEOUT)
             if response is None or response.status_code == 429:
                 raise RetryableError("Discord를 조회할 수 없습니다")
             return response
@@ -170,8 +198,11 @@ class Discord:
         return True
 
     def delete(self, external_id: str) -> None:
-        url = f"{self.url}/messages/{external_id}"
-        response = self._send("DELETE", url, WRITE_TIMEOUT)
+        at = self._at(external_id)
+        if at is None:
+            raise RejectedError("어디에 올린 글인지 몰라 지우지 못했습니다")
+        client, url = at
+        response = client._send("DELETE", url, WRITE_TIMEOUT)
         if response is None:
             raise ResultUnknownError("글이 지워졌는지 알 수 없습니다")
         if response.status_code != 204 and not _is_missing_message(response):
@@ -223,6 +254,9 @@ def _is_missing_message(response: Response) -> bool:
 def open_discord(name: str) -> Discord:
     """DISCORD_BOT_TOKEN과 DISCORD_CHANNEL_ID가 있으면 봇이 그 채널에 올린다.
     없으면 name(dog, fridge...)의 DISCORD_WEBHOOK_<NAME>을 읽는다."""
+    key = f"DISCORD_WEBHOOK_{name.upper()}"
+    url = os.environ.get(key, "")
+    webhook = Discord(Session(), url) if WEBHOOK_URL.fullmatch(url) else None
     token = os.environ.get("DISCORD_BOT_TOKEN", "")
     channel = os.environ.get("DISCORD_CHANNEL_ID", "")
     # .env.example의 예시 값은 없는 것으로 본다
@@ -236,11 +270,9 @@ def open_discord(name: str) -> Discord:
         session.headers.update(
             {"Authorization": f"Bot {token}", "User-Agent": USER_AGENT}
         )
-        # shortcut: 웹훅으로 올린 글을 봇으로 바꾼 뒤 되돌리면 채널이 다를 때
-        # "이미 없음"으로 본다, 실행 중에 바꿔야 하면 message_posts에 채널을 적는다
-        return Discord(session, f"{BOT_API}/{channel}", post_path="/messages")
-    key = f"DISCORD_WEBHOOK_{name.upper()}"
-    url = os.environ.get(key, "")
-    if not WEBHOOK_URL.fullmatch(url):  # 보내기 전에 막아야 "결과 모름"이 되지 않는다
+        bot = Discord(session, f"{BOT_API}/{channel}", post_path="/messages")
+        bot.webhook = webhook  # 봇으로 바꾸기 전에 올린 글을 확인하고 지운다
+        return bot
+    if webhook is None:  # 보내기 전에 막아야 "결과 모름"이 되지 않는다
         raise RejectedError(f"{key}가 없거나 Discord 웹훅 주소가 아닙니다")
-    return Discord(Session(), url)
+    return webhook
