@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from datetime import datetime, timedelta
+from statistics import median
 from typing import Any, TypedDict
 from uuid import UUID
 
@@ -14,19 +15,26 @@ from sqlalchemy.orm import Session
 
 from globee.adapters.google_calendar import GoogleCalendar, open_calendar
 from globee.adapters.llm import OpenAILLM, open_llm
-from globee.agents.dog.models import DogListing
+from globee.adapters.public_data import TRADE_APIS, PublicData, open_public_data
+from globee.agents.dog.models import DogCheck, DogListing
 from globee.agents.dog.rules import (
+    HISTORY,
     SEOUL,
+    UNKNOWN,
     check_info,
+    comparables,
     dong_address,
     hide_phones,
     judge_ratio,
     keep_grounded,
     listing_key,
+    pick_lot,
     skip_reason,
+    split_address,
     visit_time,
 )
 from globee.agents.dog.schema import ListingInfo
+from globee.agents.dog.trades import load_trades
 from globee.core.contract import (
     Action,
     AgentConfig,
@@ -61,7 +69,6 @@ _THIS_ATTEMPT = (  # 매물의 이번 시도로 만든 실행
 class DogConfig(AgentConfig):
     danger_ratio_pct: int = Field(default=80, ge=60, le=80)  # 더 엄격하게만
     caution_ratio_pct: int = Field(default=70, ge=50, le=70)
-    min_comparables: int = Field(default=3, ge=3, le=10)
     visit_minutes: int = Field(default=60, ge=30, le=180)
 
     @model_validator(mode="after")
@@ -77,6 +84,8 @@ class DogState(TypedDict, total=False):
     skip_reason: str | None  # 있으면 검사하지 않고 끝낸다
     grade: str
     ratio: float | None
+    # 시세 근거. 못 구했으면 reason만 있다. 이 칸이 생기기 전 실행에는 없다
+    verdict: dict
     start: str
     end: str
     # 방문 시간에 다른 일정이 있는지. 확인하지 못했으면 None.
@@ -98,9 +107,11 @@ class DogAgent:
         calendar: Callable[[], GoogleCalendar] = open_calendar,
         db: Callable[[], AbstractContextManager[Session]] = transaction,
         llm: Callable[[], OpenAILLM] = open_llm,
+        public: Callable[[], PublicData] = open_public_data,
     ) -> None:
         self.calendar = calendar
         self.llm = llm
+        self.public = public
         self.db = db
 
     def accept(self, ctx: PlatformContext, payload: dict) -> str:
@@ -161,6 +172,84 @@ class DogAgent:
     def business_key(self, item: dict) -> str:
         return item["business_key"]
 
+    def _price(self, ctx: PlatformContext, business_key: str, info: dict) -> dict:
+        """추정 시세(만원)와 근거. 못 구하면 이유만. 조회 장애는 예외로 FAILED가 된다."""
+        house_type, area = info["house_type"], info["area_m2"]
+        if house_type not in TRADE_APIS:
+            return {"reason": "아파트, 연립·다세대, 오피스텔만 시세를 구해요."}
+        if area is None:
+            return {"reason": "글에서 전용면적을 찾지 못했어요."}
+        if split_address(info["address"]) is None:
+            return {"reason": "주소에 번지나 건물번호가 없어요."}
+        public = self.public()
+        lot = pick_lot(info["address"], *public.search_address(info["address"]))
+        if lot is None:
+            return {"reason": "주소를 한 곳으로 정하지 못했어요."}
+        lawd_cd = lot["admCd"][:5]
+        main, sub = int(lot["lnbrMnnm"]), int(lot["lnbrSlno"])
+        mountain = lot["mtYn"] == "1"
+        jibun = ("산" if mountain else "") + (f"{main}-{sub}" if sub else f"{main}")
+        with self.db() as session:
+            received = session.scalars(
+                select(DogListing.created_at).filter_by(
+                    installation_id=UUID(ctx.installation_id),
+                    business_key=business_key,
+                )
+            ).one()
+        day = received.astimezone(SEOUL).date()
+        trades = load_trades(
+            self.db,
+            public,
+            house_type,
+            lawd_cd,
+            day - HISTORY,
+            day,
+            datetime.now(SEOUL),
+        )
+        dong = " ".join(filter(None, (lot["emdNm"], lot.get("liNm"))))
+        units, scope = comparables(trades, day, house_type, dong, jibun, area, None)
+        # 건축연도는 동 단계에서만 쓴다. 같은 지번으로 구해지면 대장을 부르지 않는다
+        if scope is None and house_type == "연립다세대":
+            found = public.buildings(lawd_cd, lot["admCd"][5:], mountain, main, sub)
+            years = {b["built"] for b in found if b["main"] and b["built"]}
+            if len(years) != 1:
+                return {"reason": "건축물대장에서 건축연도를 확인하지 못했어요."}
+            units, scope = comparables(
+                trades, day, house_type, dong, jibun, area, years.pop()
+            )
+        if scope is None:
+            return {"reason": "비교할 만한 거래가 부족해요."}
+        return {
+            "price": round(median(units) * area),
+            "count": len(units),
+            "scope": scope,
+        }
+
+    def _save_check(self, ctx: PlatformContext, item: dict, **result: Any) -> None:
+        """이번 실행의 검사 결과를 남긴다. 노드가 다시 돌면 같은 줄을 고쳐 쓴다."""
+        with self.db() as session:
+            run_id, listing_id = session.execute(
+                select(Run.id, DogListing.id)
+                .join(
+                    DogListing,
+                    (DogListing.installation_id == Run.installation_id)
+                    & (DogListing.business_key == Run.business_key),
+                )
+                .where(
+                    Run.installation_id == UUID(ctx.installation_id),
+                    Run.business_key == item["business_key"],
+                    Run.attempt == item["attempt"],
+                )
+            ).one()
+            session.merge(
+                DogCheck(
+                    run_id=run_id,
+                    installation_id=UUID(ctx.installation_id),
+                    listing_id=listing_id,
+                    **result,
+                )
+            )
+
     def build_graph(self, ctx: PlatformContext) -> StateGraph:
         config: DogConfig = ctx.config
 
@@ -196,22 +285,36 @@ class DogAgent:
             )
             if start <= datetime.now(SEOUL):
                 raise RejectedError("방문 시각이 이미 지났습니다")
-            grade, ratio = judge_ratio(
-                state["info"]["deposit_manwon"],
-                [],  # shortcut: 비교 거래가 없어 항상 ⚪. U11(실거래가)에서 채운다
-                same_lot=False,
-                danger=config.danger_ratio_pct,
-                caution=config.caution_ratio_pct,
-                minimum=config.min_comparables,
-            )
+            info = state["info"]
+            verdict = self._price(ctx, state["item"]["business_key"], info)
+            grade, ratio = UNKNOWN, None
+            if "price" in verdict:
+                grade, ratio, low, high, reason = judge_ratio(
+                    info["deposit_manwon"],
+                    verdict["price"],
+                    verdict["scope"],
+                    danger=config.danger_ratio_pct,
+                    caution=config.caution_ratio_pct,
+                )
+                verdict |= {"low": low, "high": high, "reason": reason}
             end = start + timedelta(minutes=config.visit_minutes)
             try:
                 overlap = bool(self.calendar().busy(start, end))
             except LookupUnavailable:  # 판정은 보여 준다. 만들기 직전에 다시 확인한다
                 overlap = None
+            # 승인하기 전에 남긴다. 거절해도 결과는 다시 볼 수 있다
+            self._save_check(
+                ctx,
+                state["item"],
+                grade=grade,
+                ratio=ratio,
+                info=info,
+                verdict=verdict,
+            )
             return {
                 "grade": grade,
                 "ratio": ratio,
+                "verdict": verdict,
                 "start": start.isoformat(),
                 "end": end.isoformat(),
                 "overlap": overlap,
@@ -271,15 +374,26 @@ class DogAgent:
             f" · 전용면적 {'모름' if area is None else f'{area:g}㎡'}"
             f" · 층 {'모름' if floor is None else floor}"
         )
-        ratio = state["ratio"]
+        # 이 칸이 생기기 전에 승인을 기다리던 실행에는 값이 없다
+        verdict = state.get("verdict") or {}
+        note = verdict.get("reason")
+        if "price" in verdict:
+            same = "같은 지번(같은 건물)" if verdict["scope"] == "lot" else "같은 동"
+            basis = (
+                f"{same} 거래 {verdict['count']}건의 시세 가운데 값 "
+                f"{verdict['price']:,}만 원 · 전세가율 {state['ratio']}%"
+                f" (오차 범위 {verdict['low']}~{verdict['high']}%)"
+            )
+        else:
+            basis = f"전세가율을 계산하지 못했어요. {note or ''}".strip()
+            note = None
         return ApprovalCard(
             title=f"{state['grade']} · {dong_address(info['address'])} · 전세 {deposit}",
             summary=[
                 read,
-                "전세가율을 계산하지 못했어요. 실거래가를 아직 연결하지 않았어요"
-                if ratio is None
-                else f"전세가율 {ratio}%",
-                "참고용이며 법률 판단이 아니에요",
+                basis,
+                (f"{note} " if note else "")
+                + "실거래가로 추정한 참고용이며 법률 판단이 아니에요",
             ],
             planned=planned,
             approve_label="그래도 보러 간다",

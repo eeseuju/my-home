@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 import pytest
 
@@ -7,15 +7,17 @@ from globee.agents.dog.rules import (
     CLEAR,
     DANGER,
     SEOUL,
-    UNKNOWN,
     amounts,
     check_info,
+    comparables,
     dong_address,
     hide_phones,
     judge_ratio,
     keep_grounded,
     listing_key,
+    pick_lot,
     skip_reason,
+    split_address,
     visit_time,
 )
 from globee.agents.dog.schema import ListingInfo
@@ -24,24 +26,96 @@ TEXT = "OO동 123-4 OO빌라 3층 투룸, 전용 49㎡, 전세 2억 9천"
 
 
 @pytest.mark.parametrize(
-    ("deposit", "grade"),
-    [(6999, CLEAR), (7000, CAUTION), (7999, CAUTION), (8000, DANGER)],
+    ("deposit", "scope", "grade"),
+    [
+        (5800, "lot", CLEAR),  # 범위 위쪽 69.9%
+        (5810, "lot", CAUTION),  # 점은 58%지만 범위 위쪽이 70%
+        (6999, "lot", CAUTION),
+        (7000, "lot", CAUTION),
+        (7999, "lot", CAUTION),
+        (8000, "lot", DANGER),
+        (3000, "dong", CAUTION),  # 같은 동 시세로는 🟢를 주지 않는다
+        (8000, "dong", DANGER),
+    ],
 )
-def test_grade_changes_exactly_at_the_line(deposit, grade):
-    assert judge_ratio(deposit, [10000] * 3, same_lot=True)[0] == grade
+def test_grade_changes_exactly_at_the_line(deposit, scope, grade):
+    assert judge_ratio(deposit, 10000, scope)[0] == grade
 
 
-def test_rounding_does_not_change_grade():
-    assert judge_ratio(79999, [100000] * 3, same_lot=True) == (CAUTION, 80.0)
+def test_ratio_has_a_range_and_rounding_does_not_change_grade():
+    assert judge_ratio(79999, 100000, "lot")[:4] == (CAUTION, 80.0, 68.4, 96.4)
+    assert judge_ratio(5000, 10000, "dong")[1:4] == (50.0, 38.2, 72.5)
 
 
-def test_unsure_is_never_clear():
-    assert judge_ratio(1000, [10000] * 2, same_lot=True) == (UNKNOWN, None)
-    assert judge_ratio(1000, [10000] * 3, same_lot=False)[0] == CAUTION
+RECEIVED = date(2026, 12, 24)
 
 
-def test_one_strange_price_does_not_change_ratio():
-    assert judge_ratio(9000, [10000, 10000, 90000], same_lot=True) == (DANGER, 90.0)
+def deal(price=10000, jibun="1", area=50.0, built=2000, days=60, **extra):
+    day = (RECEIVED - timedelta(days=days)).isoformat()
+    base = dict(day=day, dong="d", jibun=jibun, area=area, price=price, built=built)
+    return base | dict(direct=False, cancelled=False) | extra
+
+
+def find(trades, house_type="연립다세대", built=2000):
+    return comparables(trades, RECEIVED, house_type, "d", "1", 50.0, built)
+
+
+def test_cancelled_direct_old_and_future_trades_are_not_used():
+    bad = [
+        deal(cancelled=True),
+        deal(direct=True),
+        deal(days=731),
+        deal(days=-1),
+        deal(dong="other"),
+    ]
+    assert find(bad) == ([], None)
+    assert find([*bad, deal(days=730)]) == ([200.0], "lot")
+
+
+def test_villa_uses_same_lot_first_then_similar_buildings_in_dong():
+    near = [deal(jibun="2", built=y) for y in (1995, 2000, 2005)]
+    assert find([deal(area=60.0, price=12000), *near]) == ([200.0], "lot")
+    assert find([deal(area=61.0), *near]) == ([200.0] * 3, "dong")
+    assert find(near[:2]) == ([], None)
+    assert find([*near[:2], deal(jibun="2", built=2006)]) == ([], None)
+    assert find([*near[:2], deal(jibun="2", area=56.0)]) == ([], None)
+    assert find(near, built=None) == ([], None)
+
+
+@pytest.mark.parametrize("house_type", ["아파트", "오피스텔"])
+def test_apartment_needs_three_on_the_same_lot(house_type):
+    lot = [deal(area=55.0)] * 3
+    assert find(lot, house_type)[1] == "lot"
+    assert find(lot[:2] + [deal(jibun="2")] * 5, house_type) == ([], None)
+    assert find([deal(area=56.0)] * 3, house_type) == ([], None)
+
+
+@pytest.mark.parametrize(
+    ("address", "found"),
+    [
+        ("서울 강동구 천호동 331-18", ("331-18", "lot", False)),
+        ("성산동123-4번지", ("123-4", "lot", False)),
+        ("OO읍 OO리 산 12-3", ("12-3", "lot", True)),
+        ("월드컵북로12길 3", ("3", "road", False)),
+        ("서울 마포구 성산동", None),
+        ("역삼1동", None),
+        ("월드컵북로12길", None),
+    ],
+)
+def test_split_address(address, found):
+    assert split_address(address) == found
+
+
+def test_address_must_point_to_one_lot():
+    lot = dict(admCd="1", mtYn="0", lnbrMnnm="12", lnbrSlno="0")
+    lot |= dict(buldMnnm="7", buldSlno="0")
+    other = lot | dict(admCd="2")
+    assert pick_lot("OO동 12", [lot, lot | dict(buldMnnm="9")], 2)
+    assert pick_lot("OO로 7", [lot], 1) == lot
+    assert pick_lot("OO동 12", [lot, other], 2) is None
+    assert pick_lot("OO동 1", [lot], 1) is None  # 검색이 다른 번지를 돌려줬다
+    assert pick_lot("OO동 산 12", [lot], 1) is None
+    assert pick_lot("OO동 12", [lot], 200) is None  # 다 받지 못했다
 
 
 def test_spaces_do_not_make_new_listing():
@@ -329,7 +403,7 @@ def test_written_floor_is_kept(text, floor):
 
 
 @pytest.mark.parametrize(
-    ("text", "floor"), [("301호", 3), ("지하 2층", 2), ("고층", 10)]
+    ("text", "floor"), [("301호", 3), ("지하 2층", 2), ("고층", 10), ("3/5층", 5)]
 )
 def test_unwritten_floor_is_emptied(text, floor):
     assert keep_grounded(text, ListingInfo(floor=floor)).floor is None

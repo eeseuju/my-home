@@ -120,7 +120,7 @@ Everyday chores are scattered across many apps. Checking a single jeonse listing
 | core: web API (globe list, intake, run list, approval card, approval decision) | ✅ Done (login with one test token; 403 if you do not own the globe) |
 | Google Calendar adapter | ✅ Done |
 | CI (Ruff, import direction check, pytest with coverage, Gitleaks) | ✅ Done |
-| Jeonse Fraud Detector (read listing → approval → calendar event; verdict is ⚪ until trade prices are connected) | 🚧 In progress |
+| Jeonse Fraud Detector (read listing → jeonse ratio from actual trade prices → approval → calendar event) | 🚧 In progress |
 | Workout Agent | 🚧 Design done, not implemented |
 | Fridge Keeper | ⏳ Planned |
 | core: automatic undo (in reverse order after a mid-run rejection), stale-run cleanup function | ✅ Done |
@@ -292,7 +292,7 @@ A terminal demo walks the Jeonse Fraud Detector from intake to approval. **It us
 uv run --env-file .env python -m globee.demo "listing text"
 ```
 
-1. It accepts the text and creates a run. An LLM reads the address and deposit (needs `LLM_API_KEY` and `LLM_MODEL` in `.env`). Listings with missing information or monthly rent end as `SKIPPED`, and the verdict stays ⚪ (not enough evidence) until trade prices are connected.
+1. It accepts the text and creates a run. An LLM reads the address and deposit (needs `LLM_API_KEY` and `LLM_MODEL` in `.env`). Listings with missing information or monthly rent end as `SKIPPED`. If the address has a lot or building number, the jeonse ratio is estimated from actual trade prices (needs `DATA_GO_KR_SERVICE_KEY` and `JUSO_CONFM_KEY` in `.env`; the first lookup of a district takes about a minute); otherwise, or with too little evidence, the verdict is ⚪.
 2. It shows the approval card (reasons, and what will be created on approval) and pauses.
 3. Press `y` to create a viewing event in the calendar and re-check it. Press `n` to change nothing.
 4. It prints the final status, the external IDs it created, and the status changes in the audit log.

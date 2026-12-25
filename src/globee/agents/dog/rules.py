@@ -3,8 +3,7 @@
 import hashlib
 import re
 import unicodedata
-from datetime import datetime, timedelta
-from statistics import median
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from globee.agents.dog.schema import ListingInfo
@@ -276,25 +275,98 @@ def skip_reason(info: ListingInfo) -> str | None:
     return None
 
 
+HISTORY = timedelta(days=730)  # 24개월
+# 시세 오차의 80번째 값. 출처: research-plan.md 8번(research/price_error.py)
+PRICE_ERROR = {"lot": 0.17, "dong": 0.31}
+
+
+def split_address(address: str) -> tuple[str, str, bool] | None:
+    """(번호, 종류, 산 여부). 끝에 번지나 건물번호가 없으면 None.
+
+    종류는 도로 이름이 있으면 "road"(건물번호), 없으면 "lot"(지번).
+    """
+    found = re.search(r"(산\s*)?(?<![\d-])(\d+(?:-\d+)?)\s*(?:번지)?[).,]*$", address)
+    if not found:
+        return None
+    names = [name for word in address.split() if (name := _place_name(word))]
+    road = any(name.endswith(("로", "길")) for name in names)
+    return found[2], "road" if road else "lot", bool(found[1])
+
+
+def pick_lot(address: str, results: list[dict], total: int) -> dict | None:
+    """주소 검색 결과가 한 지번으로 모일 때만 그 결과. 아니면 None."""
+    wanted = split_address(address)
+    if wanted is None or total > len(results):
+        return None
+    number, kind, mountain = wanted
+    main, sub = ("buldMnnm", "buldSlno") if kind == "road" else ("lnbrMnnm", "lnbrSlno")
+    lots = {}
+    for r in results:
+        same = number == (r[main] if r[sub] == "0" else f"{r[main]}-{r[sub]}")
+        if same and (kind == "road" or (r["mtYn"] == "1") == mountain):
+            lots[r["admCd"], r["mtYn"], r["lnbrMnnm"], r["lnbrSlno"]] = r
+    return next(iter(lots.values())) if len(lots) == 1 else None
+
+
+def comparables(
+    trades: list[dict],
+    received: date,
+    house_type: str,
+    dong: str,
+    jibun: str,
+    area: float,
+    built: int | None,
+) -> tuple[list[float], str | None]:
+    """(비교 거래의 ㎡당 가격, "lot" 또는 "dong"). 부족하면 ([], None).
+
+    해제 거래와 직거래를 빼고, 접수한 날까지 24개월의 거래만 본다.
+    """
+    pool = [
+        t
+        for t in trades
+        if not t["cancelled"]
+        and not t["direct"]
+        and received - HISTORY <= date.fromisoformat(t["day"]) <= received
+        and t["dong"] == dong
+    ]
+
+    def unit_prices(rows: list[dict], tolerance: float) -> list[float]:
+        limit = area * tolerance + 1e-9
+        return [t["price"] / t["area"] for t in rows if abs(t["area"] - area) <= limit]
+
+    lot = [t for t in pool if t["jibun"] == jibun]
+    if house_type != "연립다세대":  # 아파트·오피스텔은 실험하지 않아 같은 지번만 본다
+        found = unit_prices(lot, 0.10)
+        return (found, "lot") if len(found) >= 3 else ([], None)
+    if found := unit_prices(lot, 0.20):
+        return found, "lot"
+    alike = [t for t in pool if built and t["built"] and abs(t["built"] - built) <= 5]
+    found = unit_prices(alike, 0.10)
+    return (found, "dong") if len(found) >= 3 else ([], None)
+
+
 def judge_ratio(
     deposit: int,
-    prices: list[int],
-    same_lot: bool,
+    price: int,
+    scope: str,
     danger: int = 80,
     caution: int = 70,
-    minimum: int = 3,
-) -> tuple[str, float | None]:
-    """전세가율(보증금 ÷ 비교 거래의 가운데 값)로 (등급, 전세가율 %)을 정한다."""
-    if len(prices) < minimum:
-        return UNKNOWN, None
-    price = median(prices)
-    ratio = round(deposit * 100 / price, 1)  # 보여 주기만 한다
+) -> tuple[str, float, float, float, str | None]:
+    """(등급, 전세가율 %, 범위의 낮은 쪽, 높은 쪽, 🟡인 이유). price는 추정 시세(만원)."""
+    error = PRICE_ERROR[scope]
+    ratio = deposit * 100 / price
+    low, high = ratio / (1 + error), ratio / (1 - error)
+    shown = round(ratio, 1), round(low, 1), round(high, 1)
     # 비교는 반올림하기 전 값으로 한다. 79.99%가 80%로 바뀌면 등급이 달라진다
     if deposit * 100 >= price * danger:
-        return DANGER, ratio
-    if deposit * 100 >= price * caution or not same_lot:
-        return CAUTION, ratio  # 같은 동 시세로만 비교했으면 🟢를 주지 않는다
-    return CLEAR, ratio
+        return DANGER, *shown, None
+    if deposit * 100 >= price * caution:
+        return CAUTION, *shown, None
+    if scope != "lot":
+        return CAUTION, *shown, "같은 동 시세라 정확도가 낮아요."
+    if high >= caution:
+        return CAUTION, *shown, f"오차를 생각하면 {caution}%를 넘을 수 있어요."
+    return CLEAR, *shown, None
 
 
 def visit_time(now: datetime, wanted: datetime | None) -> datetime:
