@@ -1,5 +1,6 @@
 """전세사기 탐지견. 매물을 판정하고, 승인되면 집보기 일정을 만든다."""
 
+import re
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from datetime import datetime, timedelta
@@ -130,6 +131,8 @@ class DogAgent:
     # 대상에는 키와 방문 시각뿐이고 글은 다시 읽는다. 글이 없으면 카드 전에 실패한다
     retry_saved_item = True
     write_payload: dict = {}  # 매물 글
+    typed_answers = True  # 질문의 답은 고르지 않고 적어도 된다
+    has_overview = False  # 현황 글이 없어 `/현황`에 넣지 않는다
     config_model: type[BaseModel] = DogConfig
 
     def __init__(
@@ -581,6 +584,16 @@ class DogAgent:
             approve_label="그래도 보러 간다",
             reject_label="여기서 멈춘다",
         )
+
+    def chat_card(self, card: dict) -> dict:
+        """채팅방에 올릴 승인 카드. 첫 줄의 주소에서 번지를 뺀다."""
+        read, *rest = card["summary"]
+        read = re.sub(
+            r"(?<=주소 ).*?(?=(?:\(직접 입력\))? · 보증금)",
+            lambda found: found[0] if found[0] == "모름" else dong_address(found[0]),
+            read,
+        )
+        return card | {"summary": [read, *rest]}
 
     def overview(self, ctx: PlatformContext) -> list[str]:
         """core는 questions와 overview가 둘 다 있어야 질문을 읽는다(Asks)."""

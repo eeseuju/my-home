@@ -313,6 +313,8 @@ uv run --env-file .env python -m globee.agents.dog 천호동 빌라
 
 지금은 캘린더, Todoist, Discord가 서버에 하나씩만 연결되어 있어서 로그인 계정은 주인 한 명만 만듭니다. 사람마다 따로 연결하는 기능은 아직 없습니다.
 
+Discord 봇(질문과 승인 버튼)은 `uv run --env-file .env python -m globee.bot`으로 켭니다. `DISCORD_BOT_TOKEN`을 넣고 봇을 켜지 않으면 봇 글로브의 승인 요청(전세사기탐지 포함)이 웹훅으로도 오지 않습니다.
+
 ```sh
 uv run --env-file .env uvicorn globee.main:app
 ```

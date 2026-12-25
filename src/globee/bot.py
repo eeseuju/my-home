@@ -296,7 +296,9 @@ def add_commands(bot: Bot) -> None:
         await run(interaction, bot.desk.submit, "fridge", payload)
 
     @bot.tree.command(name="현황", description="요정이 알고 있는 것을 보여줘요")
-    @app_commands.choices(요정=choices(lambda a: isinstance(a, Asks)))
+    @app_commands.choices(
+        요정=choices(lambda a: isinstance(a, Asks) and getattr(a, "has_overview", True))
+    )
     async def overview(
         interaction: discord.Interaction, 요정: app_commands.Choice[str]
     ) -> None:

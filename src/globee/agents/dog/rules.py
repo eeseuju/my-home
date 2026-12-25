@@ -187,8 +187,11 @@ def dong_address(address: str) -> str:
     words: list[str] = []
     for word in address.split():
         if name := _place_name(word):
+            # '123-4천호동'처럼 붙여 쓴 앞 번지. '123길'은 이름이라 남는다
+            name = re.sub(r"^산?(?:\d+-\d+(?:번지)?|\d+번지)", "", name)
             return " ".join([*words, name])
-        words.append(word)
+        if _name_of(word) not in ("", "산"):  # 이름 앞에 적은 번지는 버린다
+            words.append(word)
     return "주소 미확인"
 
 

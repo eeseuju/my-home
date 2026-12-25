@@ -313,6 +313,8 @@ This is the API the web UI will call. When `KEYCLOAK_ISSUER` is set, only access
 
 For now the server has only one Calendar, Todoist, and Discord connection each, so create a login account for the owner only. Per-user connections do not exist yet.
 
+Start the Discord bot (questions and approval buttons) with `uv run --env-file .env python -m globee.bot`. If `DISCORD_BOT_TOKEN` is set but the bot is not running, approval requests for the bot's globe (including the Jeonse Scam Detector) are not sent through webhooks either.
+
 ```sh
 uv run --env-file .env uvicorn globee.main:app
 ```
