@@ -696,6 +696,7 @@ def test_floor_after_square_meters_is_kept(text):
         "전용 36.5㎡ / 3층",
         "36.5m2/3/5층",
         "3/5층",
+        "3/100층",
         "투룸 / 지하 1층",
         "24평 / 남향",
     ],
