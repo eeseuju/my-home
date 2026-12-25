@@ -1,6 +1,7 @@
 import json
 import logging
 from contextlib import nullcontext
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 import pytest
@@ -721,6 +722,11 @@ def _record_of(runner, installation):
     return record
 
 
+def _without_id(record):
+    """기록 글. 무작위 ID에 "123-4" 같은 글자가 섞여 가끔 걸리지 않게 뺀다."""
+    return str(replace(record, id=""))
+
+
 @pytest.mark.parametrize(
     ("use", "grades"),  # 시세가 🔴 🟡 🟢 ⚪일 때의 종합 등급
     [
@@ -752,7 +758,7 @@ def test_price_and_use_make_one_grade(
     [event] = calendar.events.values()
     assert grades[column] in event["title"]
     assert card["summary"][2] in event["description"]
-    assert "123-4" not in event["title"] + event["description"] + str(record)
+    assert "123-4" not in event["title"] + event["description"] + _without_id(record)
 
 
 def test_ledger_text_is_not_kept(session, runner, public, calendar, installation):
@@ -1032,7 +1038,7 @@ def test_answers_are_collected_then_checked_once(
     assert get_run(session, run_id).attempt == 2
     [record] = runner.agents["dog"].records(runner._load(installation)[1])
     assert record.items[-2] == "직접 입력: 주소, 집 종류, 전용면적"
-    assert "123-4" not in str(record)
+    assert "123-4" not in _without_id(record)
     assert runner.decide(run_id, approved=True, by="user-1") == S.SUCCEEDED
     [event] = calendar.events.values()
     assert "123-4" not in event["title"] + event["description"]

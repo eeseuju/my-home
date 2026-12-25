@@ -166,6 +166,8 @@ class DogAgent:
     chat_jobs = {"붙여 넣은 전월세 매물 글 검사하기": {"text": None}}
     typed_answers = True  # 질문의 답은 고르지 않고 적어도 된다
     has_overview = False  # 현황 글이 없어 `/현황`에 넣지 않는다
+    earns_on_decision = True  # 친밀도: 승인 카드에 답하면 오른다
+    affinity_decay = ((7, 5), (14, 10))  # 집은 매일 보지 않아 느리게 떨어진다
     config_model: type[BaseModel] = DogConfig
 
     def __init__(
@@ -232,6 +234,7 @@ class DogAgent:
                     .values(visit_at=visit_at)
                     .execution_options(synchronize_session=False)
                 )
+        ctx.earn("listing", listing_key(text))  # 같은 글은 한 번만 오른다
         return str(listing_id)
 
     def _delete(self, ctx: PlatformContext, payload: dict) -> str:

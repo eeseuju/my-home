@@ -90,6 +90,7 @@ class ForgeAgent:
     # 대상에는 접수 번호뿐이다. 지운 글은 다시 읽지 못해 되살아나지 않는다
     retry_saved_item = True
     has_overview = False  # 현황 글이 없어 `/현황`에 넣지 않는다
+    affinity_decay: tuple = ()  # 힘들지 않아 안 쓴 날에 벌을 주지 않는다
     write_payload: dict = {}  # 일기. 입력 창으로만 받는다(채팅에 말로는 받지 않는다)
     write_command = {
         "name": "일기",
@@ -126,7 +127,9 @@ class ForgeAgent:
             return store.answer(ctx, payload, db=self.db)
         if "report" in payload or "action" in payload:
             return store.manage(ctx, payload, self.db, days=ctx.config.report_days)
-        return store.accept(ctx, payload, db=self.db)
+        accepted_id = store.accept(ctx, payload, db=self.db)
+        ctx.earn("write", f"write:{datetime.now(store.SEOUL):%Y-%m-%d}")  # 하루 한 번
+        return accepted_id
 
     def questions(self, ctx: PlatformContext) -> list[Question]:
         return store.questions(ctx, db=self.db)

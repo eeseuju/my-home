@@ -376,7 +376,7 @@ uv run --env-file .env uvicorn globee.main:app
 | --- | --- |
 | `GET /workspaces` | 내 글로브 목록 |
 | `POST /workspaces` | 글로브 만들기 (이름) |
-| `GET /workspaces/{ws}/agents` | 설치된 에이전트와 설정 |
+| `GET /workspaces/{ws}/agents` | 설치된 에이전트, 설정, 친밀도(`affinity.score` 0~100, `last_active_at`) |
 | `PUT /workspaces/{ws}/agents/{name}` | 에이전트 설치 |
 | `PATCH /workspaces/{ws}/agents/{name}` | 설정 바꾸기, 켜기·끄기 |
 | `POST /workspaces/{ws}/agents/{name}/trigger` | 사용자 입력 접수 |
@@ -387,6 +387,8 @@ uv run --env-file .env uvicorn globee.main:app
 | `GET /workspaces/{ws}/memos?scope=` | 메모(`team` 또는 `mine`), 최신순 |
 | `POST /workspaces/{ws}/memos` | 메모 붙이기(`text` 200자, `color`, `scope`). 종류마다 60개까지 |
 | `DELETE /workspaces/{ws}/memos/{memo_id}` | 메모 떼기 |
+| `GET /workspaces/{ws}/snacks` | 남은 간식. 친밀도가 오르는 일 하나에 1개 |
+| `POST /workspaces/{ws}/agents/{name}/snack` | 간식 하나를 주고 그 요정의 친밀도 올리기 |
 | `GET /workspaces/{ws}/records` | 에이전트들의 기록 카드, 최신순 |
 | `GET /runs/{run_id}` | 실행 상세와 감사로그 |
 | `POST /runs/{run_id}/retry` | 실패·되돌림·만료로 끝난 실행을 다시 실행 (승인도 새로) |

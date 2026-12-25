@@ -19,6 +19,7 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from sqlalchemy.orm import Session
 
 from globee.core import outbox, store
+from globee.core.affinity import DECAY, POINTS, SEOUL, score
 from globee.core.contract import (
     Action,
     Agent,
@@ -40,7 +41,7 @@ from globee.core.errors import (
     ResultUnknownError,
 )
 from globee.core.log import current_run
-from globee.core.models import Run
+from globee.core.models import AgentInstallation, Run
 from globee.core.states import InvalidTransition, RunStatus, is_final
 from globee.core.toolcalls import (
     collect_calls,
@@ -368,9 +369,37 @@ class Runner:
             actor = "core" if decision == "expired" else by
             store.set_status(session, run_id, S.WAITING_APPROVAL, new, actor=actor)
 
+        if decision != "expired":  # 승인과 거절의 점수는 같다
+            self._earn_answer(run.installation_id, run_id)
         if new != S.EXECUTING:
             return new  # 그래프를 이어서 돌리지 않으므로 외부는 바뀌지 않는다
         return self._resume(agent, graph, config, run_id, choice, journal)
+
+    def _earn_answer(self, installation_id: UUID, run_id: UUID) -> None:
+        try:  # 결정은 이미 저장했다. 여기서 실패하면 실행이 EXECUTING에 멈춘다
+            with self.db() as session:
+                row = store.get_installation(session, installation_id)
+            if row and getattr(self.agents.get(row.agent), "earns_on_decision", False):
+                self._earn(installation_id, "answer", f"answer:{run_id}")
+        except Exception as error:
+            log.error("친밀도를 올리지 못했습니다 (%s)", type(error).__name__)
+
+    def _earn(self, installation_id: UUID, reason: str, key: str) -> None:
+        try:
+            with self.db() as session:
+                store.add_affinity(session, installation_id, reason, key, POINTS)
+        except Exception as error:  # 점수 때문에 하던 일이 실패하면 안 된다
+            log.error("친밀도를 올리지 못했습니다 (%s)", type(error).__name__)
+
+    def affinity(self, installation: AgentInstallation) -> dict:
+        """지금 점수와 마지막 활동 시각."""
+        with self.db() as session:
+            events = store.list_affinity(session, installation.id)
+        decay = getattr(self.agents.get(installation.agent), "affinity_decay", DECAY)
+        return {
+            "score": score(events, datetime.now(SEOUL), decay),
+            "last_active_at": events[-1][0] if events else None,
+        }
 
     def retry(self, run_id: UUID) -> UUID:
         """끝난 실행의 일을 다음 attempt로 다시 실행한다. 승인도 새로 받는다.
@@ -567,6 +596,7 @@ class Runner:
             send=lambda name, payload: self._send(row.workspace_id, name, payload),
             handoff_targets=partial(self._handoff_targets, installation_id),
             forget=partial(self._forget, installation_id),
+            earn=partial(self._earn, installation_id),
         )
         return agent, ctx
 
