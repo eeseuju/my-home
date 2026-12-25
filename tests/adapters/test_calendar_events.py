@@ -581,3 +581,17 @@ def test_free_events_are_listed_but_not_busy(google, calendar):
     found = calendar.events(start, start + timedelta(days=1))
 
     assert {e.id: e.busy for e in found} == {"meet": True, "free": False}
+
+
+@pytest.mark.parametrize(
+    "times",
+    [
+        {"start": "2026-12-26", "end": "2026-12-27"},
+        {"start": "2026-12-26"},
+        {"end": "2026-12-27"},
+    ],
+)
+def test_dates_are_not_turned_into_midnight(google, calendar, times):
+    with pytest.raises(RejectedError):
+        calendar.update({**CHANGE, **times}, RUN)
+    assert google.sent == []

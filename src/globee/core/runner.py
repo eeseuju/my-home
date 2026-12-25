@@ -1,10 +1,13 @@
 """실행을 시작하고, 승인을 기다리며 멈추고, 승인되면 이어서 실행한다."""
 
 import logging
+import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
+from functools import partial
+from typing import cast
 from uuid import UUID
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -426,7 +429,9 @@ class Runner:
             return status
 
         left = False
-        for action, external_id in reversed(list(journal.made.values())):
+        for key, (action, external_id) in reversed(list(journal.made.items())):
+            item = key.split(":", 1)[1]
+            call = partial(self._call, run_id, action.name, item)
             try:
                 with self.db() as session:
                     run = store.get_run(session, run_id)
@@ -438,11 +443,12 @@ class Runner:
                     return S(run.status)
             failure = None
             try:
-                action.undo(external_id)
+                call("undo", partial(action.undo, external_id), external_id)
             except Exception as failed:
                 failure = type(failed).__name__
             try:
-                gone = not action.verify(external_id)
+                verify = partial(action.verify, external_id)
+                gone = not call("verify_undo", verify, external_id)
             except Exception as failed:
                 gone, failure = False, failure or type(failed).__name__
             left = left or not gone
@@ -493,6 +499,51 @@ class Runner:
         if run is None or run.status != S.EXECUTING:
             raise PermissionError("승인되지 않았거나 이미 끝난 실행입니다")
 
+    def _call[T](
+        self,
+        run_id: UUID,
+        action: str,
+        item: str,
+        stage: str,
+        call: Callable[[], T],
+        external_id: str | None = None,
+    ) -> T:
+        """외부 도구를 한 번 부르고 audit에 남긴다. 입력값과 오류 문구는 넣지 않는다."""
+        started = time.monotonic()
+        result, error = "error", None
+        try:
+            value = call()
+            if stage == "find_existing":
+                result, external_id = (
+                    "found" if value else "none",
+                    cast(str | None, value),
+                )
+            elif stage.startswith("verify"):
+                result = "present" if value else "absent"
+            else:
+                result = "ok"
+                if stage == "do":
+                    external_id = cast(str, value)
+            return value
+        except Exception as failed:
+            error = type(failed).__name__
+            raise
+        finally:
+            detail = {
+                "action": action,
+                "item": item,
+                "stage": stage,
+                "result": result,
+                "ms": round((time.monotonic() - started) * 1000),
+                "external_id": external_id,
+                "error": error,
+            }
+            try:  # 기록에 실패해도 실행 결과는 그대로다
+                with self.db() as session:
+                    store.record_tool(session, run_id, detail)
+            except Exception as failed:
+                log.error("도구 호출 기록 실패 (%s)", type(failed).__name__)
+
     def _execute(
         self,
         agent: Agent,
@@ -518,13 +569,16 @@ class Runner:
         made = {}
         for key, (action, step) in plan.items():
             marker = f"{run_id}:{step.item}" if step.item else str(run_id)
+            call = partial(self._call, run_id, action.name, step.item)
             with _before_write(journal):
-                external_id = action.find_existing(marker)
+                external_id = call(
+                    "find_existing", partial(action.find_existing, marker)
+                )
                 # 그 사이 close_stale이 사람에게 넘겼으면 더 만들지 않는다
                 self._must_be_executing(run_id)
             if not external_id:
                 try:
-                    external_id = action.do(step.input, marker)
+                    external_id = call("do", partial(action.do, step.input, marker))
                 except RejectedError as error:  # 분명한 거절은 안 만들어진 것이다
                     journal.clean = error
                     raise
@@ -536,7 +590,10 @@ class Runner:
             with self.db() as session:
                 store.save_external_id(session, run_id, key, external_id)
 
-        for key, (action, _) in plan.items():
-            if not action.verify(made[key]):
+        for key, (action, step) in plan.items():
+            verify = partial(action.verify, made[key])
+            if not self._call(
+                run_id, action.name, step.item, "verify", verify, made[key]
+            ):
                 raise ResultUnknownError("만들었는데 다시 조회하니 없습니다")
         return made

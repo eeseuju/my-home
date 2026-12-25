@@ -401,3 +401,62 @@ def test_closed_while_undoing_stops_undo(session, runner, agent, start):
     assert undo_log(session, run_id) == [("tool.b", True, None)]
     age = session.scalar(select(func.now() - Run.updated_at).where(Run.id == run_id))
     assert age == timedelta(hours=1)
+
+
+def tool_log(session, run_id):
+    rows = session.scalars(
+        select(Audit.detail)
+        .where(Audit.run_id == run_id, Audit.event == "tool")
+        .order_by(Audit.id)
+    )
+    return list(rows)
+
+
+def test_every_tool_call_is_recorded(session, runner, agent, start):
+    agent.fail = {("do", "b"): RejectedError}
+    run_id = start()
+    approve(runner, run_id)
+
+    rows = tool_log(session, run_id)
+    keys = ("action", "item", "stage", "result", "external_id", "error")
+    assert [tuple(row[k] for k in keys) for row in rows] == [
+        ("tool.a", "a", "find_existing", "none", None, None),
+        ("tool.a", "a", "do", "ok", "id-a", None),
+        ("tool.b", "b", "find_existing", "none", None, None),
+        ("tool.b", "b", "do", "error", None, "RejectedError"),
+        ("tool.a", "a", "undo", "ok", "id-a", None),
+        ("tool.a", "a", "verify_undo", "absent", "id-a", None),
+    ]
+    assert all(set(row) == {*keys, "ms"} and row["ms"] >= 0 for row in rows)
+    assert SECRET not in str(rows)
+
+
+@pytest.mark.parametrize(
+    ("fail", "status"),
+    [
+        ({}, S.SUCCEEDED),
+        ({("do", "b"): RejectedError}, S.COMPENSATED),
+        ({("do", "b"): ResultUnknownError}, S.MANUAL_REQUIRED),
+    ],
+)
+def test_tool_record_failure_changes_nothing(
+    monkeypatch, runner, agent, start, fail, status
+):
+    def broken(*args):
+        raise OSError
+
+    monkeypatch.setattr(store, "record_tool", broken)
+    agent.fail = fail
+    original, writes = agent.actions, []
+
+    def actions(ctx):
+        made = original(ctx)
+        for name, action in made.items():
+            do = action.do
+            action.do = lambda *a, do=do, name=name: (writes.append(name), do(*a))[1]
+        return made
+
+    agent.actions = actions
+
+    assert approve(runner, start()) == status
+    assert writes == ["tool.a", "tool.b"]  # 한 번씩만

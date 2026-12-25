@@ -315,13 +315,21 @@ def test_run_detail(client, run_id):
     run = client.get(f"/runs/{run_id}").json()
     assert (run["agent"], run["status"], run["errors"]) == ("fake", "SUCCEEDED", [])
     assert list(run["external_ids"]) == ["fake.create_note:"]
-    assert [row["to_status"] for row in run["audit"]] == [
+    assert [r["to_status"] for r in run["audit"] if r["event"] == "status"] == [
         "VALIDATED",
         "PLANNED",
         "WAITING_APPROVAL",
         "EXECUTING",
         "SUCCEEDED",
     ]
+
+
+def test_run_detail_shows_tool_calls(client, run_id):
+    client.post(f"/approvals/{run_id}/decision", json={"approved": True})
+
+    audit = client.get(f"/runs/{run_id}").json()["audit"]
+    calls = [row["detail"]["stage"] for row in audit if row["event"] == "tool"]
+    assert calls == ["find_existing", "do", "verify"]
 
 
 def test_runs_by_agent(client, ws, run_id):

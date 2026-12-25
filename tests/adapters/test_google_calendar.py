@@ -228,3 +228,71 @@ def test_nothing_is_made_when_overlap_is_unknown(google, calendar):
     with pytest.raises(RejectedError):
         calendar.create(DATA, "run-1")
     assert google.events == {}
+
+
+@pytest.mark.parametrize("fault", [ConnectTimeout, ReadTimeout, 429, 500, 503])
+def test_short_failure_is_read_again_after_a_wait(google, calendar, waits, fault):
+    google.faults = [fault]
+
+    assert calendar.find("run-1") is None
+    assert google.sent == ["GET"] * 2 and waits == [1]
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_clear_answer_is_not_read_again(google, calendar, waits, status):
+    google.faults = [status]
+
+    with pytest.raises(LookupUnavailable):
+        calendar.busy(START, END)
+    assert google.sent == ["POST"] and waits == []
+
+
+ALL_DAY = {"title": "휴가", "start": "2026-12-26", "end": "2026-12-27"}
+
+
+def test_all_day_event_is_made_found_and_undone(google, calendar):
+    action = calendar.create_event_action()
+
+    external_id = action.do(ALL_DAY, "run-1")
+
+    sent = google.events[external_id]
+    assert sent["start"] == {"date": "2026-12-26"}
+    assert sent["end"] == {"date": "2026-12-27"}
+    assert sent["transparency"] == "transparent"
+    assert action.find_existing("run-1") == external_id and action.verify(external_id)
+    action.undo(external_id)
+    assert not action.verify(external_id) and action.find_existing("run-1") is None
+
+
+def test_timed_event_is_sent_as_before(google, calendar):
+    sent = google.events[calendar.create(DATA, "run-1")]
+
+    assert sent["start"] == {"dateTime": DATA["start"], "timeZone": "Asia/Seoul"}
+    assert sent["end"] == {"dateTime": DATA["end"], "timeZone": "Asia/Seoul"}
+    assert "transparency" not in sent
+    assert google.asked["timeMin"] == "2026-12-26T11:00:00+09:00"
+    assert google.asked["timeMax"] == "2026-12-26T12:00:00+09:00"
+
+
+def test_all_day_event_is_made_on_a_busy_day(google, calendar):
+    google.free_busy = TAKEN
+
+    assert calendar.create(ALL_DAY, "run-1")
+    assert google.asked is None and google.sent == ["POST"]  # 겹침을 묻지 않는다
+
+
+@pytest.mark.parametrize(
+    "times",
+    [
+        {"end": DATA["end"]},
+        {"start": DATA["start"]},
+        {"end": None},
+        {"end": "2026-12-26"},  # 끝나는 날은 포함되지 않아 하루도 안 된다
+        {"end": "2026-12-25"},
+        {"start": "2026-02-30"},
+    ],
+)
+def test_bad_all_day_times_are_not_sent(google, calendar, times):
+    with pytest.raises(RejectedError):
+        calendar.create({**ALL_DAY, **times}, "run-1")
+    assert google.sent == []

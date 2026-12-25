@@ -62,7 +62,9 @@ def test_approve_resumes_and_finishes(session, runner, agent, start):
     assert get_run(session, run_id).external_ids == {"fake.create_note:": external_id}
 
     statuses = session.scalars(
-        select(Audit.to_status).where(Audit.run_id == run_id).order_by(Audit.id)
+        select(Audit.to_status)
+        .where(Audit.run_id == run_id, Audit.event == "status")
+        .order_by(Audit.id)
     )
     assert list(statuses) == [
         S.VALIDATED,

@@ -2,9 +2,10 @@
 
 import hashlib
 import os
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
@@ -14,7 +15,13 @@ from google.oauth2.service_account import Credentials
 from requests import RequestException, Response, Session
 
 from globee.core.contract import Action
-from globee.core.errors import LookupUnavailable, RejectedError, ResultUnknownError
+from globee.core.errors import (
+    LookupUnavailable,
+    RejectedError,
+    ResultUnknownError,
+    RetryableError,
+)
+from globee.core.retry import retry_read
 
 SCOPES = [
     "https://www.googleapis.com/auth/calendar.events",
@@ -26,6 +33,7 @@ WRITE_TIMEOUT = 15
 SEOUL = ZoneInfo("Asia/Seoul")
 PAGE_SIZE = 2500  # 문서의 최댓값
 MAX_PAGES = 10
+DATE_ONLY = re.compile(r"\d{4}-\d{2}-\d{2}")  # 종일 일정의 값
 # 일정 전체를 바꿀 때 첨부파일과 화상회의 링크도 함께 다룬다고 알린다
 KEEP_ALL = {"supportsAttachments": "true", "conferenceDataVersion": 1}
 MAX_VALUE = 1024  # extendedProperties 값. 더 길면 Google이 말없이 자른다
@@ -150,20 +158,30 @@ class GoogleCalendar:
     def create(self, data: dict, marker: str) -> str:
         """data: title, start, end(ISO 형식 글자), description, location, allow_overlap(선택)
 
-        그 시간에 다른 일정이 있으면 만들지 않는다. 사람이 겹치는 것을 보고도
+        start와 end가 날짜만 있으면("2026-12-26") 종일 일정이다. end는 마지막 날의 다음 날이다.
+        종일은 시간을 막지 않는다. "한가함"으로 만들고 겹침도 확인하지 않는다.
+
+        시간 있는 일정은 그 시간에 다른 일정이 있으면 만들지 않는다. 사람이 겹치는 것을 보고도
         승인했을 때만 allow_overlap을 True로 준다.
         """
         external_id = event_id(marker)
-        if not data.get("allow_overlap") and self._overlaps(data):
+        all_day = _is_all_day(data)
+        if not all_day and not data.get("allow_overlap") and self._overlaps(data):
             raise EventOverlap("그 시간에 이미 다른 일정이 있습니다")
         body = {
             "id": external_id,
             "summary": data["title"],
             "description": data.get("description", ""),
             "location": data.get("location", ""),
-            "start": {"dateTime": data["start"], "timeZone": "Asia/Seoul"},
-            "end": {"dateTime": data["end"], "timeZone": "Asia/Seoul"},
         }
+        for key in ("start", "end"):
+            body[key] = (
+                {"date": data[key]}
+                if all_day
+                else {"dateTime": data[key], "timeZone": "Asia/Seoul"}
+            )
+        if all_day:
+            body["transparency"] = "transparent"  # 구글의 기본값은 "바쁨"이다
         # 결과를 모르면 조회해 보고, 없을 때만 한 번 더 보낸다
         for resent in (False, True):
             response = self._send("POST", self.url, WRITE_TIMEOUT, json=body)
@@ -211,6 +229,8 @@ class GoogleCalendar:
         """
         try:
             target, title = data["event_id"], data["title"]
+            if any(_is_date(data[key]) for key in ("start", "end")):
+                raise ValueError  # 0시로 바꿔 고치지 않는다
             start, end = (_aware(data[key]) for key in ("start", "end"))
         except (KeyError, TypeError, ValueError):  # 아직 아무것도 보내지 않았다
             raise RejectedError("고칠 내용의 형식이 올바르지 않습니다") from None
@@ -366,11 +386,16 @@ class GoogleCalendar:
         )
 
     def _read(self, method: str, url: str, **body) -> Response:
-        for _ in range(3):  # 처음 1번 + 다시 2번
+        def once() -> Response:
             response = self._send(method, url, READ_TIMEOUT, **body)
-            if response is not None:
-                return response
-        raise LookupUnavailable("캘린더를 조회할 수 없습니다")
+            if response is None:
+                raise RetryableError("캘린더를 조회할 수 없습니다")
+            return response
+
+        try:
+            return retry_read(once)
+        except RetryableError:
+            raise LookupUnavailable("캘린더를 조회할 수 없습니다") from None
 
     def _send(self, method: str, url: str, timeout: int, **body) -> Response | None:
         """결과를 알 수 없으면(응답 없음, 구글 쪽 오류, 요청 과다) None."""
@@ -399,6 +424,26 @@ def _is_busy(event: dict) -> bool:
         for guest in event.get("attendees", [])
     )
     return event.get("transparency") != "transparent" and not declined
+
+
+def _is_date(value: object) -> bool:
+    return isinstance(value, str) and DATE_ONLY.fullmatch(value) is not None
+
+
+def _is_all_day(data: dict) -> bool:
+    """start와 end가 모두 날짜만이면 True. 섞였거나 틀린 날짜면 보내기 전에 거절한다."""
+    dates = [_is_date(data[key]) for key in ("start", "end")]
+    if not any(dates):
+        return False
+    if not all(dates):
+        raise RejectedError("시각이 있는 값과 날짜만 있는 값은 섞을 수 없습니다")
+    try:
+        start, end = (date.fromisoformat(data[key]) for key in ("start", "end"))
+    except ValueError:
+        raise RejectedError("없는 날짜입니다") from None
+    if end <= start:
+        raise RejectedError("종일 일정의 end는 마지막 날의 다음 날이어야 합니다")
+    return True
 
 
 def _aware(value: str) -> datetime:
