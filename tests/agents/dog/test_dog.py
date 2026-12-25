@@ -1150,3 +1150,16 @@ def test_answer_after_visit_time_passed_uses_default(
     [run_id] = runner.run_pending(installation)
 
     assert get_run(session, run_id).status == S.WAITING_APPROVAL
+
+
+@pytest.mark.parametrize("approved", [["20160315"], []])  # 대장을 읽음, 못 읽음
+def test_card_and_record_say_violation_is_not_checked(
+    runner, public, installation, approved
+):
+    public.approved = approved
+    _, card = _card(runner, installation)
+    [record] = runner.agents["dog"].records(runner._load(installation)[1])
+
+    said = "위반건축물 여부는 확인하지 않았어요."
+    assert said in card["summary"][2]
+    assert any(said in item for item in record.items)

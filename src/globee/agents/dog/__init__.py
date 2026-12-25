@@ -620,7 +620,9 @@ def _shown(grade: str, verdict: dict) -> tuple[str, dict]:
 
 
 def _use_note(verdict: dict) -> str:
-    return _USE_NOTES[verdict.get("use", "unknown")]
+    """카드와 기록이 같이 쓴다."""
+    note = _USE_NOTES[verdict.get("use", "unknown")]
+    return f"{note} 위반건축물 여부는 확인하지 않았어요."
 
 
 def _basis(verdict: dict, ratio: float | None) -> str:

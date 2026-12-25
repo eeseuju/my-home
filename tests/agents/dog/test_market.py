@@ -7,7 +7,7 @@ from datetime import date, timedelta
 import pytest
 
 from globee.agents.dog import DogAgent, DogConfig
-from globee.agents.dog.__main__ import show
+from globee.agents.dog.__main__ import main, show
 from globee.agents.dog.market import find_dongs
 from globee.core.contract import PlatformContext
 from globee.core.errors import InvalidInput, RetryableError
@@ -224,3 +224,27 @@ def test_terminal_output(view, public, capsys):
     out = capsys.readouterr().out
     assert "전세가율: 약 70% (건물 10곳 기준)" in out and "49㎡ 2층  35,000만 원" in out
     assert "어느 동인지" in out
+
+
+def test_cli_without_keys_says_so_briefly(monkeypatch):
+    monkeypatch.delenv("DATA_GO_KR_SERVICE_KEY", raising=False)
+    monkeypatch.setenv("JUSO_CONFM_KEY", "secret-juso-key")
+
+    with pytest.raises(SystemExit) as stopped:
+        main(["천호동", "빌라"])
+
+    # 글자를 code로 주면 stderr에 찍고 1로 끝난다
+    assert stopped.value.code.startswith("설정이 없어요")
+    assert "secret-juso-key" not in stopped.value.code
+
+
+def test_cli_lookup_trouble_hides_the_error(monkeypatch):
+    def broken(self, ctx, query):
+        raise RetryableError("secret-key 천호동 123-4")
+
+    monkeypatch.setattr(DogAgent, "view", broken)
+
+    with pytest.raises(SystemExit) as stopped:
+        main(["천호동", "빌라"])
+
+    assert stopped.value.code == "지금은 조회하지 못했어요. (RetryableError)"

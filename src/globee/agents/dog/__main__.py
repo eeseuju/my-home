@@ -35,8 +35,17 @@ def main(words: list[str]) -> None:
         show(DogAgent().view(PlatformContext("", "", DogConfig()), query))
     except InvalidInput as error:
         sys.exit(str(error))
+    # 오류 원문에는 키나 주소가 있을 수 있어 종류만 보여 준다
+    except KeyError:
+        sys.exit(
+            "설정이 없어요. .env의 DATA_GO_KR_SERVICE_KEY, JUSO_CONFM_KEY,"
+            " DATABASE_URL을 확인해 주세요."
+        )
+    except Exception as error:
+        sys.exit(f"지금은 조회하지 못했어요. ({type(error).__name__})")
 
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
+    sys.stderr.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
     main(sys.argv[1:])
