@@ -120,7 +120,7 @@ Everyday chores are scattered across many apps. Checking a single jeonse listing
 | core: web API (globe list, intake, run list, approval card, approval decision) | ✅ Done (login with one test token when Keycloak is not set up; 403 if you do not own the globe) |
 | Google Calendar adapter | ✅ Done |
 | CI (Ruff, import direction check, pytest with coverage, Gitleaks) | ✅ Done |
-| Jeonse Fraud Detector (read listing → jeonse ratio from actual trade prices → approval → calendar event) | 🚧 In progress |
+| Jeonse Fraud Detector (read listing → jeonse ratio from actual trade prices → approval → calendar event and Todoist task) | 🚧 In progress |
 | Workout Agent | 🚧 Design done, not implemented |
 | Fridge Keeper | ⏳ Planned |
 | core: automatic undo (in reverse order after a mid-run rejection), stale-run cleanup function | ✅ Done |
@@ -129,7 +129,7 @@ Everyday chores are scattered across many apps. Checking a single jeonse listing
 | adapters: LLM usage records (Phoenix) | ✅ Done (active when `PHOENIX_COLLECTOR_ENDPOINT` is set) |
 | core: notifications (outbox → Discord, quiet hours, up to 3 tries) | ✅ Done (runs while the API server is up) |
 | Web (3D globe, approval inbox, dashboard) | ⏳ Planned (only previous-concept prototype screens exist) |
-| T1–T8 scenario tests | ⏳ Planned |
+| T1–T8 scenario tests | 🚧 Automated for the Jeonse Fraud Detector only (fake external services). No real-service evidence yet |
 
 <a id="built-with"></a>
 ### Built With
@@ -260,13 +260,20 @@ These are the shared policies `core` will guarantee. Some are not implemented ye
    ```sh
    cp .env.example .env
    ```
-   The demo and the API server need these four values.
+   Just starting the API server needs only `DATABASE_URL` and `API_TEST_TOKEN`. To run the Jeonse Fraud Detector all the way through, in the demo or the server, replace all of the values below with real ones; if one is missing the run can end as `FAILED`. The Discord values are only needed for notifications.
    ```env
    DATABASE_URL=your-neon-url
    GOOGLE_SERVICE_ACCOUNT_FILE=./secrets/sa.json
    GOOGLE_CALENDAR_ID=xxxx@group.calendar.google.com
    API_TEST_TOKEN=your-test-token   # only for the API server without Keycloak; at least 32 characters
+   LLM_API_KEY=your-llm-key
+   LLM_MODEL=gpt-6-luna
+   DATA_GO_KR_SERVICE_KEY=your-decoded-key
+   JUSO_CONFM_KEY=your-juso-key
+   TODOIST_TOKEN=your-token   # remove this line if you do not use Todoist
    ```
+   `DATABASE_URL` looks like `postgresql://user:password@host:5432/dbname`. Create a `secrets/` folder and put the service account key file there as `sa.json` (git ignores it).
+
    Create `API_TEST_TOKEN` with this command.
    ```sh
    uv run python -c "import secrets; print(secrets.token_urlsafe(32))"
@@ -287,22 +294,24 @@ These are the shared policies `core` will guarantee. Some are not implemented ye
 
 ### Terminal demo
 
-A terminal demo walks the Jeonse Fraud Detector from intake to approval. **It uses a real DB and calendar**, so run it only against a test calendar.
+A terminal demo walks the Jeonse Fraud Detector from intake to approval. **It uses a real DB, calendar and Todoist**, so run it only against a test calendar and project.
 
 ```sh
 uv run --env-file .env python -m globee.demo "listing text"
 ```
 
-1. It accepts the text and creates a run. An LLM reads the address and deposit (needs `LLM_API_KEY` and `LLM_MODEL` in `.env`). Monthly-rent listings end as `SKIPPED`. If the deposit, lot number, housing type or exclusive area is missing, the terminal asks one question at a time (you can answer "모르겠어요", I don't know) and checks again with your answers. Run `python -m globee.core.db` first to create the new table. If the address has a lot or building number, the jeonse ratio is estimated from actual trade prices (needs `DATA_GO_KR_SERVICE_KEY` and `JUSO_CONFM_KEY` in `.env`; the first lookup of a district takes about a minute); otherwise, or with too little evidence, the verdict is ⚪. Building use is also checked from the building register: non-housing is 🔴, mixed use or an office building (officetel) is 🟡, and if the use is unknown a 🟢 result is shown as 🟡. The use of the individual unit is not checked.
+1. It accepts the text and creates a run. An LLM reads the address and deposit (needs `LLM_API_KEY` and `LLM_MODEL` in `.env`). Monthly-rent listings end as `SKIPPED`. If the deposit, lot number, housing type or exclusive area is missing, the terminal asks one question at a time (you can answer "모르겠어요", I don't know) and checks again with your answers. Run `uv run --env-file .env python -m globee.core.db` first to create the new table. If the address has a lot or building number, the jeonse ratio is estimated from actual trade prices (needs `DATA_GO_KR_SERVICE_KEY` and `JUSO_CONFM_KEY` in `.env`; the first lookup of a district takes about a minute); otherwise, or with too little evidence, the verdict is ⚪. Building use is also checked from the building register: non-housing is 🔴, mixed use or an office building (officetel) is 🟡, and if the use is unknown a 🟢 result is shown as 🟡. The use of the individual unit is not checked.
 2. It shows the approval card (reasons, and what will be created on approval) and pauses.
-3. Press `y` to create a viewing event in the calendar and re-check it. Press `n` to change nothing.
+3. Press `y` to create a viewing event in the calendar and a checklist task in Todoist (without `TODOIST_TOKEN` in `.env`, only the event is created) and re-check both. If the task is rejected, the event is deleted too. Press `n` to change nothing.
 4. It prints the final status, the external IDs it created, and the status changes in the audit log.
 
 Submitting the same text again creates no new run, because that business key was already handled.
 
+To delete a submitted listing, send `{"listing": "<listing id>", "action": "delete"}` to `POST /workspaces/{ws}/agents/dog/trigger`. The listing id is the `accepted_id` returned on submit, or the `id` of its record card. The text, questions and check results are deleted together. The approval card, calendar event and Todoist task remain. The run's checkpoint data may still hold the address read from the text, including the lot number.
+
 ### Neighborhood prices
 
-Give a neighborhood (dong) and a housing type to see sales and new jeonse contracts reported in the last 12 months, with a jeonse ratio compared building by building. Needs `DATABASE_URL`, `DATA_GO_KR_SERVICE_KEY` and `JUSO_CONFM_KEY` in `.env`; run `python -m globee.core.db` first. The first lookup of a district takes about a minute.
+Give a neighborhood (dong) and a housing type to see sales and new jeonse contracts reported in the last 12 months, with a jeonse ratio compared building by building. Needs `DATABASE_URL`, `DATA_GO_KR_SERVICE_KEY` and `JUSO_CONFM_KEY` in `.env`; run `uv run --env-file .env python -m globee.core.db` first. The first lookup of a district takes about a minute.
 
 ```sh
 uv run --env-file .env python -m globee.agents.dog 천호동 빌라
@@ -338,7 +347,9 @@ Start the Discord bot (questions and approval buttons) with `uv run --env-file .
 uv run --env-file .env uvicorn globee.main:app
 ```
 
-While the server is up, each agent runs on its own schedule (Seoul time), and expired approvals and stale runs are cleaned up every 5 minutes. **The Jeonse Fraud Detector runs within 5 minutes of a submission, using the real DB and calendar.**
+Press `Ctrl+C` to stop it. The first time you use the API, call `POST /workspaces` (`{"name": "home"}`) → `PUT /workspaces/{ws}/agents/dog` → `POST /workspaces/{ws}/agents/dog/trigger` (`{"text": "listing text"}`).
+
+While the server is up, each agent runs on its own schedule (Seoul time), and expired approvals and stale runs are cleaned up every 5 minutes. **The Jeonse Fraud Detector runs within 5 minutes of a submission, using the real DB, calendar and Todoist.**
 
 Once the server is running, you can try the API at http://localhost:8000/docs. Requests need an `Authorization: Bearer <token>` header. Click **Authorize** at the top right. When `KEYCLOAK_ISSUER` is set, check that `client_id` is `globee-web` (leave `client_secret` empty), click Authorize, and log in on Keycloak. Otherwise enter the value of `API_TEST_TOKEN`.
 
@@ -402,7 +413,7 @@ Each agent proves approval, duplicate handling and recovery with these scenarios
 | T7 | First write succeeds, second write fails | First one undone and re-checked, COMPENSATED |
 | T8 | Undo also fails | MANUAL_REQUIRED, remaining external IDs and recovery steps recorded |
 
-Results, marked as real calls or injected errors, will be recorded in `tests/scenarios/RESULTS.md`.
+Results, marked as real calls or injected errors, will be recorded in `tests/scenarios/RESULTS.md`. The automated tests for the Jeonse Fraud Detector are in `tests/agents/dog/test_scenarios.py`; they use fake external services and do not replace real evidence.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -446,7 +457,7 @@ Results, marked as real calls or injected errors, will be recorded in `tests/sce
 │   ├── main.py        # API server (uvicorn globee.main:app)
 │   └── demo.py        # terminal demo
 ├── agents/            # per-agent docs (workout/README.md, design blueprint)
-├── tests/             # core/, adapters/, agents/{name}/, later scenarios/ (T1–T8)
+├── tests/             # core/, adapters/, agents/{name}/, agents/dog/test_scenarios.py (T1–T8)
 ├── docs/              # architecture.md, later problem, tool-contracts, runbook
 ├── images/            # README screenshots
 └── web/               # (planned) 3D globe, approval inbox, dashboard

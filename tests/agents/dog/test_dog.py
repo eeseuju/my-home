@@ -10,13 +10,19 @@ from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import DataError
 
 from globee.adapters.llm import OpenAILLM
+from globee.adapters.todoist import open_todoist
 from globee.agents.dog import DogAgent, DogConfig
 from globee.agents.dog.models import DogCheck, DogListing, DogTradeMonth
 from globee.agents.dog.rules import SEOUL, listing_key, visit_time
 from globee.core import retry
 from globee.core.contract import Action
 from globee.core.db import migrate
-from globee.core.errors import InvalidInput, LookupUnavailable
+from globee.core.errors import (
+    InvalidInput,
+    LookupUnavailable,
+    RejectedError,
+    ResultUnknownError,
+)
 from globee.core.models import AgentInstallation, Approval, Audit
 from globee.core.runner import Runner
 from globee.core.states import RunStatus as S
@@ -80,9 +86,40 @@ class FakeCalendar:
         )
 
 
+class FakeTodo:
+    def __init__(self):
+        self.tasks = {}
+        self.fail = None  # "거절" 또는 "모름"
+
+    def create_task_action(self):
+        def create(data, marker):
+            if self.fail == "거절":
+                raise RejectedError("거절")
+            if self.fail == "모름":
+                raise ResultUnknownError("모름")
+            self.tasks[marker] = data
+            return marker
+
+        def find(marker):
+            return marker if marker in self.tasks else None
+
+        return Action(
+            name="todo.create_task",
+            do=create,
+            undo=self.tasks.pop,
+            verify=lambda external_id: external_id in self.tasks,
+            find_existing=find,
+        )
+
+
 @pytest.fixture
 def calendar():
     return FakeCalendar()
+
+
+@pytest.fixture
+def todo():
+    return FakeTodo()
 
 
 @pytest.fixture
@@ -91,7 +128,7 @@ def openai():
 
 
 @pytest.fixture
-def runner(session, calendar, openai, public, monkeypatch):
+def runner(session, calendar, todo, openai, public, monkeypatch):
     monkeypatch.setattr(retry.time, "sleep", lambda seconds: None)
 
     def db():
@@ -99,7 +136,11 @@ def runner(session, calendar, openai, public, monkeypatch):
 
     llm = OpenAILLM(openai, "test-key", "test-model")
     agent = DogAgent(
-        calendar=lambda: calendar, db=db, llm=lambda: llm, public=public.data
+        calendar=lambda: calendar,
+        db=db,
+        llm=lambda: llm,
+        public=public.data,
+        todoist=lambda: todo,
     )
     return Runner([agent], db=db)
 
@@ -908,7 +949,9 @@ def test_records_show_latest_check_per_listing(session, runner, installation):
     found, failed = runner.records(workspace)
 
     assert failed == []
-    assert {record["id"] for record in found} == {str(first), str(again)}
+    assert {record["id"] for record in found} == {
+        str(check.listing_id) for check in _checks(session)
+    }
     assert found[0]["title"] == "OO동 · 전세 29,000만 원"
     assert found[0]["status"] == "🔴 위험"
     assert found[0]["summary"] == "전세가율 93.5% (참고용)"
@@ -1163,3 +1206,162 @@ def test_card_and_record_say_violation_is_not_checked(
     said = "위반건축물 여부는 확인하지 않았어요."
     assert said in card["summary"][2]
     assert any(said in item for item in record.items)
+
+
+def _approve(runner, installation):
+    run_id, card = _card(runner, installation)
+    return card, runner.decide(run_id, approved=True, by="user-1")
+
+
+def test_approval_makes_event_and_task(runner, calendar, todo, installation):
+    run_id, card = _card(runner, installation)
+    assert calendar.events == {} and todo.tasks == {}
+    assert runner.decide(run_id, approved=True, by="user-1") == S.SUCCEEDED
+
+    [event], [task] = calendar.events.values(), todo.tasks.values()
+    assert task["title"] == "[집보기 확인] OO동"
+    assert task["due"] == event["start"] and task["priority"] == 4
+    # 카드에서 본 것과 만든 것이 같다
+    assert task["title"] in card["planned"][-2]
+    assert card["planned"][-1] == "할 일 내용\n" + task["description"]
+    assert task["description"].startswith("판정: 🔴 위험 (전세가율 93.5%)")
+    assert "계약금 보내기 전에" in task["description"]
+    assert "서류상 주택인지" not in task["description"]
+    for secret in ("123-4", "OO빌라", "투룸"):
+        assert secret not in str(task)
+
+
+@pytest.mark.parametrize(
+    ("trades", "purposes", "priority", "added"),
+    [
+        (60000, "ok", 2, []),  # 🟢
+        (60000, "mixed", 3, ["서류상 주택인지"]),
+        (None, "unknown", 2, ["서류상 주택인지", "다른 자료 찾기"]),
+    ],
+)
+def test_task_follows_grade_and_use(
+    runner, public, todo, installation, trades, purposes, priority, added
+):
+    public.trades = [public.trade(trades)] if trades else []
+    public.purposes = USES[purposes]
+    assert _approve(runner, installation)[1] == S.SUCCEEDED
+
+    [task] = todo.tasks.values()
+    assert task["priority"] == priority
+    for extra in ("서류상 주택인지", "다른 자료 찾기", "전문가와 상담"):
+        assert (extra in task["description"]) is (extra in added)
+
+
+def test_reject_makes_no_task(runner, calendar, todo, installation):
+    run_id, _ = _card(runner, installation)
+    assert runner.decide(run_id, approved=False, by="user-1") == S.REJECTED
+    assert calendar.events == {} and todo.tasks == {}
+
+
+@pytest.mark.parametrize(
+    ("fail", "status", "events"),
+    [("거절", S.COMPENSATED, 0), ("모름", S.MANUAL_REQUIRED, 1)],
+)
+def test_task_failure(runner, calendar, todo, installation, fail, status, events):
+    todo.fail = fail
+    assert _approve(runner, installation)[1] == status
+    assert len(calendar.events) == events and todo.tasks == {}
+
+
+def test_event_that_cannot_be_removed_needs_a_person(
+    monkeypatch, runner, calendar, todo, installation
+):
+    make = calendar.create_event_action
+
+    def stuck():
+        action = make()
+
+        def refuse(external_id):
+            raise RejectedError("삭제 거절")
+
+        action.undo = refuse
+        return action
+
+    monkeypatch.setattr(calendar, "create_event_action", stuck)
+    todo.fail = "거절"
+    assert _approve(runner, installation)[1] == S.MANUAL_REQUIRED
+    assert len(calendar.events) == 1 and todo.tasks == {}
+
+
+def test_paused_before_task_was_added(runner, calendar, todo, installation):
+    run_id, _ = _card(runner, installation)
+    saved = runner.checkpointer.blobs  # 예전 코드가 저장한 상태처럼 todo를 지운다
+    for key in [key for key in saved if key[2] == "todo"]:
+        del saved[key]
+
+    assert runner.decide(run_id, approved=True, by="user-1") == S.SUCCEEDED
+    assert len(calendar.events) == 1 and todo.tasks == {}
+
+
+def _without_token(monkeypatch, runner):
+    monkeypatch.delenv("TODOIST_TOKEN", raising=False)
+    monkeypatch.setattr(runner.agents["dog"], "todoist", open_todoist)
+
+
+@pytest.mark.parametrize("token", [None, "", "  "])
+def test_without_todoist_token_only_the_event_is_made(
+    monkeypatch, runner, calendar, todo, installation, token
+):
+    _without_token(monkeypatch, runner)
+    if token is not None:
+        monkeypatch.setenv("TODOIST_TOKEN", token)
+    card, status = _approve(runner, installation)
+
+    assert "Todoist" not in str(card["planned"])
+    assert status == S.SUCCEEDED
+    assert len(calendar.events) == 1 and todo.tasks == {}
+
+
+def test_token_removed_after_card_fails_before_writing(
+    monkeypatch, runner, calendar, todo, installation
+):
+    run_id, _ = _card(runner, installation)  # 카드는 할 일도 만든다고 했다
+    monkeypatch.delenv("TODOIST_TOKEN", raising=False)
+    monkeypatch.setattr(runner.agents["dog"], "todoist", open_todoist)
+
+    assert runner.decide(run_id, approved=True, by="user-1") == S.FAILED
+    assert calendar.events == {} and todo.tasks == {}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://a.com/1",
+        " (http://a.com/1?q=2), <https://b.com>\n\n· www.c.com ",
+        "HTTPS://A.COM/1\nWWW.B.COM",
+        "naver.me/xAbC12",
+        "m.land.naver.com/article/info/1?q=2\nNAVER.ME/b",
+    ],
+)
+def test_link_only_is_refused(session, runner, installation, text):
+    with pytest.raises(InvalidInput, match="링크는 열지 않아요"):
+        runner.submit(installation, {"text": text})
+    assert session.scalar(select(func.count()).select_from(DogListing)) == 0
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"{TEXT} https://a.com/1",
+        "https://a.com/1보증금 2억",
+        "www.a.com\n2억",
+        "www.a.com/매",
+        "naver.me/xAbC12 전세 2억 9천",
+        "OO동 123-4",
+        "3/5",
+        "2.5/49.9",
+        "B1/B2",
+    ],
+)
+def test_link_with_listing_text_is_accepted_unchanged(
+    session, runner, installation, text
+):
+    runner.submit(installation, {"text": text})
+
+    saved = session.execute(select(DogListing.raw_text, DogListing.business_key)).one()
+    assert saved == (text, listing_key(text))
