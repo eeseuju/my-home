@@ -14,7 +14,7 @@
 
 | 항목 | 지금 코드 | 이 문서의 목표 |
 | --- | --- | --- |
-| core 모듈 | `contract`, `states`, `errors`, `runner`, `store`, `db`, `log`, `api`, `scheduler`, `outbox` | `registry`, `approvals`, `auth`, `compensation`, `audit` 추가 |
+| core 모듈 | `contract`, `states`, `errors`, `runner`, `store`, `db`, `log`, `api`, `scheduler`, `outbox`, `retry` | `registry`, `approvals`, `auth`, `compensation`, `audit` 추가 |
 | `PlatformContext` | `workspace_id`, `installation_id`, `config`, `request_approval`, `execute`, `send` | `audit`, `notify` 추가 |
 | 멈춘 실행 정리 | API 서버의 스케줄러가 5분마다 `Runner.close_stale()`을 부름 | 같음 |
 | 승인 만료 | 24시간이 지난 승인 대기를 스케줄러가 5분마다 `EXPIRED`로 바꿈 | 같음 |
@@ -153,41 +153,52 @@ my-home/
 @dataclass
 class Action:
     """외부 쓰기 하나. 승인 후에만 실행되고, 실패하면 역순으로 되돌린다."""
-    name: str                                   # "calendar.create_event"
-    do: Callable[[dict, str], str]              # (입력, 표식) -> external_id. 표식을 함께 남긴다
-    undo: Callable[[str], None]                 # 되돌리기
-    verify: Callable[[str], bool]               # 지금 외부에 있는지 재조회
-    find_existing: Callable[[str], str | None]  # 표식 -> 이미 만든 external_id. 확인할 수 없으면 LookupUnavailable
+
+    name: str  # "calendar.create_event"
+    do: Callable[[dict, str], str]  # (입력, 표식) -> external_id. 표식을 함께 남긴다
+    undo: Callable[[str], None]  # 되돌리기
+    verify: Callable[[str], bool]  # 지금 외부에 있는지 재조회
+    find_existing: Callable[
+        [str], str | None
+    ]  # 표식 -> 이미 만든 external_id. 확인할 수 없으면 LookupUnavailable
+
 
 @dataclass
 class Step:
     """실행할 Action 한 번. 할 일 3개를 만들면 Step도 3개다."""
-    action: str                   # "todo.create_task"
+
+    action: str  # "todo.create_task"
     input: dict
-    item: str = ""                # 같은 Action을 여러 번 할 때 구분값 (순번, 이슈 ID)
+    item: str = ""  # 같은 Action을 여러 번 할 때 구분값 (순번, 이슈 ID)
+
 
 @dataclass
 class ApprovalCard:
     title: str
-    summary: list[str]            # 판단 근거 2~3줄
-    planned: list[str]            # 승인하면 만들어질 것
+    summary: list[str]  # 판단 근거 2~3줄
+    planned: list[str]  # 승인하면 만들어질 것
     approve_label: str = "진행"
     reject_label: str = "멈춤"
     choices: list[str] = field(default_factory=list)  # 비어 있으면 승인·거절만
 
-class Agent(Protocol):
-    name: str                     # "dog"
-    title: str                    # "전세사기탐지"
-    schedule: str | None          # cron 또는 None
-    run_on_accept: bool           # 접수하면 바로 실행할지. 탐지견은 False(5분 스케줄), 제련소는 True
-    config_model: type[BaseModel] # 글로브마다 다르게 줄 설정과 허용 범위
 
-    def accept(self, ctx, payload: dict) -> str: ... # 사용자 입력을 검증해 내 테이블에 저장, 접수 ID 반환
-    def collect(self, ctx) -> list[dict]: ...        # 새로 처리할 대상
-    def business_key(self, item: dict) -> str: ...   # 중복 확인용 업무 키
-    def build_graph(self, ctx): ...                  # StateGraph
+class Agent(Protocol):
+    name: str  # "dog"
+    title: str  # "전세사기탐지"
+    schedule: str | None  # cron 또는 None
+    run_on_accept: (
+        bool  # 접수하면 바로 실행할지. 탐지견은 False(5분 스케줄), 제련소는 True
+    )
+    config_model: type[BaseModel]  # 글로브마다 다르게 줄 설정과 허용 범위
+
+    def accept(
+        self, ctx, payload: dict
+    ) -> str: ...  # 사용자 입력을 검증해 내 테이블에 저장, 접수 ID 반환
+    def collect(self, ctx) -> list[dict]: ...  # 새로 처리할 대상
+    def business_key(self, item: dict) -> str: ...  # 중복 확인용 업무 키
+    def build_graph(self, ctx): ...  # StateGraph
     def approval_card(self, state: dict) -> ApprovalCard: ...
-    def actions(self, ctx) -> dict[str, Action]: ... # 허용된 쓰기 목록
+    def actions(self, ctx) -> dict[str, Action]: ...  # 허용된 쓰기 목록
 ```
 
 - `verify`는 "지금 있는가"만 답한다. 만든 뒤에는 `True`, 되돌린 뒤에는 `False`여야 정상이다.
@@ -205,11 +216,11 @@ class Agent(Protocol):
 class PlatformContext:
     workspace_id: str
     installation_id: str
-    config: BaseModel            # config_model로 검증을 마친 값
+    config: BaseModel  # config_model로 검증을 마친 값
     audit: Audit
-    request_approval: Callable   # 멈추고 승인 요청
-    execute: Callable            # Step 목록을 순서대로 실행, 실패 시 역순 되돌리기
-    notify: Callable             # outbox를 거쳐 알림
+    request_approval: Callable  # 멈추고 승인 요청
+    execute: Callable  # Step 목록을 순서대로 실행, 실패 시 역순 되돌리기
+    notify: Callable  # outbox를 거쳐 알림
 ```
 
 > [!WARNING]

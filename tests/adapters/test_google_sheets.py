@@ -3,8 +3,8 @@ import json
 import pytest
 from requests import ConnectTimeout, Response
 
-from globee.adapters import google_sheets
 from globee.adapters.google_sheets import MAX_ROWS, GoogleSheet, open_sheet
+from globee.core import retry
 from globee.core.errors import LookupUnavailable
 
 
@@ -70,7 +70,7 @@ def test_missing_settings(monkeypatch):
 @pytest.mark.parametrize("first", [ConnectTimeout, (429, {}), (503, {})])
 def test_waits_before_reading_again(waits, first):
     GoogleSheet(FakeSession(first, first, (200, TABLE)), "id").rows("x")
-    assert waits == list(google_sheets.WAITS)
+    assert waits == list(retry.WAITS)
 
 
 @pytest.mark.parametrize("extra", [0, 1])

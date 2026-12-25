@@ -62,7 +62,9 @@ def main(text: str) -> None:
             run = get_run(session, run_id)
             print("   외부 ID:", run and run.external_ids or "없음")
             statuses = session.scalars(
-                select(Audit.to_status).where(Audit.run_id == run_id).order_by(Audit.id)
+                select(Audit.to_status)
+                .where(Audit.run_id == run_id, Audit.event == "status")
+                .order_by(Audit.id)
             )
             print("   감사로그:", " -> ".join(str(s) for s in statuses))
 

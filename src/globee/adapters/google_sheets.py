@@ -2,21 +2,20 @@
 
 import logging
 import os
-import time
 from urllib.parse import quote
 
 from google.auth.exceptions import GoogleAuthError
 from google.auth.transport.requests import AuthorizedSession
 from google.oauth2.service_account import Credentials
-from requests import RequestException, Session
+from requests import RequestException, Response, Session
 
-from globee.core.errors import LookupUnavailable
+from globee.core.errors import LookupUnavailable, RetryableError
+from globee.core.retry import retry_read
 
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets.readonly"]
 API = "https://sheets.googleapis.com/v4/spreadsheets"
 READ_TIMEOUT = 10
 MAX_ROWS = 1000
-WAITS = (1, 3)  # 초. 처음 한 번에 더해 두 번까지 다시 읽는다
 logger = logging.getLogger(__name__)
 
 
@@ -32,17 +31,20 @@ class GoogleSheet:
             "'" + tab.replace("'", "''") + f"'!A1:Z{MAX_ROWS + 2}", safe=""
         )  # 한 줄 더
         url = f"{API}/{quote(self.sheet_id, safe='')}/values/{area}"
-        for wait in (0, *WAITS):
-            if wait:
-                time.sleep(wait)
+
+        def once() -> Response:
             try:
                 response = self.session.get(url, timeout=READ_TIMEOUT)
             except (RequestException, GoogleAuthError):
-                continue
-            if response.status_code != 429 and response.status_code < 500:
-                break
-        else:
-            raise LookupUnavailable("구글시트를 읽을 수 없습니다")
+                raise RetryableError("구글시트를 읽을 수 없습니다") from None
+            if response.status_code == 429 or response.status_code >= 500:
+                raise RetryableError("구글시트를 읽을 수 없습니다")
+            return response
+
+        try:
+            response = retry_read(once)
+        except RetryableError:
+            raise LookupUnavailable("구글시트를 읽을 수 없습니다") from None
         if not response.ok:  # 403: 시트를 공유하지 않음, 400: 탭 이름이 틀림
             raise LookupUnavailable(f"구글시트 조회 거절: {response.status_code}")
         try:

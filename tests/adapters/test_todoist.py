@@ -303,3 +303,28 @@ def test_token_is_sent_as_bearer(monkeypatch):
     monkeypatch.setenv("TODOIST_TOKEN", "test-token")
 
     assert open_todoist().session.headers["Authorization"] == "Bearer test-token"
+
+
+@pytest.mark.parametrize("fault", [ConnectTimeout, ReadTimeout, 429, 500, 503])
+def test_short_failure_is_read_again_after_a_wait(server, todoist, waits, fault):
+    server.faults = [fault]
+
+    assert todoist.find("run-1") is None
+    assert server.sent == ["GET"] * 2 and waits == [1]
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_clear_answer_is_not_read_again(server, todoist, waits, status):
+    server.faults = [status]
+
+    with pytest.raises(LookupUnavailable):
+        todoist.find("run-1")
+    assert server.sent == ["GET"] and waits == []
+
+
+def test_write_is_not_sent_again_or_waited_for(server, todoist, waits):
+    server.faults = [500]
+
+    with pytest.raises(ResultUnknownError):
+        todoist.delete("a")
+    assert server.sent == ["DELETE"] and waits == []

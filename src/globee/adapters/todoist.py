@@ -9,7 +9,13 @@ from zoneinfo import ZoneInfo
 from requests import RequestException, Response, Session
 
 from globee.core.contract import Action
-from globee.core.errors import LookupUnavailable, RejectedError, ResultUnknownError
+from globee.core.errors import (
+    LookupUnavailable,
+    RejectedError,
+    ResultUnknownError,
+    RetryableError,
+)
+from globee.core.retry import retry_read
 
 API = "https://api.todoist.com/api/v1"
 READ_TIMEOUT = 10
@@ -123,11 +129,16 @@ class Todoist:
         )
 
     def _read(self, url: str, **kwargs) -> Response:
-        for _ in range(3):  # 처음 1번 + 다시 2번
+        def once() -> Response:
             response = self._send("GET", url, READ_TIMEOUT, **kwargs)
-            if response is not None:
-                return response
-        raise LookupUnavailable("Todoist를 조회할 수 없습니다")
+            if response is None:
+                raise RetryableError("Todoist를 조회할 수 없습니다")
+            return response
+
+        try:
+            return retry_read(once)
+        except RetryableError:
+            raise LookupUnavailable("Todoist를 조회할 수 없습니다") from None
 
     def _send(self, method: str, url: str, timeout: int, **kwargs) -> Response | None:
         """결과를 알 수 없으면(응답 없음, Todoist 쪽 오류, 요청 과다) None."""

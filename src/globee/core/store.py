@@ -250,6 +250,12 @@ def record_undo(session: Session, run_id: UUID, detail: dict) -> None:
     session.flush()
 
 
+def record_tool(session: Session, run_id: UUID, detail: dict) -> None:
+    """외부 도구를 한 번 부른 결과를 남긴다."""
+    session.add(Audit(run_id=run_id, event="tool", actor="core", detail=detail))
+    session.flush()
+
+
 def open_approval(session: Session, run_id: UUID) -> None:
     session.add(Approval(run_id=run_id, expires_at=func.now() + APPROVAL_TTL))
     session.flush()

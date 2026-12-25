@@ -25,6 +25,7 @@ from globee.core.errors import (
     RetryableError,
 )
 from globee.core.models import MessagePost
+from globee.core.retry import retry_read
 
 READ_TIMEOUT = 10
 WRITE_TIMEOUT = 15
@@ -140,12 +141,17 @@ class Discord:
 
     def exists(self, external_id: str) -> bool:
         url = f"{self.url}/messages/{external_id}"
-        for _ in range(3):  # 처음 1번 + 다시 2번
+
+        def once() -> Response:
             response = self._send("GET", url, READ_TIMEOUT)
-            if response is not None and response.status_code != 429:
-                break
-        else:
-            raise LookupUnavailable("Discord를 조회할 수 없습니다")
+            if response is None or response.status_code == 429:
+                raise RetryableError("Discord를 조회할 수 없습니다")
+            return response
+
+        try:
+            response = retry_read(once)
+        except RetryableError:
+            raise LookupUnavailable("Discord를 조회할 수 없습니다") from None
         if _is_missing_message(response):
             return False
         if _message_id(response) is None:  # 웹훅이 없는 404도 여기다
