@@ -1226,3 +1226,35 @@ def test_missing_todoist_token_fails_before_writing(
 
     assert runner.decide(run_id, approved=True, by="user-1") == S.FAILED
     assert calendar.events == {} and todo.tasks == {}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://a.com/1",
+        " (http://a.com/1?q=2), <https://b.com>\n\n· www.c.com ",
+        "HTTPS://A.COM/1\nWWW.B.COM",
+    ],
+)
+def test_link_only_is_refused(session, runner, installation, text):
+    with pytest.raises(InvalidInput, match="링크는 열 수 없어요"):
+        runner.submit(installation, {"text": text})
+    assert session.scalar(select(func.count()).select_from(DogListing)) == 0
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"{TEXT} https://a.com/1",
+        "https://a.com/1보증금 2억",
+        "www.a.com\n2억",
+        "www.a.com/매",
+    ],
+)
+def test_link_with_listing_text_is_accepted_unchanged(
+    session, runner, installation, text
+):
+    runner.submit(installation, {"text": text})
+
+    saved = session.execute(select(DogListing.raw_text, DogListing.business_key)).one()
+    assert saved == (text, listing_key(text))

@@ -1,5 +1,6 @@
 """전세사기 탐지견. 매물을 판정하고, 승인되면 집보기 일정을 만든다."""
 
+import re
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from datetime import datetime, timedelta
@@ -83,6 +84,9 @@ ASKING = "알려 주실 것이 있어요"  # 알림으로 나가므로 고정 �
 _NOT_ASKED = "지금 묻는 질문이 아니에요"
 _BAD_REQUEST = "올바른 요청이 아니에요"
 _NOT_FOUND = "매물을 찾을 수 없어요"  # 없는 것과 다른 글로브의 것을 가리지 않는다
+# ASCII까지만 링크로 본다. 뒤에 붙은 한글은 매물 글일 수 있다
+_LINK = re.compile(r"(?:https?://|www\.)[!-~]*", re.IGNORECASE)
+_LINK_ONLY = "링크는 열 수 없어요. 매물 글을 복사해서 붙여 넣어 주세요"
 _USE_NOTES = {
     "ok": "건물 주용도는 주택이에요. 이 호의 용도는 확인하지 않았어요.",
     "mixed": "주용도는 주택이지만 기타용도에 다른 용도가 섞여 있어요. "
@@ -169,6 +173,9 @@ class DogAgent:
         text = payload.get("text")
         if not isinstance(text, str) or not text.strip() or len(text) > 5000:
             raise InvalidInput("매물 글은 1자 이상 5,000자 이하로 넣어 주세요")
+        rest, links = _LINK.subn("", text)
+        if links and not any(c.isalnum() for c in rest):
+            raise InvalidInput(_LINK_ONLY)
         visit_at = _read_visit(payload.get("visit_at"))
 
         key = {
