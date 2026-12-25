@@ -301,7 +301,7 @@ uv run --env-file .env python -m globee.demo "매물 글"
 
 ### API 서버
 
-웹 화면이 부를 API입니다. `KEYCLOAK_ISSUER`가 있으면 Keycloak이 발급한 액세스 토큰만 받습니다(시험용 토큰은 쓸 수 없습니다). 없으면 시험용 토큰 하나로 로그인하고, 그 토큰을 가진 사람을 데모 사용자로 봅니다. Keycloak 설정 예시는 `infra/keycloak/globee-realm.json`입니다.
+웹 화면이 부를 API입니다. `KEYCLOAK_ISSUER`가 있으면 Keycloak이 발급한 액세스 토큰만 받습니다(시험용 토큰은 쓸 수 없습니다). 없으면 시험용 토큰 하나로 로그인하고, 그 토큰을 가진 사람을 데모 사용자로 봅니다. Keycloak 설정 예시는 `infra/keycloak/globee-realm.json`입니다. 예시의 `demo` 계정에는 비밀번호가 없습니다. 가져온 뒤 Keycloak 관리 화면의 Users → `demo` → Credentials에서 직접 정해야 로그인할 수 있습니다.
 
 지금은 캘린더, Todoist, Discord가 서버에 하나씩만 연결되어 있어서 로그인 계정은 주인 한 명만 만듭니다. 사람마다 따로 연결하는 기능은 아직 없습니다.
 
