@@ -4,6 +4,7 @@ import json
 import re
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from threading import Thread
 from uuid import uuid4
 
@@ -148,3 +149,48 @@ def test_every_api_path_needs_login():
         for headers in ({}, {"Authorization": "Bearer wrong"}):
             response = client.request(method, url, json={}, headers=headers)
             assert response.status_code == 401, (method, url)
+
+
+@pytest.mark.parametrize(
+    "login_url", [None, "", "http://localhost:8080/realms/globee/"]
+)
+def test_docs_login_follows_keycloak_setting(login_url):
+    app = create_app(Runner([]), lambda sent: None, login_url=login_url)
+    [scheme] = app.openapi()["components"]["securitySchemes"].values()
+    if not login_url:
+        assert scheme == {"type": "http", "scheme": "bearer"}
+        assert app.swagger_ui_init_oauth is None
+        return
+    oidc = "http://localhost:8080/realms/globee/protocol/openid-connect"
+    assert scheme["flows"]["authorizationCode"] == {
+        "authorizationUrl": f"{oidc}/auth",
+        "tokenUrl": f"{oidc}/token",
+        "scopes": {},
+    }
+    assert app.swagger_ui_init_oauth == {
+        "clientId": "globee-web",
+        "usePkceWithAuthorizationCodeGrant": True,
+    }
+
+
+@pytest.mark.parametrize("login_url", [None, "http://localhost:8080/realms/globee"])
+def test_only_bearer_token_reaches_the_check(login_url):
+    seen = []
+    app = create_app(Runner([]), lambda sent: seen.append(sent), login_url=login_url)
+    client = TestClient(app)
+    for header in ("Bearer abc", "Basic abc", "Bearer", "abc"):
+        response = client.get("/workspaces", headers={"Authorization": header})
+        assert response.status_code == 401
+    assert seen == ["abc"]
+
+
+def test_realm_allows_login_from_docs():
+    path = Path(__file__).parents[2] / "infra/keycloak/globee-realm.json"
+    realm = json.loads(path.read_text(encoding="utf-8"))
+    assert realm["bruteForceProtected"] is True
+    [client] = [c for c in realm["clients"] if c["clientId"] == "globee-web"]
+    assert client["publicClient"] is True
+    assert client["attributes"]["pkce.code.challenge.method"] == "S256"
+    assert "http://localhost:8000/docs/oauth2-redirect" in client["redirectUris"]
+    assert "http://localhost:8000" in client["webOrigins"]
+    assert all("credentials" not in user for user in realm["users"])

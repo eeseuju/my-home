@@ -340,7 +340,9 @@ uv run --env-file .env uvicorn globee.main:app
 
 서버가 켜져 있는 동안 에이전트는 정해 둔 시각(서울 시각)에 스스로 실행되고, 5분마다 만료된 승인과 멈춘 실행을 정리합니다. **전세사기탐지는 접수 뒤 5분 안에 실행되며, 진짜 DB와 캘린더를 씁니다.**
 
-서버를 켠 뒤 http://localhost:8000/docs 에서 API를 직접 눌러 볼 수 있습니다. 요청에는 `Authorization: Bearer <토큰>` 헤더가 필요합니다. 토큰은 Keycloak 액세스 토큰이고, `KEYCLOAK_ISSUER`가 없으면 `API_TEST_TOKEN`입니다.
+서버를 켠 뒤 http://localhost:8000/docs 에서 API를 직접 눌러 볼 수 있습니다. 요청에는 `Authorization: Bearer <토큰>` 헤더가 필요합니다. 오른쪽 위의 **Authorize**를 누릅니다. `KEYCLOAK_ISSUER`가 있으면 `client_id`가 `globee-web`인지 확인하고(비밀번호 칸 `client_secret`은 비워 둠) Authorize를 눌러 Keycloak에서 로그인합니다. 없으면 `API_TEST_TOKEN` 값을 넣습니다.
+
+이미 한 번 켠 Keycloak은 realm 파일을 다시 넣지 않습니다. 파일이 바뀌면 관리 화면에서 `globee-web`의 Valid redirect URIs와 Web origins를 직접 고칩니다(Brute force detection은 Realm settings → Security defenses).
 
 | 경로 | 설명 |
 | --- | --- |
