@@ -41,6 +41,18 @@ class DogTradeMonth(Base):
     fetched_at: Mapped[datetime] = mapped_column(server_default=NOW)
 
 
+class DogRentMonth(Base):
+    """구·주택 유형별 한 달치 전월세 실거래가."""
+
+    __tablename__ = "dog_rent_months"
+
+    house_type: Mapped[str] = mapped_column(primary_key=True)
+    lawd_cd: Mapped[str] = mapped_column(primary_key=True)
+    ym: Mapped[str] = mapped_column(primary_key=True)
+    trades: Mapped[list] = mapped_column(JSONB)
+    fetched_at: Mapped[datetime] = mapped_column(server_default=NOW)
+
+
 class DogCheck(Base):
     """검사 결과. 실행 하나에 한 줄이다. 원문은 넣지 않는다."""
 
