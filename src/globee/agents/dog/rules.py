@@ -182,13 +182,19 @@ def _is_address_word(word: str) -> bool:
     )
 
 
+_GLUED_LOT = (
+    r"^산?(?:\d+-\d+(?:번지)?|\d+번지"
+    r"|\d+(?=[가-힣][가-힣0-9·.]*[동읍면리]$))"
+)
+
+
 def dong_address(address: str) -> str:
     """첫 동·읍·면·도로 이름까지만. 캘린더에는 번지를 남기지 않는다."""
     words: list[str] = []
     for word in address.split():
         if name := _place_name(word):
-            # '123-4천호동'처럼 붙여 쓴 앞 번지. '123길'은 이름이라 남는다
-            name = re.sub(r"^산?(?:\d+-\d+(?:번지)?|\d+번지)", "", name)
+            # '123-4천호동', '123천호동'처럼 붙여 쓴 앞 번지. '12번길', '101동'은 남긴다
+            name = re.sub(_GLUED_LOT, "", name)
             return " ".join([*words, name])
         if _name_of(word) not in ("", "산"):  # 이름 앞에 적은 번지는 버린다
             words.append(word)
