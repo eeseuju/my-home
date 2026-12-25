@@ -4,7 +4,7 @@ import logging
 from collections.abc import Callable
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import asdict, dataclass, field, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from uuid import UUID
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -13,8 +13,16 @@ from langgraph.types import Command, interrupt
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
 
-from globee.core import store
-from globee.core.contract import Action, Agent, ApprovalCard, PlatformContext, Step
+from globee.core import outbox, store
+from globee.core.contract import (
+    Action,
+    Agent,
+    ApprovalCard,
+    Asks,
+    PlatformContext,
+    Question,
+    Step,
+)
 from globee.core.db import transaction
 from globee.core.errors import InvalidInput, RejectedError, ResultUnknownError
 from globee.core.log import current_run
@@ -25,6 +33,8 @@ log = logging.getLogger(__name__)
 S = RunStatus
 # 마지막 변경이 이보다 오래된 실행은 도중에 꺼진 것으로 본다
 STALE = timedelta(minutes=10)
+# 정리 작업이 잠긴 줄을 기다리는 시간. 넘으면 그 줄은 다음 회차에 한다
+LOCK_TIMEOUT = "5s"
 
 
 class AlreadyDecided(Exception):
@@ -74,11 +84,17 @@ class Runner:
         agents: list[Agent],
         db: Callable[[], AbstractContextManager[Session]] = transaction,
         checkpointer: BaseCheckpointSaver | None = None,
+        send: outbox.Send | None = None,
+        approval_base_url: str = "",
+        bot_agents: tuple[str, ...] = (),
     ) -> None:
         self.agents = {agent.name: agent for agent in agents}
         self.db = db
         # 안 주면 메모리에 둔다. 그러면 서버를 껐다 켠 뒤에는 이어 갈 수 없다
         self.checkpointer = checkpointer or InMemorySaver()
+        self.send = send  # 없으면 알림은 outbox에 쌓이기만 한다
+        self.approval_base_url = approval_base_url
+        self.bot_agents = bot_agents  # 봇이 카드를 올리는 에이전트
 
     def submit(self, installation_id: UUID, payload: dict) -> str:
         """사용자 입력을 접수하고 접수 ID를 돌려준다."""
@@ -109,6 +125,15 @@ class Runner:
             if enabled is not None:
                 row.enabled = enabled
             session.flush()
+
+    def questions(self, installation_id: UUID) -> list[Question]:
+        """답을 기다리는 질문. 질문하지 않는 에이전트면 비어 있다."""
+        agent, ctx = self._load(installation_id)
+        return agent.questions(ctx) if isinstance(agent, Asks) else []
+
+    def overview(self, installation_id: UUID) -> list[str]:
+        agent, ctx = self._load(installation_id)
+        return agent.overview(ctx) if isinstance(agent, Asks) else []
 
     def run_pending(self, installation_id: UUID) -> list[UUID]:
         """처리할 대상을 모아 하나씩 실행한다. 이미 처리한 일은 다시 하지 않는다."""
@@ -178,6 +203,18 @@ class Runner:
             except Exception as error:
                 log.error("정기 실행 실패: %s (%s)", name, type(error).__name__)
 
+    def send_notifications(self, now: datetime | None = None) -> None:
+        """쌓인 알림을 보낸다."""
+        if self.send:
+            outbox.send_pending(
+                self.db,
+                self.agents,
+                self.send,
+                self.approval_base_url,
+                now,
+                self.bot_agents,
+            )
+
     def expire_approvals(self) -> list[UUID]:
         """24시간이 지난 승인 대기를 끝낸다. 바꾼 실행의 ID를 돌려준다."""
         with self.db() as session:
@@ -186,6 +223,7 @@ class Runner:
         for run_id in found:
             try:
                 with self.db() as session:
+                    store.set_lock_timeout(session, LOCK_TIMEOUT)
                     # 그 사이 누가 결정했으면 None이다. 결정 저장에 성공한 쪽만 상태를 바꾼다
                     if (
                         store.save_decision(
@@ -197,7 +235,7 @@ class Runner:
                     store.set_status(session, run_id, S.WAITING_APPROVAL, S.EXPIRED)
                 expired.append(run_id)
             except Exception as error:
-                log.error("승인 만료 처리 실패 (%s)", type(error).__name__)
+                log.error("승인 만료 처리 실패: %s (%s)", run_id, type(error).__name__)
         return expired
 
     def close_stale(self) -> list[UUID]:
@@ -215,6 +253,7 @@ class Runner:
         for run_id, now in found:
             try:
                 with self.db() as session:
+                    store.set_lock_timeout(session, LOCK_TIMEOUT)
                     # 그 사이 다른 서버가 손댔으면 바꾸지 않는다
                     store.set_status(
                         session,
@@ -227,7 +266,7 @@ class Runner:
             except InvalidTransition:
                 continue
             except Exception as error:
-                log.error("멈춘 실행 정리 실패 (%s)", type(error).__name__)
+                log.error("멈춘 실행 정리 실패: %s (%s)", run_id, type(error).__name__)
                 continue
             closed.append(run_id)
         return closed
@@ -258,8 +297,21 @@ class Runner:
             workspace_id=str(row.workspace_id),
             installation_id=str(installation_id),
             config=check_config(agent, row.config),
+            send=lambda name, payload: self._send(row.workspace_id, name, payload),
         )
         return agent, ctx
+
+    def _send(self, workspace_id: UUID, name: str, payload: dict) -> str:
+        """다른 에이전트에 접수만 한다. 여기서 실행까지 하면 그래프 안에서 그래프가 돈다."""
+        with self.db() as session:
+            row = store.find_installation(session, workspace_id, name)
+        if row is None:
+            raise RejectedError("맡길 에이전트가 이 글로브에 없습니다")
+        try:
+            agent, ctx = self._load(row.id)
+            return agent.accept(ctx, payload)
+        except InvalidInput as error:  # 접수하지 않은 것이 분명하다
+            raise RejectedError(str(error)) from None
 
     def _graph(
         self,
@@ -307,7 +359,17 @@ class Runner:
                     store.set_status(session, run_id, S.PLANNED, S.WAITING_APPROVAL)
                     store.open_approval(session, run_id)
                 else:
-                    store.set_status(session, run_id, S.VALIDATED, S.SKIPPED)
+                    reason = state.get("skip_reason")
+                    store.set_status(
+                        session,
+                        run_id,
+                        S.VALIDATED,
+                        S.SKIPPED,
+                        # 다른 알림처럼 보이지 않게 한 줄로 줄인다
+                        skip_reason=" ".join(
+                            str(reason or "").replace("\0", " ").split()
+                        )[:200],
+                    )
         except InvalidTransition:  # 너무 오래 걸려 그 사이 close_stale이 끝냈다
             log.error("이미 끝난 실행입니다")
         return run_id

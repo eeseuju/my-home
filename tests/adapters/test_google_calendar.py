@@ -92,6 +92,11 @@ def test_create_find_and_undo(google, calendar):
     action.undo(external_id)  # 이미 지워졌어도 성공이다
 
 
+def test_place_is_saved(google, calendar):
+    made = calendar.create({**DATA, "location": "명동"}, "run-1")
+    assert google.events[made]["location"] == "명동"
+
+
 def test_event_id_follows_google_rules():
     assert event_id("run-1") == event_id("run-1")
     assert event_id("run-1") != event_id("run-1:2")

@@ -7,15 +7,36 @@ from sqlalchemy import case, func, or_, select, type_coerce, update
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.orm import Session
 
-from globee.core.models import AgentInstallation, Approval, Audit, Run, Workspace
+from globee.core.models import (
+    AgentInstallation,
+    Approval,
+    Audit,
+    BotPrompt,
+    Outbox,
+    Run,
+    Workspace,
+)
 from globee.core.states import InvalidTransition, RunStatus, check_transition
 
 APPROVAL_TTL = timedelta(hours=24)
+# 끝나면 알리는 상태. 사용자가 직접 누른 REJECTED는 뺀다. SKIPPED는 이유가 있을 때만
+NOTIFY_RESULT = {
+    RunStatus.SUCCEEDED,
+    RunStatus.FAILED,
+    RunStatus.EXPIRED,
+    RunStatus.COMPENSATED,
+    RunStatus.MANUAL_REQUIRED,
+}
 
 
 def _jsonb(value: dict | list):
     """jsonb 열에 `||`로 이어 붙일 값."""
     return type_coerce(value, JSONB)
+
+
+def set_lock_timeout(session: Session, timeout: str) -> None:
+    """이 트랜잭션에서만 잠긴 줄을 기다리는 시간을 정한다(set local과 같다)."""
+    session.execute(select(func.set_config("lock_timeout", timeout, True)))
 
 
 def create_run(
@@ -44,6 +65,33 @@ def get_run(session: Session, run_id: UUID) -> Run | None:
     return session.get(Run, run_id, populate_existing=True)
 
 
+def waiting_runs(session: Session, installation_id: UUID) -> list[UUID]:
+    """승인을 기다리는 실행."""
+    return list(
+        session.scalars(
+            select(Run.id)
+            .where(
+                Run.installation_id == installation_id,
+                Run.status == RunStatus.WAITING_APPROVAL,
+            )
+            .order_by(Run.created_at)
+        )
+    )
+
+
+def latest_runs(
+    session: Session, installation_id: UUID, keys: list[str]
+) -> dict[str, Run]:
+    """업무 키마다 마지막 시도. 아직 실행한 적이 없는 키는 빠진다."""
+    rows = session.scalars(
+        select(Run)
+        .where(Run.installation_id == installation_id, Run.business_key.in_(keys))
+        .order_by(Run.attempt)
+        .execution_options(populate_existing=True)
+    )
+    return {run.business_key: run for run in rows}
+
+
 def get_installation(
     session: Session, installation_id: UUID, lock: bool = False
 ) -> AgentInstallation | None:
@@ -64,8 +112,9 @@ def set_status(
     actor: str = "core",
     error: str | None = None,
     idle: timedelta | None = None,
+    skip_reason: str = "",
 ) -> None:
-    """지금 상태가 now일 때만 new로 바꾸고, 감사로그를 함께 남긴다.
+    """지금 상태가 now일 때만 new로 바꾸고, 감사로그와 알림을 함께 남긴다.
 
     idle을 주면 마지막 변경이 그보다 오래됐을 때만 바꾼다.
     """
@@ -90,6 +139,72 @@ def set_status(
         )
     )
     session.flush()
+    _add_notice(session, run_id, new, skip_reason)
+
+
+def _add_notice(
+    session: Session, run_id: UUID, status: RunStatus, skip_reason: str
+) -> None:
+    """알릴 상태면 outbox에 넣는다. 같은 (run_id, kind)가 있으면 넘어간다."""
+    payload: dict[str, str] = {"status": status}
+    if status == RunStatus.WAITING_APPROVAL:
+        kind = "approval_request"
+    elif status == RunStatus.SKIPPED and skip_reason:
+        kind, payload["skip_reason"] = "result", skip_reason
+    elif status in NOTIFY_RESULT:
+        kind = "result"
+    else:
+        return
+    session.execute(
+        insert(Outbox)
+        .values(run_id=run_id, kind=kind, payload=payload)
+        .on_conflict_do_nothing(index_elements=["run_id", "kind"])
+    )
+
+
+def find_pending_notices(session: Session) -> list[tuple[UUID, int]]:
+    """(알림 ID, 지금까지 실패한 횟수)."""
+    rows = session.execute(
+        select(Outbox.id, Outbox.tries).where(Outbox.status == "pending")
+    )
+    return [(notice_id, tries) for notice_id, tries in rows]
+
+
+def claim_notice(session: Session, notice_id: UUID, tries: int) -> Outbox | None:
+    """트랜잭션이 끝날 때까지 잠근다. 남이 잡았거나 그 사이 바뀌었으면 None."""
+    return session.scalar(
+        select(Outbox)
+        .where(
+            Outbox.id == notice_id, Outbox.status == "pending", Outbox.tries == tries
+        )
+        .with_for_update(skip_locked=True)
+        .execution_options(populate_existing=True)
+    )
+
+
+def get_notice_target(session: Session, run_id: UUID) -> tuple[str, str, dict]:
+    """(실행 상태, 에이전트 이름, 설치 설정)."""
+    status, agent, config = session.execute(
+        select(Run.status, AgentInstallation.agent, AgentInstallation.config)
+        .join(AgentInstallation, AgentInstallation.id == Run.installation_id)
+        .where(Run.id == run_id)
+    ).one()
+    return status, agent, config
+
+
+def has_bot_card(session: Session, run_id: UUID) -> bool:
+    """봇이 이 실행의 카드를 만들었는지. 키 모양은 desk.py와 같아야 한다."""
+    key = f"run:{run_id}"
+    return session.scalar(select(BotPrompt.id).filter_by(key=key)) is not None
+
+
+def record_notice_failure(
+    session: Session, run_id: UUID, kind: str, error: str
+) -> None:
+    detail = {"kind": kind, "error": error}
+    session.add(
+        Audit(run_id=run_id, event="notify_failed", actor="core", detail=detail)
+    )
 
 
 def save_external_id(

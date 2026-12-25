@@ -18,7 +18,12 @@ from sqlalchemy.orm import Session as DbSession
 
 from globee.core.contract import Action
 from globee.core.db import transaction
-from globee.core.errors import LookupUnavailable, RejectedError, ResultUnknownError
+from globee.core.errors import (
+    LookupUnavailable,
+    RejectedError,
+    ResultUnknownError,
+    RetryableError,
+)
 from globee.core.models import MessagePost
 
 READ_TIMEOUT = 10
@@ -81,13 +86,7 @@ class Discord:
                 return before.message_id
             raise ResultUnknownError("같은 글을 보내는 중이거나 결과를 모릅니다")
 
-        response = self._send(
-            "POST",
-            self.url,
-            WRITE_TIMEOUT,
-            params={"wait": "true"},  # 올라간 메시지의 ID를 받는다
-            json={"content": content, "allowed_mentions": {"parse": []}},
-        )
+        response = self._post(content)
         # 결과를 모르면 "보내는 중"을 남기고 다시 보내지 않는다
         unknown = "글이 올라갔는지 알 수 없습니다"
         if response is None:
@@ -110,6 +109,25 @@ class Discord:
         except SQLAlchemyError:  # "보내는 중"이 남아 있어 다시 보내지 않는다
             raise ResultUnknownError("올렸지만 기록하지 못했습니다") from None
         return message_id
+
+    def notify(self, content: str) -> None:
+        """알림 한 건. 되돌리지 않아 message_posts에 적지 않는다."""
+        response = self._post(content[:MAX_CONTENT])
+        if response is None:
+            raise ResultUnknownError("알림이 갔는지 알 수 없습니다")
+        if response.status_code == 429:
+            raise RetryableError("알림이 몰려 잠시 뒤에 보내야 합니다")
+        if response.status_code >= 300:
+            raise RejectedError(f"알림 거절: {response.status_code}")
+
+    def _post(self, content: str) -> Response | None:
+        return self._send(
+            "POST",
+            self.url,
+            WRITE_TIMEOUT,
+            params={"wait": "true"},  # 올라간 메시지의 ID를 받는다
+            json={"content": content, "allowed_mentions": {"parse": []}},
+        )
 
     def find(self, marker: str) -> str | None:
         with self.db() as db:

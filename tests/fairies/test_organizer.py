@@ -1,0 +1,282 @@
+"""정리 요정이 묻고, 추천하고, 캘린더 요정에게 맡기는 전체 흐름."""
+
+import re
+from datetime import date, datetime, timedelta
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from globee.agents.organizer import rules
+from globee.core.errors import RetryableError
+
+SEOUL = ZoneInfo("Asia/Seoul")
+SHEET = [
+    {
+        "종류": "맛집",
+        "이름": "을지로 파스타",
+        "주소": "서울 을지로",
+        "링크": "https://a.kr/1",
+    },
+    {"종류": "맛집", "이름": "을지로 국수", "주소": "서울 을지로"},
+    {"종류": "선물", "이름": "핸드크림", "가격": "3만"},
+    {"종류": "전시", "이름": "빛 전시", "주소": "성수", "준비물": "편한 신발"},
+    {"종류": "레시피", "이름": "계란찜"},
+]
+
+
+def in_days(world, n, hour=19):
+    return (world.clock + timedelta(days=n)).replace(hour=hour)
+
+
+def pick_first(text):
+    """파스타집이 목록에 있으면 그것을, 없으면 첫 번째를 고른다."""
+    lines = text.split("목록:\n")[1].splitlines()
+    best = next((n for n, line in enumerate(lines, 1) if "파스타" in line), 1)
+    return {"picks": [{"number": best, "reason": "저장해 둔 곳이에요"}]}
+
+
+def quiet(world):
+    """민지는 친구, 생일은 기념일, 나머지는 그 밖의 일정으로 분류한다."""
+    world.llm.answers["EventKind"] = lambda text: {
+        "kind": "friend"
+        if "민지" in text
+        else "anniversary"
+        if "생일" in text
+        else "other"
+    }
+    world.llm.answers["Picks"] = pick_first
+    world.sheet.table = SHEET
+
+
+def scan(world):
+    return world.desk.submit("organizer", {"scan": True})
+
+
+def test_friend_meal_ends_in_the_calendar(world):
+    quiet(world)
+    start = in_days(world, 10)
+    world.calendar.add("meet", "민지 만나기", start, 2)
+    scan(world)
+
+    first = world.card()
+    assert "민지 만나기" in first.title
+    world.press(first, "식사")
+    ask = world.card()
+    assert "적어 주세요" in world.press(ask, "적기", fields={"area": "을지로"})
+    assert world.press(ask, "적기", fields={"area": "을지로", "budget": "3만"}) == (
+        "답을 받았어요"
+    )
+
+    offer = world.card()
+    assert "을지로 파스타" in offer.lines[0]
+    assert (
+        "핸드크림" not in world.llm.asked[-1][1]
+    )  # 종류가 다르면 LLM에 보이지도 않는다
+    world.press(offer, "1. 을지로 파스타")
+    assert world.calendar.items["meet"].title == "민지 만나기"  # 아직 승인 전이다
+
+    final = world.card()
+    assert "일정 고치기" in final.title
+    world.press(final, "캘린더에 넣기")
+    changed = world.calendar.items["meet"]
+    assert changed.title == "민지 만나기 · 을지로 파스타"
+    assert changed.start == start
+    [post] = world.discord.posts.values()
+    assert "https://a.kr/1" in post
+
+
+def test_reroll_hides_what_was_shown(world):
+    quiet(world)
+    world.calendar.add("meet", "민지 만나기", in_days(world, 10), 2)
+    scan(world)
+    world.press(world.card(), "식사")
+    world.press(world.card(), "적기", fields={"area": "을지로", "budget": "3만"})
+    world.press(world.card(), "다시 추천")
+
+    second = world.card()
+    assert "을지로 국수" in second.lines[0]
+    world.press(second, "다시 추천")
+    empty = world.card()
+    assert "찾지 못했어요" in empty.title  # 음식점은 지어내지 않는다
+    world.press(empty, "이번엔 그만할래요")
+    scan(world)
+    assert [p for p in world.cards() if p.buttons] == []
+
+
+def test_gift_is_marked_only_after_it_is_ready(world):
+    quiet(world)
+    day = in_days(world, 10, 0)
+    world.calendar.add("bday", "엄마 생일", day, all_day=True)
+    scan(world)
+    world.press(world.card(), "네, 준비할래요")
+    world.press(world.card(), "적기", fields={"category": "뷰티", "budget": "5만"})
+    world.press(world.card(), "1. 핸드크림")
+
+    buy = world.card()
+    hosts = {
+        urlsplit(url).hostname
+        for url in re.findall(r"https?://[^\s)>\]]+", " ".join(buy.lines))
+    }
+    assert hosts == {"search.shopping.naver.com"}
+    assert world.calendar.items["bday"].title == "엄마 생일"
+    world.press(buy, "선물 준비 완료")
+    world.press(world.card(), "캘린더에 넣기")
+    assert world.calendar.items["bday"].title == "엄마 생일 (🎁 선물 준비 완료)"
+    assert world.calendar.items["bday"].all_day
+
+
+def test_empty_weekend_becomes_a_new_event(world):
+    quiet(world)
+    for key in [k for k in world.calendar.items if k.startswith("busy")]:
+        del world.calendar.items[key]
+    world.llm.answers["Picks"] = lambda text: {
+        "picks": [{"number": 1, "reason": "전시예요"}]
+    }
+    world.sheet.table = [SHEET[3]]
+    scan(world)
+    cards = [p for p in world.cards() if p.buttons]
+    assert cards and all("비어 있어요" in p.title for p in cards)
+    world.press(cards[0], "외출")
+    offer = next(p for p in world.cards() if p.buttons)
+    world.press(offer, "1. 빛 전시")
+    when = next(p for p in world.cards() if p.fields)
+    assert "편한 신발" in " ".join(when.lines)
+    fields = {"day": "일", "start": "25시", "hours": "2"}
+    assert world.press(when, "적기", fields=fields).startswith("⚠️")
+    world.press(when, "적기", fields={**fields, "start": "14:00"})
+    final = next(p for p in world.cards() if "새 일정" in p.title)
+    world.press(final, "캘린더에 넣기")
+    [made] = world.calendar.made.values()
+    assert made["title"] == "[모임] 빛 전시"
+    assert datetime.fromisoformat(made["start"]).weekday() == 6
+
+
+def test_home_ideas_come_from_the_llm_when_the_list_is_empty(world):
+    quiet(world)
+    for key in [k for k in world.calendar.items if k.startswith("busy")]:
+        del world.calendar.items[key]
+    world.sheet.table = []
+    world.llm.answers["Ideas"] = {
+        "ideas": [{"title": "종이 모빌", "reason": "쉬워요", "supplies": ["색종이"]}]
+    }
+    scan(world)
+    world.press(next(p for p in world.cards() if p.buttons), "집에서")
+    offer = next(p for p in world.cards() if p.buttons)
+    assert "AI 제안" in offer.lines[0]
+
+
+def test_other_events_and_tagged_events_are_left_alone(world):
+    quiet(world)
+    world.calendar.add("work", "팀 회의", in_days(world, 10))
+    world.calendar.add("gym", "[운동] 민지랑 하체", in_days(world, 9))
+    scan(world)
+    scan(world)
+    assert world.cards() == []
+    # 보통 일정은 한 번만 분류한다. 요정이 만든 일정은 LLM에 묻지도 않는다
+    asked = [text for _, text, _ in world.llm.asked if text != "출장"]
+    assert asked == ["팀 회의"]
+
+
+def test_same_question_cannot_be_answered_twice(world):
+    quiet(world)
+    world.calendar.add("meet", "민지 만나기", in_days(world, 10), 2)
+    scan(world)
+    world.press(world.card(), "다른 계획")
+    ask = world.card()
+    world.press(ask, "적기", fields={"note": "한강 피크닉"})
+    assert world.press(ask, "적기", fields={"note": "영화"}) in (
+        "⚠️ 이미 지나간 질문이에요",
+        "이미 끝난 카드예요",
+    )
+    world.press(world.card(), "캘린더에 넣기")
+    assert world.calendar.items["meet"].title == "민지 만나기 · 한강 피크닉"
+
+
+def test_llm_trouble_is_retried_the_next_day_only(world):
+    quiet(world)
+    world.calendar.add("meet", "민지 만나기", in_days(world, 9), 2)
+    good = world.llm.answers["EventKind"]
+    world.llm.answers["EventKind"] = RetryableError
+    scan(world)
+    scan(world)
+    asked = [text for _, text, _ in world.llm.asked]
+    assert asked.count("민지 만나기") == 1  # 같은 날 계속 부르지 않는다
+    world.llm.answers["EventKind"] = good
+    world.clock += timedelta(days=1)
+    scan(world)
+    assert any("민지 만나기" in p.title for p in world.cards())
+
+
+@pytest.mark.parametrize(
+    ("text", "won"),
+    [
+        ("30000", 30000),
+        ("3만", 30000),
+        ("3만5천원", 35000),
+        ("1.5만", 15000),
+        ("30,000원", 30000),
+        ("", None),
+        ("원", None),
+        ("많이", None),
+    ],
+)
+def test_parse_won(text, won):
+    assert rules.parse_won(text) == won
+
+
+def test_sheet_url_must_be_http():
+    row = {"이름": "x", "링크": "javascript:alert(1)"}
+    assert rules.read_interest(row).source_url == ""
+
+
+def test_days_to_scan_covers_missed_days():
+    today = date(2026, 12, 1)
+    assert rules.days_to_scan(today, 10, 3) == [
+        date(2026, 12, d) for d in (8, 9, 10, 11)
+    ]
+
+
+REAL = {
+    "이름": "겨울 축제",
+    "분류": "행사·장소",
+    "위치/주소": "서울 용산구",
+    "날짜·운영시간": "2027-01-01 ~ 2027-01-07, 10:30-22:00",
+    "가격/메모": "입장료 15,000원",
+    "인스타 링크": "https://www.instagram.com/reel/abc/",
+    "상태": "가고 싶음",
+}
+
+
+def test_reads_the_columns_muse_really_writes():
+    found = rules.read_interest(REAL)
+    assert (found.kind, found.place) == ("outing", "서울 용산구")
+    assert found.source_url == REAL["인스타 링크"]
+    assert "15,000원" in found.note and "22:00" in found.note
+    assert rules.read_interest({**REAL, "분류": "먹거리·장소"}).kind == "restaurant"
+    assert rules.read_interest({**REAL, "상태": "다녀옴"}) is None
+
+
+@pytest.mark.parametrize(
+    ("day", "is_open"),
+    [("2026-12-26", False), ("2026-12-31", True), ("2027-01-07", True)],
+)
+def test_event_period(day, is_open):
+    first = date.fromisoformat(day)
+    note = rules.read_interest(REAL).note
+    assert rules.open_during(note, first, first + timedelta(days=1)) == is_open
+    assert rules.open_during("매일 09:00-18:00", first, first)
+
+
+def test_finished_event_and_removed_row_are_not_offered(world):
+    quiet(world)
+    world.calendar.add("meet", "민지 만나기", in_days(world, 10), 2)
+    old = {**REAL, "분류": "맛집", "날짜·운영시간": "2020-01-01 ~ 2020-01-07"}
+    world.sheet.table = [old, SHEET[0], SHEET[1]]
+    scan(world)
+    world.press(world.card(), "식사")
+    world.press(world.card(), "적기", fields={"area": "을지로", "budget": "3만"})
+    assert "겨울 축제" not in world.llm.asked[-1][1]
+    world.sheet.table = [old]  # 시트에서 지웠다
+    world.press(world.card(), "다시 추천")
+    assert "찾지 못했어요" in world.card().title

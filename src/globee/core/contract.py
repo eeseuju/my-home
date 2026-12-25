@@ -1,10 +1,31 @@
 """모든 에이전트가 지키는 약속."""
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, field_validator
+
+_HHMM = r"([01]\d|2[0-3]):[0-5]\d"
+
+
+class AgentConfig(BaseModel):
+    """모든 에이전트 설정의 공통 칸. config_model이 물려받는다."""
+
+    # 에이전트가 코드에 적은 기본값도 검사한다. 안 그러면 틀린 기본값이 그대로 쓰인다
+    model_config = ConfigDict(validate_default=True)
+
+    # 알림을 보내지 않는 시간(서울 시각). 비우면 방해 금지가 없다
+    quiet_hours: str = "23:00-08:00"
+
+    # Field(pattern=)은 자식이 기본값을 바꿔 다시 선언하면 사라진다
+    @field_validator("quiet_hours")
+    @classmethod
+    def _check_quiet_hours(cls, value: str) -> str:
+        if value and not re.fullmatch(f"{_HHMM}-{_HHMM}", value):
+            raise ValueError("quiet_hours는 HH:MM-HH:MM 모양이거나 비어 있어야 합니다")
+        return value
 
 
 @dataclass
@@ -39,6 +60,21 @@ class ApprovalCard:
     choices: list[str] = field(default_factory=list)  # 비어 있으면 승인·거절만
 
 
+@dataclass
+class Question:
+    """승인 전에 사용자에게 묻는 것. 답은 trigger와 같은 길(accept)로 들어온다.
+
+    답의 모양: {"question": id, "answer": 고른 값, "fields": {...}, "picks": [...]}
+    """
+
+    id: str  # 같은 질문이면 같은 값. 단계가 바뀌면 달라져야 한다
+    title: str
+    lines: list[str] = field(default_factory=list)
+    options: dict[str, str] = field(default_factory=dict)  # 답으로 올 값 -> 버튼 글자
+    fields: dict[str, str] = field(default_factory=dict)  # 직접 적을 칸 이름 -> 설명
+    picks: list[str] = field(default_factory=list)  # 여러 개 고를 수 있는 목록
+
+
 def _not_running(*args: Any) -> Any:
     raise RuntimeError("실행 중인 그래프 안에서만 쓸 수 있습니다")
 
@@ -56,6 +92,9 @@ class PlatformContext:
     request_approval: Callable[[ApprovalCard], str | None] = _not_running
     # 승인된 Step을 순서대로 실행하고 external_id를 돌려준다
     execute: Callable[[list[Step]], dict[str, str]] = _not_running
+    # 같은 글로브의 다른 에이전트에게 일을 맡긴다. (이름, payload) -> 접수 ID.
+    # 접수만 한다. 실행과 승인은 받은 에이전트가 자기 차례에 따로 한다
+    send: Callable[[str, dict], str] = _not_running
 
 
 @runtime_checkable
@@ -83,11 +122,28 @@ class Agent(Protocol):
         ...
 
     def build_graph(self, ctx: PlatformContext) -> Any:
-        """LangGraph StateGraph를 만든다."""
+        """LangGraph StateGraph를 만든다.
+
+        승인 없이 끝낼 때 상태에 skip_reason을 넣으면 그 이유를 Discord로 알린다.
+        코드에 적어 둔 문구만 넣는다. 사용자가 쓴 글, 주소, LLM의 답은 넣지 않는다.
+        """
         ...
 
     def approval_card(self, state: Any) -> ApprovalCard: ...
 
     def actions(self, ctx: PlatformContext) -> dict[str, Action]:
         """허용된 외부 쓰기 목록. 키는 Action의 name과 같다."""
+        ...
+
+
+@runtime_checkable
+class Asks(Protocol):
+    """사용자에게 질문도 하는 에이전트. 필요한 에이전트만 더한다."""
+
+    def questions(self, ctx: PlatformContext) -> list[Question]:
+        """지금 답을 기다리는 질문. 읽기만 한다."""
+        ...
+
+    def overview(self, ctx: PlatformContext) -> list[str]:
+        """지금 상태를 사람이 읽을 글로. 읽기만 한다."""
         ...

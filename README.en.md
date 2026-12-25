@@ -120,12 +120,13 @@ Everyday chores are scattered across many apps. Checking a single jeonse listing
 | core: web API (globe list, intake, run list, approval card, approval decision) | ✅ Done (login with one test token; 403 if you do not own the globe) |
 | Google Calendar adapter | ✅ Done |
 | CI (Ruff, import direction check, pytest with coverage, Gitleaks) | ✅ Done |
-| Jeonse Fraud Detector first graph (sample listing → verdict → approval → calendar event) | 🚧 First integration |
+| Jeonse Fraud Detector (read listing → approval → calendar event; verdict is ⚪ until trade prices are connected) | 🚧 In progress |
 | Workout Agent | 🚧 Design done, not implemented |
 | Fridge Keeper | ⏳ Planned |
 | core: automatic undo (in reverse order after a mid-run rejection), stale-run cleanup function | ✅ Done |
 | core: scheduler (scheduled runs, automatic approval expiry, stale-run cleanup) | ✅ Done (runs while the API server is up) |
-| core: notifications (outbox), login (Keycloak) | ⏳ Planned |
+| core: notifications (outbox → Discord, quiet hours, up to 3 tries) | ✅ Done (runs while the API server is up) |
+| core: login (Keycloak) | ⏳ Planned |
 | Web (3D globe, approval inbox, dashboard) | ⏳ Planned (only previous-concept prototype screens exist) |
 | T1–T8 scenario tests | ⏳ Planned |
 
@@ -291,7 +292,7 @@ A terminal demo walks the Jeonse Fraud Detector from intake to approval. **It us
 uv run --env-file .env python -m globee.demo "listing text"
 ```
 
-1. It accepts the text and creates a run. For now, any text is judged as a fixed sample listing.
+1. It accepts the text and creates a run. An LLM reads the address and deposit (needs `LLM_API_KEY` and `LLM_MODEL` in `.env`). Listings with missing information or monthly rent end as `SKIPPED`, and the verdict stays ⚪ (not enough evidence) until trade prices are connected.
 2. It shows the approval card (reasons, and what will be created on approval) and pauses.
 3. Press `y` to create a viewing event in the calendar and re-check it. Press `n` to change nothing.
 4. It prints the final status, the external IDs it created, and the status changes in the audit log.
@@ -380,7 +381,8 @@ Results, marked as real calls or injected errors, will be recorded in `tests/sce
     - [x] Contract, state transitions, error types
     - [x] Minimal runner, wait for approval and resume
     - [x] Compensation runner
-    - [ ] Notifications (outbox), audit log export
+    - [x] Notifications (outbox)
+    - [ ] Audit log export
     - [x] Scheduler, automatic approval expiry
     - [x] Web API, per-globe permissions (test token)
     - [ ] Login (Keycloak)
@@ -399,9 +401,9 @@ Results, marked as real calls or injected errors, will be recorded in `tests/sce
 
 ```text
 ├── src/globee/
-│   ├── core/          # contract, states, runner, store, DB and models (SQLAlchemy), API, logging, scheduler (later outbox)
+│   ├── core/          # contract, states, runner, store, DB and models (SQLAlchemy), API, logging, scheduler, outbox
 │   ├── agents/        # agent code; each owner edits only their folder (dog/, later workout/, fridge/ ...)
-│   ├── adapters/      # external tool connections (google_calendar.py, llm.py, later todo/, messenger/ ...)
+│   ├── adapters/      # external tool connections (google_calendar.py, llm.py, todoist.py, discord.py ...)
 │   ├── main.py        # API server (uvicorn globee.main:app)
 │   └── demo.py        # terminal demo
 ├── agents/            # per-agent docs (workout/README.md, design blueprint)

@@ -9,6 +9,7 @@ from globee.core.db import open_checkpointer, transaction
 from globee.core.log import setup_logging
 from globee.core.models import AgentInstallation, Audit, Workspace
 from globee.core.runner import Runner
+from globee.core.states import RunStatus
 from globee.core.store import get_run
 
 OWNER = "demo-user"
@@ -42,6 +43,11 @@ def main(text: str) -> None:
     if not runs:
         print("이미 처리한 글이에요. 글을 조금 바꿔서 다시 해 보세요.")
     for run_id in runs:
+        with transaction() as session:
+            run = get_run(session, run_id)
+        if run and run.status != RunStatus.WAITING_APPROVAL:  # SKIPPED, FAILED
+            print("\n2. 승인 없이 끝남:", run.status, " ".join(run.errors))
+            continue
         card = runner.card(run_id)
         print("\n2. 승인 대기")
         print("  ", card["title"])
