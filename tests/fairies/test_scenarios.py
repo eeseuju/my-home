@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, select, update
 
 from globee.core.api import create_app
+from globee.core.auth import fixed_token
 from globee.core.errors import RejectedError, ResultUnknownError
 from globee.core.models import AgentInstallation, Approval, Audit, Run
 from globee.core.states import RunStatus as S
@@ -222,7 +223,7 @@ def expire_and_retry(world, run_id):
     assert world.runner.expire_approvals() == [run_id]
     world.cards()
     token = "t" * 32
-    api = TestClient(create_app(world.runner, token=token, user="user-1"))
+    api = TestClient(create_app(world.runner, fixed_token(token, "user-1")))
     return api.post(
         f"/runs/{run_id}/retry", headers={"Authorization": f"Bearer {token}"}
     )

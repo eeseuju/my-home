@@ -1,7 +1,6 @@
-"""웹이 부르는 API. 로그인을 붙이기 전까지 시험용 토큰 하나로 사용자 한 명을 확인한다."""
+"""웹이 부르는 API. 누구인지는 auth.py가, 그 사람의 글로브인지는 여기서 확인한다."""
 
 import logging
-import secrets
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -16,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
 from sqlalchemy.exc import DataError
 
 from globee.core import store
+from globee.core.auth import CheckToken, LoginUnavailable
 from globee.core.errors import InvalidInput
 from globee.core.models import AgentInstallation, Run
 from globee.core.runner import (
@@ -68,11 +68,7 @@ class AgentChange(BaseModel):
     config: dict = Field(default_factory=dict)  # 바꿀 칸만
 
 
-def create_app(runner: Runner, token: str, user: str) -> FastAPI:
-    """token을 가진 사람을 user로 본다."""
-    if len(token) < 32:
-        raise ValueError("시험용 토큰은 32자 이상이어야 합니다")
-
+def create_app(runner: Runner, check_token: CheckToken) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         """서버가 켜져 있는 동안만 정기 실행을 돌린다."""
@@ -87,9 +83,8 @@ def create_app(runner: Runner, token: str, user: str) -> FastAPI:
     _add_error_handlers(app)
 
     def current_user(sent: Token) -> str:
-        if sent is None or not secrets.compare_digest(
-            sent.credentials.encode(), token.encode()
-        ):
+        user = check_token(sent.credentials) if sent else None
+        if not user:
             raise ApiError(401, "UNAUTHORIZED", "토큰이 없거나 틀렸어요")
         return user
 
@@ -251,6 +246,12 @@ def _add_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(ApiError)
     def api_error(request: Request, error: ApiError):
         return reply(request, error.status, error.code, error.message)
+
+    @app.exception_handler(LoginUnavailable)
+    def login_unavailable(request: Request, error: LoginUnavailable):
+        log.warning("로그인 서버에 연결할 수 없어 503으로 답합니다")
+        message = "로그인 서버에 연결할 수 없어요. 잠시 뒤 다시 해 주세요"
+        return reply(request, 503, "LOGIN_UNAVAILABLE", message)
 
     @app.exception_handler(InvalidInput)
     def invalid_input(request: Request, error: InvalidInput):

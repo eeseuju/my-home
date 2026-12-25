@@ -14,7 +14,7 @@
 
 | 항목 | 지금 코드 | 이 문서의 목표 |
 | --- | --- | --- |
-| core 모듈 | `contract`, `states`, `errors`, `runner`, `store`, `db`, `log`, `api`, `scheduler`, `outbox`, `retry` | `registry`, `approvals`, `auth`, `compensation`, `audit` 추가 |
+| core 모듈 | `contract`, `states`, `errors`, `runner`, `store`, `db`, `log`, `api`, `scheduler`, `outbox`, `retry`, `auth` | `registry`, `approvals`, `compensation`, `audit` 추가 |
 | `PlatformContext` | `workspace_id`, `installation_id`, `config`, `request_approval`, `execute`, `send` | `audit`, `notify` 추가 |
 | 멈춘 실행 정리 | API 서버의 스케줄러가 5분마다 `Runner.close_stale()`을 부름 | 같음 |
 | 승인 만료 | 24시간이 지난 승인 대기를 스케줄러가 5분마다 `EXPIRED`로 바꿈 | 같음 |

@@ -117,7 +117,7 @@
 | core: 계약, 상태 전이, 오류 종류 | ✅ 완료 |
 | core: 최소 실행기 (접수, 업무 키 중복 방지, 승인 대기·재개, 실행 후 재조회) | ✅ 완료 |
 | Neon 공통 테이블과 migrate, SQLAlchemy 2.0 모델 | ✅ 완료 |
-| core: 웹용 API (글로브 목록, 접수, 실행 목록, 승인 카드, 승인 결정) | ✅ 완료 (시험용 토큰 1개로 로그인, 글로브 주인이 아니면 403) |
+| core: 웹용 API (글로브 목록, 접수, 실행 목록, 승인 카드, 승인 결정) | ✅ 완료 (Keycloak 설정이 없으면 시험용 토큰 1개로 로그인, 글로브 주인이 아니면 403) |
 | Google Calendar 어댑터 | ✅ 완료 |
 | CI (Ruff, import 방향 검사, pytest·커버리지, Gitleaks) | ✅ 완료 |
 | 전세사기탐지 (매물 글 읽기 → 실거래가로 전세가율 판정 → 승인 → 캘린더 일정) | 🚧 구현 중 |
@@ -125,8 +125,8 @@
 | 냉장고지킴이 | ⏳ 예정 |
 | core: 자동 되돌리기 (중간에 거절되면 역순으로), 멈춘 실행 정리 함수 | ✅ 완료 |
 | core: 스케줄러 (정기 실행, 승인 자동 만료, 멈춘 실행 정리) | ✅ 완료 (API 서버가 켜져 있을 때 동작) |
+| core: 로그인 토큰 검사 (Keycloak) | ✅ 완료 (`KEYCLOAK_ISSUER`가 있을 때 동작) |
 | core: 알림(outbox → Discord, 방해 금지, 3번까지 재시도) | ✅ 완료 (API 서버가 켜져 있을 때 동작) |
-| core: 로그인(Keycloak) | ⏳ 예정 |
 | 웹 (3D 글로브, 승인함, 종합 대시보드) | ⏳ 예정 (이전 컨셉 프로토타입 화면만 있음) |
 | T1~T8 시나리오 시험 | ⏳ 예정 |
 
@@ -264,7 +264,7 @@ flowchart LR
    DATABASE_URL=your-neon-url
    GOOGLE_SERVICE_ACCOUNT_FILE=./secrets/sa.json
    GOOGLE_CALENDAR_ID=xxxx@group.calendar.google.com
-   API_TEST_TOKEN=your-test-token   # API 서버를 켤 때만. 32자 이상
+   API_TEST_TOKEN=your-test-token   # API 서버를 Keycloak 없이 켤 때만. 32자 이상
    ```
    `API_TEST_TOKEN`은 아래 명령으로 만듭니다.
    ```sh
@@ -301,7 +301,9 @@ uv run --env-file .env python -m globee.demo "매물 글"
 
 ### API 서버
 
-웹 화면이 부를 API입니다. 지금은 시험용 토큰 하나로 로그인하고, 그 토큰을 가진 사람을 데모 사용자로 봅니다.
+웹 화면이 부를 API입니다. `KEYCLOAK_ISSUER`가 있으면 Keycloak이 발급한 액세스 토큰만 받습니다(시험용 토큰은 쓸 수 없습니다). 없으면 시험용 토큰 하나로 로그인하고, 그 토큰을 가진 사람을 데모 사용자로 봅니다. Keycloak 설정 예시는 `infra/keycloak/globee-realm.json`입니다.
+
+지금은 캘린더, Todoist, Discord가 서버에 하나씩만 연결되어 있어서 로그인 계정은 주인 한 명만 만듭니다. 사람마다 따로 연결하는 기능은 아직 없습니다.
 
 ```sh
 uv run --env-file .env uvicorn globee.main:app
@@ -309,7 +311,7 @@ uv run --env-file .env uvicorn globee.main:app
 
 서버가 켜져 있는 동안 에이전트는 정해 둔 시각(서울 시각)에 스스로 실행되고, 5분마다 만료된 승인과 멈춘 실행을 정리합니다. **전세사기탐지는 접수 뒤 5분 안에 실행되며, 진짜 DB와 캘린더를 씁니다.**
 
-서버를 켠 뒤 http://localhost:8000/docs 에서 API를 직접 눌러 볼 수 있습니다. 요청에는 `Authorization: Bearer <API_TEST_TOKEN>` 헤더가 필요합니다.
+서버를 켠 뒤 http://localhost:8000/docs 에서 API를 직접 눌러 볼 수 있습니다. 요청에는 `Authorization: Bearer <토큰>` 헤더가 필요합니다. 토큰은 Keycloak 액세스 토큰이고, `KEYCLOAK_ISSUER`가 없으면 `API_TEST_TOKEN`입니다.
 
 | 경로 | 설명 |
 | --- | --- |
@@ -390,7 +392,8 @@ DB 테스트는 실행할 때마다 임시 schema를 만들고 끝나면 전부 
     - [ ] 감사로그 내보내기
     - [x] 스케줄러, 승인 자동 만료
     - [x] 웹용 API, 글로브별 권한 (시험용 토큰)
-    - [ ] 로그인(Keycloak)
+    - [x] 로그인 토큰 검사(Keycloak)
+    - [ ] 웹 로그인 화면
     - [x] Postgres Checkpointer로 재시작 후 복구
 - [ ] 1단계 에이전트: 전세사기탐지, 운동, 냉장고지킴이 + 각자 T1~T8
 - [ ] 웹: 3D 글로브, 승인함, 종합 대시보드
