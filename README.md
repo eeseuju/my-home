@@ -299,6 +299,8 @@ uv run --env-file .env python -m globee.demo "매물 글"
 
 같은 글을 다시 넣으면 이미 처리한 업무라서 새 실행을 만들지 않습니다. 실패(`FAILED`)로 끝난 글만 다시 실행합니다.
 
+넣은 글은 API의 `POST /workspaces/{ws}/agents/dog/trigger`에 `{"listing": "<매물 번호>", "action": "delete"}`를 보내 지웁니다. 매물 번호는 글을 넣을 때의 응답(`accepted_id`)이나 기록 카드의 `id`입니다. 접수한 글, 질문, 검사 결과가 함께 지워집니다. 승인 카드, 캘린더 일정, Todoist 할 일은 남습니다.
+
 ### 동네 시세 보기
 
 동 이름과 집 종류를 넣으면 최근 12개월에 신고된 매매·새 전세 계약과, 같은 건물끼리 견준 전세가율을 보여 줍니다. `.env`에 `DATABASE_URL`, `DATA_GO_KR_SERVICE_KEY`, `JUSO_CONFM_KEY`가 필요하고, `python -m globee.core.db`로 테이블을 먼저 만듭니다. 처음 조회하는 구는 1분쯤 걸립니다.

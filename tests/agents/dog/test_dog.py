@@ -917,7 +917,9 @@ def test_records_show_latest_check_per_listing(session, runner, installation):
     found, failed = runner.records(workspace)
 
     assert failed == []
-    assert {record["id"] for record in found} == {str(first), str(again)}
+    assert {record["id"] for record in found} == {
+        str(check.listing_id) for check in _checks(session)
+    }
     assert found[0]["title"] == "OO동 · 전세 29,000만 원"
     assert found[0]["status"] == "🔴 위험"
     assert found[0]["summary"] == "전세가율 93.5% (참고용)"

@@ -299,6 +299,8 @@ uv run --env-file .env python -m globee.demo "listing text"
 
 Submitting the same text again creates no new run, because that business key was already handled.
 
+To delete a submitted listing, send `{"listing": "<listing id>", "action": "delete"}` to `POST /workspaces/{ws}/agents/dog/trigger`. The listing id is the `accepted_id` returned on submit, or the `id` of its record card. The text, questions and check results are deleted together. The approval card, calendar event and Todoist task remain.
+
 ### Neighborhood prices
 
 Give a neighborhood (dong) and a housing type to see sales and new jeonse contracts reported in the last 12 months, with a jeonse ratio compared building by building. Needs `DATABASE_URL`, `DATA_GO_KR_SERVICE_KEY` and `JUSO_CONFM_KEY` in `.env`; run `python -m globee.core.db` first. The first lookup of a district takes about a minute.
