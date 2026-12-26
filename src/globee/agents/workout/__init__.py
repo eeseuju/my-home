@@ -88,6 +88,8 @@ def _read_day(value: object, today: date) -> date:
         raise InvalidInput("운동한 날을 YYYY-MM-DD로 넣어 주세요")
     try:
         day = date.fromisoformat(value)
+        if day.isoformat() != value:
+            raise ValueError
     except ValueError:
         raise InvalidInput("운동한 날을 YYYY-MM-DD로 넣어 주세요") from None
     if day > today:

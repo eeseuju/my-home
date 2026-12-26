@@ -108,6 +108,8 @@ def test_edges_are_accepted(session, agent, installation, changes):
         {"done_on": None},
         {"done_on": "어제"},
         {"done_on": 20261223},
+        {"done_on": "20261223"},
+        {"done_on": "2026-W52-3"},
         {"done_on": "2026-12-25"},  # 내일
         {"done_on": "2026-12-09"},  # 15일 전
         {"input_key": None},
