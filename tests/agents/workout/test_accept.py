@@ -1,15 +1,20 @@
-from contextlib import nullcontext
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
 from datetime import date
+from threading import Barrier
+from uuid import uuid4
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
+from sqlalchemy.orm import Session
 
 from globee.agents.workout import WorkoutAgent
 from globee.agents.workout.config import WorkoutConfig
 from globee.agents.workout.models import WorkoutLog
 from globee.core.contract import PlatformContext
+from globee.core.db import engine, migrate
 from globee.core.errors import InvalidInput
-from globee.core.models import AgentInstallation
+from globee.core.models import AgentInstallation, Workspace
 from globee.core.runner import Runner
 
 TODAY = date(2026, 12, 24)
@@ -139,3 +144,47 @@ def test_runner_submit_reaches_accept(session, agent, installation):
     log_id = runner.submit(installation, LOG)
 
     assert session.get(WorkoutLog, log_id).input_key == "save-1"
+
+
+def test_concurrent_same_input_key_saves_one_pending_log(session):
+    db_engine = engine()
+    schema = f"test_{uuid4().hex}"
+    with db_engine.begin() as conn:
+        conn.execute(text(f"create schema {schema}"))
+    try:
+        with db_engine.begin() as conn:
+            conn.execute(text(f"set local search_path to {schema}"))
+            migrate(conn)
+            with Session(conn) as setup:
+                globe = Workspace(owner_user_id="user-1", name="concurrent")
+                setup.add(globe)
+                setup.flush()
+                installation = AgentInstallation(workspace_id=globe.id, agent="workout")
+                setup.add(installation)
+                setup.flush()
+                installation_id = installation.id
+
+        ready = Barrier(2, timeout=10)
+
+        @contextmanager
+        def concurrent_db():
+            with Session(db_engine) as request, request.begin():
+                request.execute(text(f"set local search_path to {schema}"))
+                request.execute(text("set local statement_timeout to '10s'"))
+                ready.wait()
+                yield request
+
+        agent = WorkoutAgent(db=concurrent_db, today=lambda: TODAY)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first, second = pool.map(
+                lambda _: agent.accept(_ctx(installation_id), LOG), range(2)
+            )
+
+        with Session(db_engine) as saved:
+            saved.execute(text(f"set local search_path to {schema}"))
+            [log] = saved.scalars(select(WorkoutLog))
+            assert first == second == str(log.id)
+            assert log.parse_status == "pending"
+    finally:
+        with db_engine.begin() as conn:
+            conn.execute(text(f"drop schema {schema} cascade"))
