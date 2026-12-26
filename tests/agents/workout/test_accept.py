@@ -114,6 +114,7 @@ def test_edges_are_accepted(session, agent, installation, changes):
         {"done_on": "2026-12-09"},  # 15일 전
         {"input_key": None},
         {"input_key": "  "},
+        {"input_key": "save\x00key"},
         {"input_key": "k" * 101},
     ],
 )

@@ -99,6 +99,7 @@ class WorkoutAgent:
         if (
             not isinstance(input_key, str)
             or not input_key.strip()
+            or "\x00" in input_key
             or len(input_key) > MAX_KEY
         ):
             raise InvalidInput("저장 요청 키가 올바르지 않습니다")
