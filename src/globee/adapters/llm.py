@@ -20,6 +20,7 @@ from globee.core.toolcalls import note_retry, tracked
 API_URL = "https://api.openai.com/v1/responses"
 MAX_ATTEMPTS = 3
 DEFAULT_TIMEOUT = 30.0
+WEB_SEARCH_TIMEOUT = 90.0  # 웹 검색은 여러 페이지를 읽어서 오래 걸린다
 # OpenAI 공식 문서(File inputs / Images and vision): 파일당 50MB 미만, PNG/JPEG/WEBP/GIF
 MAX_IMAGE_BYTES = 50 * 1024 * 1024
 ALLOWED_IMAGE_TYPES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
@@ -228,11 +229,12 @@ class OpenAILLM:
         *,
         images: Sequence[ImageInput] = (),
         check: Callable[[T], str | None] | None = None,
+        web_search: bool = False,
     ) -> T:
         """글(과 사진)을 지시문에 따라 schema 형식으로 돌려준다.
 
         - user_text는 instructions와 섞지 않고 따로 보낸다.
-        - tool은 켜지 않고, store=False로 저장 옵션을 끈다.
+        - tool은 web_search=True일 때 웹 검색 하나만 켠다. store=False로 저장 옵션을 끈다.
         - 호출은 처음을 포함해 최대 3번이다.
         """
         _validate_images(images)
@@ -265,11 +267,16 @@ class OpenAILLM:
                 },
                 "store": False,
             }
+            if web_search:
+                payload["tools"] = [{"type": "web_search"}]
+            timeout = (
+                max(self.timeout, WEB_SEARCH_TIMEOUT) if web_search else self.timeout
+            )
 
             started = time.monotonic()
             try:
                 response = self.session.post(
-                    API_URL, headers=headers, json=payload, timeout=self.timeout
+                    API_URL, headers=headers, json=payload, timeout=timeout
                 )
             except RequestException:
                 elapsed_ms = int((time.monotonic() - started) * 1000)

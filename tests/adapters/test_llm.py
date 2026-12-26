@@ -583,3 +583,19 @@ def test_extract_is_counted_once_even_when_asked_again():
 
     [row] = summaries(box)
     assert (row["tool"], row["calls"], row["failed"]) == ("llm.extract", 1, 0)
+
+
+def test_web_search_turns_on_only_the_search_tool():
+    answer = {"address": "OO동 123-4", "deposit_manwon": 29000}
+    body = ok_body(answer)
+    body["output"].insert(0, {"type": "web_search_call", "status": "completed"})
+    session = FakeSession([make_response(200, body)])
+    llm = OpenAILLM(session, SECRET_KEY, MODEL)
+
+    result = llm.extract(INSTRUCTIONS, USER_TEXT, Listing, web_search=True)
+
+    assert result.address == "OO동 123-4"
+    payload = session.calls[0]["json"]
+    assert payload["tools"] == [{"type": "web_search"}]
+    assert payload["store"] is False
+    assert session.calls[0]["timeout"] >= 90
