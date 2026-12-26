@@ -19,10 +19,11 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from sqlalchemy.orm import Session
 
 from globee.core import outbox, store
-from globee.core.affinity import DECAY, POINTS, SEOUL, score
+from globee.core.affinity import SEOUL, score
 from globee.core.contract import (
     Action,
     Agent,
+    AgentConfig,
     ApprovalCard,
     Asks,
     Handoff,
@@ -384,10 +385,28 @@ class Runner:
         except Exception as error:
             log.error("친밀도를 올리지 못했습니다 (%s)", type(error).__name__)
 
+    def affinity_rule(self, installation: AgentInstallation) -> AgentConfig:
+        """이 설치의 친밀도 설정. 저장한 설정이 틀리면 그 에이전트의 기본값."""
+        model = getattr(
+            self.agents.get(installation.agent), "config_model", AgentConfig
+        )
+        for values in (installation.config, {}):
+            try:
+                loaded = model(**values)
+            except Exception as error:
+                log.warning("설정을 읽지 못함 (%s)", type(error).__name__)
+                continue
+            if isinstance(loaded, AgentConfig):
+                return loaded
+        return AgentConfig()
+
     def _earn(self, installation_id: UUID, reason: str, key: str) -> None:
         try:
             with self.db() as session:
-                store.add_affinity(session, installation_id, reason, key, POINTS)
+                row = store.get_installation(session, installation_id)
+                assert row is not None  # 접수하거나 실행 중인 설치다
+                points = self.affinity_rule(row).affinity_points
+                store.add_affinity(session, installation_id, reason, key, points)
         except Exception as error:  # 점수 때문에 하던 일이 실패하면 안 된다
             log.error("친밀도를 올리지 못했습니다 (%s)", type(error).__name__)
 
@@ -395,7 +414,11 @@ class Runner:
         """지금 점수와 마지막 활동 시각."""
         with self.db() as session:
             events = store.list_affinity(session, installation.id)
-        decay = getattr(self.agents.get(installation.agent), "affinity_decay", DECAY)
+        rule = self.affinity_rule(installation)
+        decay = (
+            (rule.affinity_first_day, rule.affinity_first_loss),
+            (rule.affinity_second_day, rule.affinity_second_loss),
+        )
         return {
             "score": score(events, datetime.now(SEOUL), decay),
             "last_active_at": events[-1][0] if events else None,

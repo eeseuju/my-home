@@ -646,4 +646,5 @@ def test_affinity_once_a_day_and_never_drops(session, db, install):
 
     [event] = session.query(AffinityEvent)
     assert event.reason == "write" and RAW_MARKER not in event.dedup_key
-    assert agent.affinity_decay == ()
+    config = agent.config_model()
+    assert (config.affinity_first_loss, config.affinity_second_loss) == (0, 0)

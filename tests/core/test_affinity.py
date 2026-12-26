@@ -8,6 +8,8 @@ from datetime import datetime, timedelta
 import pytest
 from fastapi.testclient import TestClient
 
+from globee.agents.dog import DogConfig
+from globee.agents.forge import ForgeAgent, ForgeConfig
 from globee.core import store
 from globee.core.affinity import SEOUL, score
 from globee.core.api import create_app
@@ -252,3 +254,58 @@ def test_work_waits_while_a_snack_is_being_given(real_db, monkeypatch):  # noqa:
     assert given.status_code == 200 and waited == [True]  # 간식이 끝날 때까지 기다린다
     with sessions.begin() as session:
         assert len(store.list_affinity(session, installation)) == 11
+
+
+def test_owner_changes_points_and_decay(session, runner, install):
+    installation = install()
+    workspace = session.get_one(AgentInstallation, installation).workspace_id
+    client = client_for(runner)
+    url = f"/workspaces/{workspace}/agents/fake"
+    earn = runner._load(installation)[1].earn
+    earn("write", "a")
+    session.query(AffinityEvent).update({"at": datetime.now(SEOUL) - timedelta(4)})
+
+    def shown():
+        return client.patch(url, json={}).json()["affinity"]["score"]
+
+    assert shown() == 0  # 3, 4일째에 5씩 깎였다
+    off = {"affinity_first_loss": 0, "affinity_second_loss": 0, "affinity_points": 30}
+    assert client.patch(url, json={"config": off}).status_code == 200
+    assert shown() == 10  # 떨어지는 것은 지난 기록도 새 값으로, 오른 점수는 그대로
+    earn("write", "b")
+    assert shown() == 40
+    assert client.post(f"{url}/snack").json()["affinity"]["score"] == 70
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"affinity_points": 0},
+        {"affinity_points": 101},
+        {"affinity_first_day": 0},
+        {"affinity_second_day": 61},
+        {"affinity_first_loss": -1},
+        {"affinity_second_loss": 101},
+        {"affinity_first_day": 7},  # 둘째 단계가 뒤여야 한다
+    ],
+)
+def test_wrong_affinity_setting_is_refused(session, runner, install, config):
+    installation = install()
+    workspace = session.get_one(AgentInstallation, installation).workspace_id
+    url = f"/workspaces/{workspace}/agents/fake"
+    response = client_for(runner).patch(url, json={"config": config})
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize("model", [DogConfig, ForgeConfig])
+def test_agent_defaults_keep_the_ranges(model):
+    with pytest.raises(ValueError):
+        model(affinity_first_day=0)
+    with pytest.raises(ValueError):
+        model(affinity_first_loss=101)
+
+
+def test_broken_saved_setting_keeps_the_agent_default():
+    runner = Runner([ForgeAgent()])
+    row = AgentInstallation(agent="forge", config={"affinity_points": 999})
+    assert runner.affinity_rule(row).affinity_first_loss == 0  # 제련소는 안 깎는다

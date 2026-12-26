@@ -3,9 +3,22 @@
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Protocol, runtime_checkable
+from typing import Annotated, Any, Protocol, runtime_checkable
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, field_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
+
+from globee.core.affinity import DECAY, MAX_SCORE, POINTS
+
+# 친밀도 설정의 범위. 자식이 기본값만 바꿔 다시 선언해도 검사가 남게 타입에 붙인다
+RestDay = Annotated[int, Field(ge=1, le=60)]  # 마지막 활동 뒤 며칠째부터
+DayLoss = Annotated[int, Field(ge=0, le=MAX_SCORE)]  # 하루에 깎는 점수. 0이면 안 깎는다
 
 _HHMM = r"([01]\d|2[0-3]):[0-5]\d"
 
@@ -18,6 +31,19 @@ class AgentConfig(BaseModel):
 
     # 알림을 보내지 않는 시간(서울 시각). 비우면 방해 금지가 없다
     quiet_hours: str = "23:00-08:00"
+
+    # 친밀도. 오르는 점수는 바꾼 뒤의 일부터, 떨어지는 것은 지난 기록까지 새 값으로 센다
+    affinity_points: Annotated[int, Field(ge=1, le=MAX_SCORE)] = POINTS
+    affinity_first_day: RestDay = DECAY[0][0]
+    affinity_first_loss: DayLoss = DECAY[0][1]
+    affinity_second_day: RestDay = DECAY[1][0]  # 여기부터는 아래 점수로 깎는다
+    affinity_second_loss: DayLoss = DECAY[1][1]
+
+    @model_validator(mode="after")
+    def _second_step_comes_later(self) -> "AgentConfig":
+        if self.affinity_second_day <= self.affinity_first_day:
+            raise ValueError("affinity_second_day는 first_day보다 뒤여야 합니다")
+        return self
 
     # Field(pattern=)은 자식이 기본값을 바꿔 다시 선언하면 사라진다
     @field_validator("quiet_hours")
@@ -171,8 +197,8 @@ class Agent(Protocol):
     # 선택: 봇의 `/쓰기`로 글을 받으려면 `write_payload: dict`를 적는다.
     # accept에는 {**write_payload, "text": 적은 글}이 들어온다
     # 선택: 친밀도는 오를 때 ctx.earn을 부른다. `earns_on_decision = True`면 승인 카드에
-    # 답할 때(승인과 거절 모두) core가 올린다. 떨어지는 기준을 바꾸려면
-    # `affinity_decay = ((며칠째부터, 하루 점수), ...)`를 적는다. ()면 떨어지지 않는다
+    # 답할 때(승인과 거절 모두) core가 올린다. 점수와 떨어지는 기본값을 바꾸려면
+    # config_model에서 AgentConfig의 affinity_ 칸을 다시 선언한다(타입은 그대로)
     # 선택: 입력 창을 바로 여는 슬래시 명령을 두려면 `write_payload`와 함께
     # `write_command = {"name": 명령 이름, "description": 설명,
     # "fields": {payload의 칸 이름: 입력 창 설명}}`를 적는다. fields의 칸은 비워도 된다
