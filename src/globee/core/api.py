@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
 from sqlalchemy.exc import DataError
 
 from globee.core import store
+from globee.core.affinity import MAX_SCORE, POINTS
 from globee.core.auth import CheckToken, LoginUnavailable
 from globee.core.errors import InvalidInput
 from globee.core.models import AgentInstallation, Memo, Run
@@ -196,7 +197,28 @@ def create_app(
             "title": agent.title if agent else row.agent,
             "enabled": row.enabled,
             "config": config,
+            "affinity": runner.affinity(row),
         }
+
+    @app.get("/workspaces/{ws}/snacks")
+    def snacks(ws: UUID, me: User) -> dict[str, int]:
+        with runner.db() as session:
+            check_globe(session, ws, me)
+            return {"snacks": store.count_snacks(session, ws)}
+
+    @app.post("/workspaces/{ws}/agents/{name}/snack")
+    def give_snack(ws: UUID, name: str, me: User) -> dict:
+        """간식 하나를 이 요정에게 준다. 오르는 점수는 서버가 정한다."""
+        installation = find_installation(ws, name, me)
+        with runner.db() as session:
+            # 잠근 뒤에 점수를 본다. 먼저 보면 동시에 눌러 가득 찬 곳에 또 쓴다
+            store.lock_globe(session, ws)
+            if runner.affinity(installation)["score"] >= MAX_SCORE:  # 헛되이 안 쓰게
+                raise ApiError(409, "AFFINITY_FULL", "친밀도가 가득 찼어요")
+            if not store.give_snack(session, ws, installation.id, POINTS):
+                raise ApiError(409, "NO_SNACK", "간식이 없어요. 할 일을 하면 생겨요")
+            left = store.count_snacks(session, ws)
+        return {"affinity": runner.affinity(installation), "snacks": left}
 
     @app.get("/workspaces/{ws}/agents")
     def agents(ws: UUID, me: User) -> list[dict]:

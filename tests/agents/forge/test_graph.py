@@ -21,6 +21,7 @@ from globee.bot.desk import Desk
 from globee.core.contract import Action, Handoff, HandoffTarget, PlatformContext
 from globee.core.errors import HandoffRefused, HandoffUnknown, InvalidInput
 from globee.core.models import (
+    AffinityEvent,
     AgentInstallation,
     Approval,
     Audit,
@@ -634,3 +635,15 @@ def test_turned_off_forge_still_deletes_old_text(session, db, install):
 
     assert session.scalar(select(ForgeSubmission.raw_text_enc)) is None
     assert session.query(Run).count() == before  # 지우기만 하고 실행하지 않는다
+
+
+def test_affinity_once_a_day_and_never_drops(session, db, install):
+    runner, agent, saver, tools = make_runner(db)
+    inst_id = install(agent="forge")
+
+    runner.submit(inst_id, {"text": TEXT})
+    runner.submit(inst_id, {"text": f"{TEXT} 또 적었어."})
+
+    [event] = session.query(AffinityEvent)
+    assert event.reason == "write" and RAW_MARKER not in event.dedup_key
+    assert agent.affinity_decay == ()

@@ -372,7 +372,7 @@ erDiagram
 | 경로 | 설명 | 권한 |
 | --- | --- | --- |
 | `POST /workspaces` | 글로브 만들기 (`name`). 로그인한 사용자가 주인 | 로그인한 사용자 |
-| `GET /workspaces/{ws}/agents` | 글로브에 설치된 에이전트 | 글로브 주인 |
+| `GET /workspaces/{ws}/agents` | 글로브에 설치된 에이전트와 친밀도. 점수(0~100)는 서버가 볼 때 계산하고, 오래 쉬면 떨어진다(`forge`는 안 떨어짐) | 글로브 주인 |
 | `PUT /workspaces/{ws}/agents/{name}` | 에이전트 설치. 이미 있으면 그대로 | 글로브 주인 |
 | `PATCH /workspaces/{ws}/agents/{name}` | 보낸 설정만 바꾸기(`config`), 켜기·끄기(`enabled`) | 글로브 주인 |
 | `POST /workspaces/{ws}/agents/{name}/trigger` | 사용자 입력 접수. 접수 ID를 돌려준다 | 글로브 주인 |
@@ -383,6 +383,8 @@ erDiagram
 | `GET /workspaces/{ws}/memos` | 메모판(`?scope=team`, `mine`). 내용은 로그·감사로그·추적에 남기지 않는다 | 글로브 주인 |
 | `POST /workspaces/{ws}/memos` | 메모 붙이기. 200자, 종류마다 60개까지 | 글로브 주인 |
 | `DELETE /workspaces/{ws}/memos/{memo_id}` | 메모 떼기 | 글로브 주인 |
+| `GET /workspaces/{ws}/snacks` | 남은 간식(글로브마다). 친밀도 기록 하나에 1개, 안 사라짐 | 글로브 주인 |
+| `POST /workspaces/{ws}/agents/{name}/snack` | 간식 하나를 주고 친밀도 올리기. 간식을 준 날은 쉰 날이 아니다. 점수는 서버가 정한다 | 글로브 주인 |
 | `GET /workspaces/{ws}/records` | 에이전트들의 기록 카드를 최신순으로. `?agent=`로 거르기 | 글로브 주인 |
 | `GET /runs/{run_id}` | 실행 상세와 감사로그 요약 | 글로브 주인 |
 | `POST /runs/{run_id}/retry` | `FAILED`·`COMPENSATED`·`EXPIRED` 실행을 새 attempt로 다시 실행. 에이전트가 `collect`로 그 일을 다시 주지 않으면 409(`retry_saved_item`을 켠 `dog`, `forge`만 지난번 대상으로 실행) | 글로브 주인 |

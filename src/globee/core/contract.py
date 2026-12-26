@@ -105,6 +105,10 @@ class Handoff:
     run_failed: bool
 
 
+def _no_points(reason: str, key: str) -> None:
+    """실행기 없이 만든 ctx는 쌓을 곳이 없다."""
+
+
 def _keep(business_key: str) -> None:
     """실행기 없이 만든 ctx는 지울 것이 없다."""
 
@@ -143,6 +147,9 @@ class PlatformContext:
     # forget(business_key): 사용자가 지운 일의 끝난 실행에서 멈춘 지점 자료를 바로 지운다.
     # 진행 중, 승인 대기, MANUAL_REQUIRED는 남긴다. 내 DB 트랜잭션 밖에서 부른다
     forget: Callable[[str], None] = _keep
+    # earn(reason, key): 친밀도를 올린다. 같은 key로는 한 번만 오른다. reason과 key에는
+    # 원문을 넣지 않는다. 실패해도 하던 일은 계속된다. 내 DB 트랜잭션 밖에서 부른다
+    earn: Callable[[str, str], None] = _no_points
 
 
 @runtime_checkable
@@ -163,6 +170,9 @@ class Agent(Protocol):
     # 지난번 대상으로 돌린다. 옛 대상으로 돌려도 되는 에이전트만 켠다. 기본은 안 함
     # 선택: 봇의 `/쓰기`로 글을 받으려면 `write_payload: dict`를 적는다.
     # accept에는 {**write_payload, "text": 적은 글}이 들어온다
+    # 선택: 친밀도는 오를 때 ctx.earn을 부른다. `earns_on_decision = True`면 승인 카드에
+    # 답할 때(승인과 거절 모두) core가 올린다. 떨어지는 기준을 바꾸려면
+    # `affinity_decay = ((며칠째부터, 하루 점수), ...)`를 적는다. ()면 떨어지지 않는다
     # 선택: 입력 창을 바로 여는 슬래시 명령을 두려면 `write_payload`와 함께
     # `write_command = {"name": 명령 이름, "description": 설명,
     # "fields": {payload의 칸 이름: 입력 창 설명}}`를 적는다. fields의 칸은 비워도 된다

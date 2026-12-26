@@ -1,13 +1,15 @@
 """실행과 승인을 저장하고 읽는다. core 테이블의 읽기·쓰기는 이 파일에만 둔다."""
 
 from datetime import timedelta
-from uuid import UUID
+from uuid import UUID, uuid4
 
-from sqlalchemy import case, func, or_, select, type_coerce, update
+from sqlalchemy import ScalarSelect, case, func, or_, select, type_coerce, update
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.orm import Session
 
+from globee.core.affinity import SNACK
 from globee.core.models import (
+    AffinityEvent,
     AgentInstallation,
     Approval,
     Audit,
@@ -518,6 +520,72 @@ def find_handoff_targets(
         .order_by(Workspace.name, Workspace.id)
     )
     return [(globe, name, installation) for globe, name, installation in rows]
+
+
+def add_affinity(
+    session: Session, installation_id: UUID, reason: str, key: str, points: int
+) -> None:
+    """같은 key가 이미 있으면 아무것도 하지 않는다."""
+    # 일로 오르는 것도 간식과 같은 잠금을 잡는다. 안 그러면 간식이 가득 찬 점수에 쓰인다
+    mine = select(AgentInstallation.workspace_id).filter_by(id=installation_id)
+    lock_globe(session, mine.scalar_subquery())
+    session.execute(
+        insert(AffinityEvent)
+        .values(
+            installation_id=installation_id,
+            reason=reason,
+            dedup_key=key,
+            points=points,
+        )
+        .on_conflict_do_nothing(index_elements=["installation_id", "dedup_key"])
+    )
+
+
+def list_affinity(session: Session, installation_id: UUID) -> list[tuple]:
+    """(시각, 점수)를 오래된 것부터."""
+    rows = session.execute(
+        select(AffinityEvent.at, AffinityEvent.points)
+        .where(AffinityEvent.installation_id == installation_id)
+        .order_by(AffinityEvent.at, AffinityEvent.id)
+    )
+    return [tuple(row) for row in rows]
+
+
+def count_snacks(session: Session, workspace_id: UUID) -> int:
+    """남은 간식. 친밀도 기록 하나(간식을 준 것은 빼고)가 간식 하나라서 따로 안 적는다."""
+    earned, given = session.execute(
+        select(
+            func.count().filter(AffinityEvent.reason != SNACK),
+            func.count().filter(AffinityEvent.reason == SNACK),
+        )
+        .join(AgentInstallation, AgentInstallation.id == AffinityEvent.installation_id)
+        .where(AgentInstallation.workspace_id == workspace_id)
+    ).one()
+    return earned - given
+
+
+def lock_globe(session: Session, workspace_id: UUID | ScalarSelect) -> None:
+    """트랜잭션이 끝날 때까지 글로브 줄을 잠근다. 잠그는 순서는 글로브 다음에 친밀도다.
+
+    FOR NO KEY UPDATE라서, 이 글로브를 가리키는 줄(설치, 메모)을 넣는 쪽은 안 막는다.
+    """
+    session.execute(
+        select(Workspace.id)
+        .where(Workspace.id == workspace_id)
+        .with_for_update(key_share=True)
+    )
+
+
+def give_snack(
+    session: Session, workspace_id: UUID, installation_id: UUID, points: int
+) -> bool:
+    """간식 하나를 쓴다. 없으면 False."""
+    # 동시에 눌러도 마이너스가 안 되게 글로브 줄을 잠그고 센다
+    lock_globe(session, workspace_id)
+    if count_snacks(session, workspace_id) < 1:
+        return False
+    add_affinity(session, installation_id, SNACK, f"{SNACK}:{uuid4()}", points)
+    return True
 
 
 def list_installations(session: Session, workspace_id: UUID) -> list[AgentInstallation]:
