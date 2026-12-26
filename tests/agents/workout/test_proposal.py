@@ -1,0 +1,188 @@
+from contextlib import nullcontext
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import pytest
+from sqlalchemy import select
+
+from globee.agents.workout import WorkoutAgent
+from globee.agents.workout.models import WorkoutExercise, WorkoutLog, WorkoutSessionItem
+from globee.core.errors import RejectedError, ResultUnknownError
+from globee.core.models import AgentInstallation, Outbox, Run
+from globee.core.runner import Runner
+from globee.core.states import RunStatus as S
+from tests.fairies_world import FakeCalendar, FakeDiscord, FakeLLM
+
+NOW = datetime(2026, 12, 24, 6, 30, tzinfo=ZoneInfo("Asia/Seoul"))
+
+
+@pytest.fixture
+def workout(session, install):
+    installation = install(agent="workout")
+    row = session.get(AgentInstallation, installation)
+    row.config = {"lat": 37.5, "lon": 127.0}
+    row.installed_at = NOW - timedelta(days=4)
+    session.flush()
+
+    calendar, discord = FakeCalendar(), FakeDiscord()
+
+    def db():
+        return nullcontext(session)
+
+    agent = WorkoutAgent(
+        db=db,
+        today=NOW.date,
+        now=lambda: NOW,
+        llm=FakeLLM,
+        calendar=lambda: calendar,
+        discord=discord,
+    )
+    runner = Runner([agent], db=db)
+    return runner, installation, calendar, discord
+
+
+def test_scheduled_proposal_waits_for_approval_and_writes_once(workout, session):
+    runner, installation, calendar, discord = workout
+    runner.submit(
+        installation,
+        {
+            "category": "상체",
+            "text": "벤치 5x5",
+            "done_on": "2026-12-20",
+            "input_key": "log-1",
+        },
+    )
+    assert session.scalar(select(Run)) is None
+    calendar.add("busy", "기존 일정", NOW.replace(hour=18, minute=0))
+
+    runner.run_scheduled("workout")
+    runner.run_scheduled("workout")
+
+    [run] = session.scalars(select(Run))
+    assert run.business_key == "proposal:2026-12-24"
+    assert run.status == S.WAITING_APPROVAL
+    assert runner.card(run.id)["summary"][1] == "12/24 20:00~21:00 (한국 시각)"
+    assert (
+        session.scalar(select(Outbox).where(Outbox.kind == "approval_request")).status
+        == "pending"
+    )
+    assert calendar.made == {}
+    assert discord.tries == 0
+
+    assert runner.decide(run.id, True, "user-1") == S.SUCCEEDED
+    runner.run_scheduled("workout")
+
+    [event] = calendar.made.values()
+    assert event["title"] == "[운동] 상체 60분"
+    assert len(calendar.items) == 2
+    [card] = discord.posts.values()
+    assert "[운동] 상체 60분" in card
+    assert discord.tries == 1
+
+
+def test_rejection_does_not_write(workout, session):
+    runner, _, calendar, discord = workout
+    runner.run_scheduled("workout")
+    run_id = session.scalar(select(Run.id))
+
+    assert runner.decide(run_id, False, "user-1") == S.REJECTED
+    assert calendar.made == {}
+    assert discord.tries == 0
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected", "remaining_events"),
+    [(RejectedError, S.COMPENSATED, 0), (ResultUnknownError, S.MANUAL_REQUIRED, 1)],
+)
+def test_discord_failure_preserves_calendar_only_when_unknown(
+    workout, session, failure, expected, remaining_events
+):
+    runner, _, calendar, discord = workout
+    discord.fail = failure
+    runner.run_scheduled("workout")
+    run_id = session.scalar(select(Run.id))
+
+    assert runner.decide(run_id, True, "user-1") == expected
+    assert len(calendar.made) == 1
+    assert len(calendar.items) == remaining_events
+    assert discord.tries == 1
+    assert discord.posts == {}
+
+
+def test_today_log_suppresses_proposal(workout, session):
+    runner, installation, calendar, discord = workout
+    runner.submit(
+        installation,
+        {
+            "category": "상체",
+            "text": "벤치 5x5",
+            "done_on": NOW.date().isoformat(),
+            "input_key": "log-1",
+        },
+    )
+    runner.run_scheduled("workout")
+
+    [run] = session.scalars(select(Run))
+    assert run.status == S.SKIPPED
+    assert calendar.made == {}
+    assert discord.tries == 0
+
+
+def test_no_free_slot_leaves_proposal_skipped(workout, session):
+    runner, _, calendar, discord = workout
+    calendar.add("busy", "기존 일정", NOW, hours=48)
+
+    runner.run_scheduled("workout")
+
+    assert session.scalar(select(Run.status)) == S.SKIPPED
+    assert calendar.made == {}
+    assert discord.tries == 0
+
+
+def test_past_slot_is_rejected_before_writing(workout, session):
+    runner, _, calendar, discord = workout
+    runner.run_scheduled("workout")
+    runner.agents["workout"].now = lambda: NOW + timedelta(days=1)
+    run_id = session.scalar(select(Run.id))
+
+    assert runner.decide(run_id, True, "user-1") == S.FAILED
+    assert calendar.made == {}
+    assert discord.tries == 0
+
+
+def test_routine_card_uses_saved_items_without_raw_text(workout, session):
+    runner, installation, _, discord = workout
+    record = WorkoutLog(
+        installation_id=installation,
+        category="상체",
+        input_key="past-record",
+        done_on=NOW.date() - timedelta(days=4),
+        raw_text="원문만의 비밀 메모",
+    )
+    session.add_all(
+        [
+            record,
+            WorkoutExercise(
+                exercise_id=1,
+                category="상체",
+                name_en="Bench Press",
+                aliases_ko=["벤치"],
+            ),
+        ]
+    )
+    session.flush()
+    session.add(
+        WorkoutSessionItem(
+            log_id=record.id, exercise_id=1, sets=5, reps=5, weight_kg=60
+        )
+    )
+    record.parse_status = "ok"
+    session.flush()
+
+    runner.run_scheduled("workout")
+    run_id = session.scalar(select(Run.id))
+    assert runner.decide(run_id, True, "user-1") == S.SUCCEEDED
+
+    [card] = discord.posts.values()
+    assert "벤치 · 5세트 · 5회 · 60kg" in card
+    assert "비밀 메모" not in card

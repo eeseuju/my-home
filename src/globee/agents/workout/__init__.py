@@ -1,8 +1,4 @@
-"""운동 에이전트 (핏 글로비).
-
-지금은 기록 한 줄을 운동별로 나누고, 빠진 것만 한 번 묻는다.
-운동 일정과 루틴 카드를 제안하는 일은 아직 없다.
-"""
+"""핏 글로비의 기록 접수, 추출, 운동 제안."""
 
 import logging
 from collections.abc import Callable
@@ -18,8 +14,10 @@ from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from globee.adapters.discord import Discord, open_discord
+from globee.adapters.google_calendar import GoogleCalendar, open_calendar
 from globee.adapters.llm import OpenAILLM, open_llm
-from globee.agents.workout import followup
+from globee.agents.workout import followup, proposal, rules
 from globee.agents.workout.config import WorkoutConfig
 from globee.agents.workout.models import (
     WorkoutExercise,
@@ -30,9 +28,10 @@ from globee.agents.workout.models import (
 from globee.agents.workout.prompts import READ_LOG, log_input
 from globee.agents.workout.schema import ParsedLog, only_known
 from globee.core import store as core_store
-from globee.core.contract import Action, ApprovalCard, PlatformContext, Question
+from globee.core.contract import Action, ApprovalCard, PlatformContext, Question, Step
 from globee.core.db import transaction
-from globee.core.errors import InvalidInput
+from globee.core.errors import InvalidInput, RejectedError
+from globee.core.models import AgentInstallation
 from globee.core.states import RunStatus
 
 log = logging.getLogger(__name__)
@@ -46,7 +45,8 @@ ASK_DAYS = 1  # 물어본 다음 날까지만 묻고, 그 뒤에는 조용히 �
 
 
 class WorkoutState(TypedDict, total=False):
-    item: dict  # {"log_id": ...}. 원문은 상태에 넣지 않는다
+    item: dict  # 기록 ID 또는 제안 날짜. 원문은 상태에 넣지 않는다
+    plan: dict | None
 
 
 def seoul_today() -> date:
@@ -62,7 +62,7 @@ class WorkoutAgent:
     config_model: type[BaseModel] = WorkoutConfig
     notices: dict[RunStatus, str] = {
         RunStatus.SKIPPED: "",  # 기록을 나눈 실행은 승인 없이 끝난다. 알릴 것이 없다
-        RunStatus.FAILED: "기록은 저장했지만 운동별로 나누지 못했어요.",
+        RunStatus.SUCCEEDED: "",  # 루틴 카드가 결과를 전달한다
     }
 
     def __init__(
@@ -70,9 +70,15 @@ class WorkoutAgent:
         db: Callable[[], AbstractContextManager[Session]] = transaction,
         today: Callable[[], date] = seoul_today,
         llm: Callable[[], OpenAILLM] = open_llm,
+        calendar: Callable[[], GoogleCalendar] = open_calendar,
+        discord: Callable[[str], Discord] = open_discord,
+        now: Callable[[], datetime] = lambda: datetime.now(SEOUL),
     ) -> None:
         self.db = db
         self.llm = llm
+        self.calendar = calendar
+        self.discord = discord
+        self.now = now
         self.today = today  # 테스트에서 날짜를 고정할 수 있게 받는다
 
     def accept(self, ctx: PlatformContext, payload: dict) -> str:
@@ -217,7 +223,12 @@ class WorkoutAgent:
             session.flush()
         return ready
 
+    def collect_scheduled(self, ctx: PlatformContext) -> list[dict]:
+        return [*self.collect(ctx), {"proposal_day": self.today().isoformat()}]
+
     def business_key(self, item: dict) -> str:
+        if "proposal_day" in item:
+            return f"proposal:{item['proposal_day']}"
         return f"log:{item['log_id']}"
 
     def build_graph(self, ctx: PlatformContext) -> StateGraph:
@@ -225,9 +236,48 @@ class WorkoutAgent:
             self._extract(UUID(ctx.installation_id), UUID(state["item"]["log_id"]))
             return {}
 
+        def plan(state: WorkoutState) -> dict:
+            return {
+                "plan": self._proposal(
+                    ctx, date.fromisoformat(state["item"]["proposal_day"])
+                )
+            }
+
+        def approval(state: WorkoutState) -> dict:
+            ctx.request_approval(self.approval_card(state))
+            return {}
+
+        def apply(state: WorkoutState) -> dict:
+            found = state["plan"]
+            assert found is not None
+            event = found["event"]
+            if datetime.fromisoformat(event["start"]) <= self.now():
+                raise RejectedError("제안한 운동 시각이 이미 지났어요")
+            ctx.execute(
+                [
+                    Step("calendar.create_event", event),
+                    Step("discord.post_message", {"content": found["routine"]}),
+                ]
+            )
+            return {}
+
         graph = StateGraph(WorkoutState)
         graph.add_node("extract", extract)
-        graph.add_edge(START, "extract")
+        graph.add_node("plan", plan)
+        graph.add_node("approval", approval)
+        graph.add_node("apply", apply)
+        graph.add_conditional_edges(
+            START,
+            lambda state: "extract" if "log_id" in state["item"] else "plan",
+            ["extract", "plan"],
+        )
+        graph.add_conditional_edges(
+            "plan",
+            lambda state: "approval" if state["plan"] else END,
+            ["approval", END],
+        )
+        graph.add_edge("approval", "apply")
+        graph.add_edge("apply", END)
         graph.add_edge("extract", END)
         return graph
 
@@ -277,13 +327,102 @@ class WorkoutAgent:
                 )
             session.flush()
 
-    # ---------- 아직 없는 것 ----------
+    def _proposal(self, ctx: PlatformContext, day: date) -> dict | None:
+        config: WorkoutConfig = ctx.config
+        mine = UUID(ctx.installation_id)
+        now = self.now().astimezone(SEOUL)
+        if now.date() != day:
+            return None
+        with self.db() as session:
+            installation = session.get_one(AgentInstallation, mine)
+            records = session.execute(
+                select(WorkoutLog.done_on, WorkoutLog.category).where(
+                    WorkoutLog.installation_id == mine, WorkoutLog.done_on <= day
+                )
+            ).all()
+            history = [(done, part) for done, part in records]
+            nudge = rules.decide(
+                day,
+                (done for done, _ in history),
+                config.weekly_goal,
+                installation.installed_at.astimezone(SEOUL).date(),
+            )
+            if nudge == rules.Nudge.NONE:
+                return None
+            part = rules.pick_part(day, history, config.split)
+            routine = _previous_routine(session, mine, part, day)
+
+        minutes = 30 if part == "유산소" else 60
+        slot = proposal.first_slot(
+            now, config, timedelta(minutes=minutes), self.calendar().busy
+        )
+        if slot is None:
+            return None
+        start, end = slot
+        title = f"[운동] {part} {minutes}분"
+        when = f"{start:%m/%d %H:%M}~{end:%H:%M} (한국 시각)"
+        reason = (
+            "사흘 이상 운동 기록이 없어요."
+            if nudge == rules.Nudge.GAP
+            else "이번 주 운동 목표까지 남은 날이 얼마 없어요."
+        )
+        return {
+            "event": {
+                "title": title,
+                "start": start.isoformat(),
+                "end": end.isoformat(),
+            },
+            "when": when,
+            "reason": reason,
+            "routine": f"🏋️ {title} · {when}\n{routine}",
+        }
 
     def approval_card(self, state: WorkoutState) -> ApprovalCard:
-        raise NotImplementedError("운동 제안은 아직 없습니다")
+        found = state["plan"]
+        assert found is not None
+        return ApprovalCard(
+            title=found["event"]["title"],
+            summary=[found["reason"], found["when"]],
+            planned=["캘린더 운동 일정 1개", "Discord 루틴 카드 1개"],
+            approve_label="넣어 줘",
+            reject_label="오늘은 쉴래",
+        )
 
     def actions(self, ctx: PlatformContext) -> dict[str, Action]:
-        return {}  # 아직 외부에 쓰지 않는다
+        actions = [
+            self.calendar().create_event_action(),
+            self.discord(self.name).post_message_action(),
+        ]
+        return {action.name: action for action in actions}
+
+
+def _previous_routine(session: Session, mine: UUID, part: str, day: date) -> str:
+    latest = session.scalar(
+        select(WorkoutLog.id)
+        .where(
+            WorkoutLog.installation_id == mine,
+            WorkoutLog.category == part,
+            WorkoutLog.done_on <= day,
+            select(WorkoutSessionItem.id)
+            .where(WorkoutSessionItem.log_id == WorkoutLog.id)
+            .exists(),
+        )
+        .order_by(
+            WorkoutLog.done_on.desc(), WorkoutLog.created_at.desc(), WorkoutLog.id
+        )
+        .limit(1)
+    )
+    rows = session.execute(
+        select(WorkoutSessionItem, WorkoutExercise)
+        .join(WorkoutExercise)
+        .where(WorkoutSessionItem.log_id == latest)
+        .order_by(WorkoutSessionItem.id)
+        .limit(10)
+    )
+    lines = [proposal.routine_line(item, exercise) for item, exercise in rows]
+    if not lines:
+        return "이 부위에 저장된 지난 루틴이 없어요."
+    return "지난 운동 기록\n" + "\n".join(lines)[:1500]
 
 
 def _save_items(session: Session, log_id: UUID, items: list[dict]) -> None:
