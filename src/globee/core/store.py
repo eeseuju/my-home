@@ -3,9 +3,18 @@
 from datetime import timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import ScalarSelect, case, func, or_, select, type_coerce, update
+from sqlalchemy import (
+    ScalarSelect,
+    case,
+    exists,
+    func,
+    or_,
+    select,
+    type_coerce,
+    update,
+)
 from sqlalchemy.dialects.postgresql import JSONB, insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from globee.core.affinity import SNACK
 from globee.core.models import (
@@ -614,6 +623,31 @@ def list_audit(session: Session, run_id: UUID) -> list[dict]:
         .order_by(Audit.id)
     )
     return [dict(row) for row in rows.mappings()]
+
+
+def list_unresolved_runs(session: Session, workspace_id: UUID) -> list[dict]:
+    """실패한 채 남은 실행. 같은 일을 다시 실행했으면 옛 것은 뺀다. 최근 50개."""
+    later = aliased(Run)
+    query = (
+        select(
+            Run.id.label("run_id"), AgentInstallation.agent, Run.status, Run.created_at
+        )
+        .join(AgentInstallation, AgentInstallation.id == Run.installation_id)
+        .where(
+            AgentInstallation.workspace_id == workspace_id,
+            Run.status.in_(
+                [RunStatus.FAILED, RunStatus.COMPENSATED, RunStatus.MANUAL_REQUIRED]
+            ),
+            ~exists().where(
+                later.installation_id == Run.installation_id,
+                later.business_key == Run.business_key,
+                later.attempt > Run.attempt,
+            ),
+        )
+        .order_by(Run.created_at.desc())
+        .limit(50)
+    )
+    return [dict(row) for row in session.execute(query).mappings()]
 
 
 def list_runs(
