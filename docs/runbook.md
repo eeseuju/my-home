@@ -24,6 +24,11 @@ uv run --env-file .env uvicorn globee.main:app
 | ↩️ COMPENSATED | 바꿨다가 되돌렸다 | 원인을 고친 뒤 새로 요청한다 |
 | 🆘 MANUAL_REQUIRED | 남은 변경이 있거나 결과를 모른다 | 아래 순서로 직접 확인한다 |
 
+## 탐지견 매물이 다시 검사되지 않을 때
+
+기한이 지났거나(`EXPIRED`) 되돌린(`COMPENSATED`) 매물은 같은 글을 다시 넣어도 돌아가지 않는다. 7일 안이면 "다시 실행"(`POST /runs/{run_id}/retry`)을 쓸 수 있다. 그 뒤에는 매물을 지우고(README의 지우는 방법) 다시 넣는다.
+지워도 전에 만든 캘린더 일정과 할 일은 남는다. 다시 승인하면 또 생길 수 있으니 필요 없는 것은 직접 지운다.
+
 ## MANUAL_REQUIRED 복구
 
 담당: 승인한 사람(글로브 주인).
