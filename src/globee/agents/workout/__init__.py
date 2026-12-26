@@ -1,26 +1,52 @@
-"""운동 에이전트 (핏 글로비). 운동 기록을 보고, 승인되면 운동 일정과 루틴 카드를 만든다."""
+"""운동 에이전트 (핏 글로비).
 
+지금은 기록 한 줄을 운동별로 나누고, 빠진 것만 한 번 묻는다.
+운동 일정과 루틴 카드를 제안하는 일은 아직 없다.
+"""
+
+import logging
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from datetime import date, datetime, timedelta
+from typing import TypedDict
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from globee.adapters.llm import OpenAILLM, open_llm
+from globee.agents.workout import followup
 from globee.agents.workout.config import WorkoutConfig
-from globee.agents.workout.models import WorkoutLog
-from globee.core.contract import PlatformContext
+from globee.agents.workout.models import (
+    WorkoutExercise,
+    WorkoutLog,
+    WorkoutQuestion,
+    WorkoutSessionItem,
+)
+from globee.agents.workout.prompts import READ_LOG, log_input
+from globee.agents.workout.schema import ParsedLog, only_known
+from globee.core import store as core_store
+from globee.core.contract import Action, ApprovalCard, PlatformContext, Question
 from globee.core.db import transaction
 from globee.core.errors import InvalidInput
+from globee.core.states import RunStatus
+
+log = logging.getLogger(__name__)
 
 SEOUL = ZoneInfo("Asia/Seoul")
 MAX_TEXT = 200  # 기록 원문 최대 글자 수 (앞뒤 공백 제외)
 MAX_PAST_DAYS = 14  # 이보다 오래된 날짜의 기록은 받지 않는다
 MAX_KEY = 100  # input_key 최대 글자 수
+MAX_ATTEMPTS = 2  # 기록 하나를 나눠 보는 실행 횟수. 넘으면 확인 필요로 둔다
+ASK_DAYS = 1  # 물어본 다음 날까지만 묻고, 그 뒤에는 조용히 내린다
+
+
+class WorkoutState(TypedDict, total=False):
+    item: dict  # {"log_id": ...}. 원문은 상태에 넣지 않는다
 
 
 def seoul_today() -> date:
@@ -31,24 +57,32 @@ class WorkoutAgent:
     name = "workout"
     title = "핏 글로비"
     schedule: str | None = "30 6 * * *"  # 매일 06:30
-    # 기록할 때마다 실행하지 않고, 다음 06:30 실행에서 모아 처리한다
-    run_on_accept = False
+    # 운동 직후에 빠진 것을 물으려면 바로 나눠야 한다. 실패한 것은 06:30에 다시 한다
+    run_on_accept = True
     config_model: type[BaseModel] = WorkoutConfig
+    notices: dict[RunStatus, str] = {
+        RunStatus.SKIPPED: "",  # 기록을 나눈 실행은 승인 없이 끝난다. 알릴 것이 없다
+        RunStatus.FAILED: "기록은 저장했지만 운동별로 나누지 못했어요.",
+    }
 
     def __init__(
         self,
         db: Callable[[], AbstractContextManager[Session]] = transaction,
         today: Callable[[], date] = seoul_today,
+        llm: Callable[[], OpenAILLM] = open_llm,
     ) -> None:
         self.db = db
+        self.llm = llm
         self.today = today  # 테스트에서 날짜를 고정할 수 있게 받는다
 
     def accept(self, ctx: PlatformContext, payload: dict) -> str:
         """운동 기록을 검증해 pending으로 저장하고 기록 ID를 돌려준다.
 
         같은 input_key로 다시 보내면 새로 만들지 않고 처음 기록의 ID를 돌려준다.
-        오류 메시지에는 사용자가 쓴 글을 넣지 않는다.
+        질문의 답이면 그 기록에 채운다. 오류 메시지에는 사용자가 쓴 글을 넣지 않는다.
         """
+        if "question" in payload:
+            return self._answer(UUID(ctx.installation_id), payload)
         config: WorkoutConfig = ctx.config
         category = payload.get("category")
         if category not in config.split:
@@ -72,6 +106,197 @@ class WorkoutAgent:
             )
             log_id = session.scalar(select(WorkoutLog.id).filter_by(**key))
         return str(log_id)
+
+    # ---------- 빠진 것 묻기 ----------
+
+    def questions(self, ctx: PlatformContext) -> list[Question]:
+        """아직 답하지 않은 질문. 기록 하나에 한 번만 묻는다."""
+        with self.db() as session:
+            rows = session.execute(
+                select(WorkoutQuestion, WorkoutLog.category)
+                .join(WorkoutLog, WorkoutLog.id == WorkoutQuestion.log_id)
+                .where(
+                    WorkoutQuestion.installation_id == UUID(ctx.installation_id),
+                    WorkoutQuestion.status == "open",
+                    WorkoutQuestion.asked_on >= self.today() - timedelta(days=ASK_DAYS),
+                )
+                .order_by(WorkoutLog.created_at, WorkoutLog.id)
+            ).all()
+            return [
+                Question(
+                    id=f"missing:{row.log_id}",
+                    title=f"{category} 기록에서 빠진 것만 알려 주세요",
+                    lines=["모르는 칸은 비워도 돼요."],
+                    options={"skip": "건너뛰기"},
+                    fields=followup.fields_to_ask(row.items),
+                )
+                for row, category in rows
+            ]
+
+    def overview(self, ctx: PlatformContext) -> list[str]:
+        today = self.today()
+        monday = today - timedelta(days=today.weekday())
+        with self.db() as session:
+            days = session.scalars(
+                select(WorkoutLog.done_on)
+                .where(
+                    WorkoutLog.installation_id == UUID(ctx.installation_id),
+                    WorkoutLog.done_on >= monday,
+                )
+                .distinct()
+            ).all()
+        return [f"이번 주 운동 {len(days)}일 (목표 {ctx.config.weekly_goal}일)"]
+
+    def _answer(self, mine: UUID, payload: dict) -> str:
+        """빠진 것을 채우거나 건너뛴다. 어느 쪽이든 다시 묻지 않는다."""
+        try:
+            kind, _, found = str(payload["question"]).partition(":")
+            log_id = UUID(found) if kind == "missing" else None
+        except ValueError:
+            log_id = None
+        with self.db() as session:
+            row = session.scalar(
+                select(WorkoutQuestion)
+                .where(
+                    WorkoutQuestion.log_id == log_id,
+                    WorkoutQuestion.installation_id == mine,
+                    WorkoutQuestion.status == "open",
+                )
+                .with_for_update()  # 두 번 눌러도 한 번만 채운다
+            )
+            if row is None:
+                raise InvalidInput("이미 끝난 질문이에요")
+            answer = payload.get("answer")
+            if answer == "skip":
+                row.status = "skipped"
+            elif answer == "written":
+                items = followup.fill(row.items, payload.get("fields"))
+                _save_items(session, row.log_id, items)
+                row.items = items
+                row.status = "answered"
+            else:
+                raise InvalidInput("고를 수 없는 답이에요")
+            session.flush()
+        return str(log_id)
+
+    # ---------- 기록 나누기 ----------
+
+    def collect(self, ctx: PlatformContext) -> list[dict]:
+        """아직 나누지 않은 기록. 거듭 실패한 기록은 확인 필요로 두고 그만한다."""
+        mine = UUID(ctx.installation_id)
+        with self.db() as session:
+            logs = session.scalars(
+                select(WorkoutLog)
+                .where(
+                    WorkoutLog.installation_id == mine,
+                    WorkoutLog.parse_status == "pending",
+                )
+                .order_by(WorkoutLog.created_at, WorkoutLog.id)
+            ).all()
+            if not logs:
+                return []
+            if session.scalar(select(WorkoutExercise.exercise_id).limit(1)) is None:
+                # 사전을 넣으면 다음 실행에서 이어서 한다
+                log.warning("운동 사전이 비어 있어 기록을 나누지 않습니다")
+                return []
+            items: list[dict] = [{"log_id": str(row.id)} for row in logs]
+            runs = core_store.latest_runs(
+                session, mine, [self.business_key(item) for item in items]
+            )
+            ready = []
+            for row, item in zip(logs, items, strict=True):
+                last = runs.get(self.business_key(item))
+                if last is None:
+                    ready.append(item)
+                elif last.status != RunStatus.FAILED:
+                    continue  # 지금 나누는 중이다
+                elif last.attempt < MAX_ATTEMPTS:
+                    ready.append({**item, "attempt": last.attempt + 1})
+                else:
+                    row.parse_status = "needs_review"
+            session.flush()
+        return ready
+
+    def business_key(self, item: dict) -> str:
+        return f"log:{item['log_id']}"
+
+    def build_graph(self, ctx: PlatformContext) -> StateGraph:
+        def extract(state: WorkoutState) -> dict:
+            self._extract(UUID(ctx.installation_id), UUID(state["item"]["log_id"]))
+            return {}
+
+        graph = StateGraph(WorkoutState)
+        graph.add_node("extract", extract)
+        graph.add_edge(START, "extract")
+        graph.add_edge("extract", END)
+        return graph
+
+    def _extract(self, mine: UUID, log_id: UUID) -> None:
+        """기록 하나를 운동별로 나눠 저장하고, 빠진 것이 있으면 질문을 만든다."""
+        pending = select(WorkoutLog).where(
+            WorkoutLog.id == log_id,
+            WorkoutLog.installation_id == mine,
+            WorkoutLog.parse_status == "pending",
+        )
+        with self.db() as session:
+            row = session.scalar(pending)
+            if row is None:
+                return
+            exercises = session.scalars(
+                select(WorkoutExercise)
+                .where(WorkoutExercise.category == row.category)
+                .order_by(WorkoutExercise.exercise_id)
+            ).all()
+            names = {e.exercise_id: (e.aliases_ko or [e.name_en])[0] for e in exercises}
+            text = log_input(row.category, row.raw_text, exercises)
+        # DB를 잡아 둔 채로 LLM을 기다리지 않는다
+        found = self.llm().extract(
+            READ_LOG, text, ParsedLog, check=only_known(set(names))
+        )
+        items = [
+            {**item.model_dump(), "name": names[item.exercise_id]}
+            for item in found.items
+        ]
+        with self.db() as session:
+            row = session.scalar(
+                pending.with_for_update().execution_options(populate_existing=True)
+            )
+            if row is None:  # 그 사이 다른 실행이 끝냈다
+                return
+            _save_items(session, log_id, items)
+            clear = items and not found.has_unknown
+            row.parse_status = "ok" if clear else "needs_review"
+            if followup.fields_to_ask(items):
+                session.add(
+                    WorkoutQuestion(
+                        log_id=log_id,
+                        installation_id=mine,
+                        items=items,
+                        asked_on=self.today(),
+                    )
+                )
+            session.flush()
+
+    # ---------- 아직 없는 것 ----------
+
+    def approval_card(self, state: WorkoutState) -> ApprovalCard:
+        raise NotImplementedError("운동 제안은 아직 없습니다")
+
+    def actions(self, ctx: PlatformContext) -> dict[str, Action]:
+        return {}  # 아직 외부에 쓰지 않는다
+
+
+def _save_items(session: Session, log_id: UUID, items: list[dict]) -> None:
+    """이 기록의 운동 줄을 통째로 바꾼다."""
+    session.execute(
+        delete(WorkoutSessionItem).where(WorkoutSessionItem.log_id == log_id)
+    )
+    keys = ("exercise_id", "sets", "reps", "weight_kg", "minutes")
+    for item in items:
+        if followup.can_save(item):
+            session.add(
+                WorkoutSessionItem(log_id=log_id, **{key: item[key] for key in keys})
+            )
 
 
 def _read_text(value: object) -> str:

@@ -230,9 +230,10 @@ src/globee/agents/workout/
 ├── rules.py           # 판단·부위·슬롯·날씨 규칙 (순수 함수)
 ├── graph.py           # build_graph(ctx)
 ├── cards.py           # 승인 카드, 루틴 카드, 알림 문구
+├── followup.py        # 빠진 것 찾기, 답 채우기 (순수 함수)
 ├── models.py          # workout_* 테이블 (SQLAlchemy 모델, 탐지견과 같은 방식)
 ├── seed_exercises.py  # wger → workout_exercises
-└── sql/001_workout.sql
+└── sql/               # 001_workout.sql, 002_workout_questions.sql
 src/globee/adapters/
 ├── google_calendar.py # 있음. busy로 바쁜 시간 읽기
 ├── open_meteo.py      # 새로 만듦

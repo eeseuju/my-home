@@ -299,7 +299,7 @@ flowchart LR
 
 ## 기록 입력 (`accept`)
 
-우리 웹에서 기록을 저장하면 core의 `Runner.submit`이 `WorkoutAgent.accept`를 부릅니다. `run_on_accept = False`라서 기록할 때마다 실행하지 않고, 다음 06:30 실행에서 모아 처리합니다.
+우리 웹에서 기록을 저장하면 core의 `Runner.submit`이 `WorkoutAgent.accept`를 부릅니다. `run_on_accept = True`라서 저장하자마자 LLM이 운동별로 나누고, 빠진 것이 있으면 바로 한 번 묻습니다. 나누기에 실패한 기록은 다음 실행(늦어도 06:30)에서 한 번 더 해 보고, 그래도 안 되면 `needs_review`로 둡니다.
 
 | payload 필드 | 검증                                        | 잘못되면       |
 | ------------ | ------------------------------------------- | -------------- |
@@ -435,6 +435,7 @@ stateDiagram-v2
 ```mermaid
 erDiagram
   AGENT_INSTALLATIONS ||--o{ WORKOUT_LOGS : "설치별"
+  WORKOUT_LOGS ||--o| WORKOUT_QUESTIONS : "빠진 것 묻기"
   WORKOUT_LOGS ||--o{ WORKOUT_SESSION_ITEMS : "구조화"
   WORKOUT_EXERCISES ||--o{ WORKOUT_SESSION_ITEMS : "검증 기준"
   AGENT_INSTALLATIONS ||--o{ WORKOUT_BODY_METRICS : "설치별"
@@ -457,6 +458,13 @@ erDiagram
     float weight_kg "0-500"
     int minutes "1-600"
   }
+  WORKOUT_QUESTIONS {
+    uuid log_id PK "기록 하나에 질문 하나"
+    uuid installation_id FK
+    jsonb items "나눈 운동 목록. 원문은 없음"
+    date asked_on
+    string status "open, answered, skipped"
+  }
   WORKOUT_EXERCISES {
     int exercise_id PK "wger ID"
     string name_en
@@ -477,7 +485,7 @@ erDiagram
 
 - `WORKOUT_EXERCISES`는 wger의 운동·근육 목록을 미리 받아 저장(seed)하고, 한국어 줄임말 별칭을 붙입니다. 실행 중에 wger를 부르지 않으므로 외부 도구 수에 넣지 않습니다.
 - 승인 결정·`choice`·거절 이유는 core의 `approvals` 테이블에 남습니다. V2 학습은 이 기록과 실제 운동 기록을 함께 읽습니다.
-- `input_key`는 저장 버튼을 두 번 눌러도 기록이 하나만 생기게 막습니다. 제안을 저장하는 `workout_plans`는 지금 만들지 않고, 필요해지면 `002_...sql`로 추가합니다.
+- `input_key`는 저장 버튼을 두 번 눌러도 기록이 하나만 생기게 막습니다. 제안을 저장하는 `workout_plans`는 지금 만들지 않고, 필요해지면 새 `.sql` 파일로 추가합니다.
 - 체지방률과 골격근량은 인바디 결과입니다. 몇 주에 한 번만 재므로 둘 다 비워 둘 수 있습니다. 칸은 1단계의 `001_workout.sql`에서 만들고, 입력 화면과 리포트는 2단계에서 만듭니다. 발제 기간에는 예시 데이터를 씁니다.
 - 키는 설정이 아니라 `WORKOUT_BODY_METRICS`에 둡니다. 건강 정보를 설정 jsonb에 섞지 않기 위해서입니다.
 - 냉장고 지킴이에게는 읽기 전용 뷰(오늘 운동 부위, 몸무게 추세)만 공개합니다. 필드는 냉장고 담당과 합의합니다.
@@ -486,19 +494,29 @@ erDiagram
 
 LLM은 "이 기록에 어떤 운동을 몇 세트, 몇 회, 몇 kg 했는지"만 답합니다. 부위는 사용자가 누른 버튼이 기준이고, LLM은 정하지 않습니다. 모델은 `.env`의 `LLM_MODEL`을 씁니다.
 
-**입력:** 기록 원문, 기록 ID, 사용자가 고른 부위, 그 부위의 사전 항목(ID, 영어 이름, 한국어 별칭)
+기록 하나마다 LLM을 한 번 부릅니다.
+
+**입력:** 기록 원문, 사용자가 고른 부위, 그 부위의 사전 항목(ID, 영어 이름, 한국어 별칭)
 
 **출력 스키마**
 
 | 필드                  | 규칙                                                                    |
 | --------------------- | ----------------------------------------------------------------------- |
-| `log_id`              | 입력에 있던 기록 ID만 허용                                              |
 | `items[].exercise_id` | `WORKOUT_EXERCISES`에 있는 wger ID만 허용. 없는 운동을 만들어 내면 실패 |
 | `items[].sets`        | 1\~20 또는 없음                                                         |
 | `items[].reps`        | 1\~100 또는 없음                                                        |
 | `items[].weight_kg`   | 0\~500 또는 없음                                                        |
 | `items[].minutes`     | 1\~600 또는 없음 (유산소)                                               |
-| 항목마다              | `sets`·`reps`·`minutes` 중 하나는 있어야 함                             |
+| `items[].measure`     | `reps`(횟수) 또는 `time`(시간). 무엇을 물을지 코드가 정할 때 씀         |
+| `items[].uses_weight` | 무게를 정하고 하는 운동인지. 맨몸 운동이면 무게를 묻지 않음             |
+| `has_unknown`         | 사전에 없는 운동이 있었는지. 참이면 `needs_review`                      |
+
+**빠진 것 묻기** (`followup.py`, 규칙만 씀)
+
+- 횟수로 세는 운동은 세트·횟수·무게(맨몸이면 빼고), 시간으로 재는 운동은 시간이 비었을 때만 묻습니다.
+- 기록 하나에 한 번만, 최대 5칸을 묻습니다. 일부만 적거나 건너뛰어도 다시 묻지 않습니다.
+- 답하지 않은 질문은 물어본 다음 날까지만 보여 줍니다.
+- 세트·횟수·시간이 모두 없는 운동은 `workout_session_items`에 넣지 않고 기록 원문만 남깁니다.
 
 **실패 처리**
 
@@ -738,10 +756,12 @@ src/globee/agents/workout/
 ├── rules.py           # decide, 부위·슬롯·날씨 규칙 (순수 함수)
 ├── graph.py           # build_graph(ctx)
 ├── cards.py           # 승인 카드, 루틴 카드, 알림 문구 템플릿
+├── followup.py        # 빠진 것 찾기, 답 채우기 (순수 함수)
 ├── models.py          # workout_* 테이블 (SQLAlchemy 모델, 탐지견과 같은 방식)
 ├── seed_exercises.py  # wger → workout_exercises
 └── sql/
-    └── 001_workout.sql
+    ├── 001_workout.sql
+    └── 002_workout_questions.sql
 src/globee/adapters/
 ├── google_calendar.py # 있음. busy(start, end)로 바쁜 시간 읽기
 ├── open_meteo.py      # 새로 만듦
@@ -749,7 +769,8 @@ src/globee/adapters/
 tests/agents/workout/
 ├── test_rules.py
 ├── test_weather_rules.py
-├── test_schema.py
+├── test_extract.py    # 나누기, 빠진 것 묻기
+├── test_seed_exercises.py
 ├── test_accept.py
 └── test_graph.py      # request_approval·execute를 바꿔 끼운 PlatformContext로 분기 시험
 tests/adapters/
@@ -770,7 +791,7 @@ tests/adapters/
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `test_rules.py`         | 오늘 이미 운동 → none · 어제 운동 → none · 3일 공백 → gap · 목표 달성 + 3일 공백 → none · 일요일 2/3회 → behind · 기록 없음 → 설치일 기준 · 빠진 부위 선택 · 다 했으면 가장 오래된 부위 · 빈 시간 없음 → 없음 · 자는 시간(22:00\~06:30) 제외 · 18:00\~19:00이 바쁨 → 20:00 · 평일 21:30을 넘기면 제외 · 오늘 자리 없음 → 내일 |
 | `test_weather_rules.py` | 맑음 + 유산소 → 야외 러닝 · 비 + 유산소 → 런닝머신 · 비 + 하체 → 헬스장 · 폭설 → 홈트 · 한파 → 홈트 · 예보 없음 + 유산소 → 런닝머신 · 예보 없음 + 하체 → 헬스장 · 임계값 경계값                                                                                         |
-| `test_schema.py`        | 사전에 없는 운동 ID → 실패 · 무게 600 → 실패 · 세트 0 → 실패 · 없는 log_id → 실패 · 세트·횟수·분 모두 없음 → 실패 · 정상 기록 통과                                                                          |
+| `test_extract.py`       | 정상 기록 저장 · 사전에 없는 운동 ID → 저장 안 함 · 빠진 칸만 묻기 · 답 채우기 · 건너뛰기 · 다시 묻지 않기 · 실패하면 한 번 더, 그래도 안 되면 `needs_review` · 원문이 상태와 감사로그에 안 남음 |
 | `test_accept.py`        | 분할에 없는 부위 → `InvalidInput` · 빈 글 → `InvalidInput` · 미래 날짜 → `InvalidInput` · 정상 → pending 저장 · 못 읽은 기록을 고침 → 같은 기록이 pending으로 바뀜                                                                                               |
 | `test_graph.py`         | 승인 → execute에 Step 2개 · 거절 → execute 없음 · none → 승인 요청 없이 종료 · 빈 시간 없음 → 승인 요청 없이 종료 · 날씨 읽기 실패 → 실내 운동으로 승인 요청 · "가볍게" → 분 절반                                                                      |
 
@@ -821,7 +842,7 @@ tests/adapters/
 
 1. `rules.py` + 단위 테스트 (DB·외부 불필요)
 2. `config.py`, `accept` + `test_accept.py`, `sql/001_workout.sql`
-3. `seed_exercises.py`로 wger 사전 준비, `schema.py` + `prompts.py` + `test_schema.py` (LLM은 스텁부터)
+3. `seed_exercises.py`로 wger 사전 준비, `schema.py` + `prompts.py` + `test_extract.py` (LLM은 스텁부터)
 4. `open_meteo.py` 어댑터와 날씨 규칙
 5. `graph.py` + `test_graph.py` (`fake.py`처럼 바꿔 끼운 `PlatformContext`)
 6. `google_calendar.py`의 `busy`를 시간 고르기에 연결, `discord.py` 게시·삭제·조회를 테스트 계정으로 실제 호출
