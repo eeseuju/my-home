@@ -19,6 +19,7 @@ from globee.adapters.google_calendar import GoogleCalendar, open_calendar
 from globee.adapters.llm import OpenAILLM, open_llm
 from globee.adapters.open_meteo import OpenMeteo, open_meteo
 from globee.agents.workout import followup, proposal, rules
+from globee.agents.workout.catalog import CURATED_EXERCISES
 from globee.agents.workout.config import WorkoutConfig
 from globee.agents.workout.models import (
     WorkoutExercise,
@@ -187,21 +188,23 @@ class WorkoutAgent:
             category = query["category"]
             if category not in ctx.config.split:
                 raise InvalidInput("부위는 설정한 분할 중에서 골라 주세요")
+            catalog = CURATED_EXERCISES[category]
             with self.db() as session:
-                exercises = session.scalars(
-                    select(WorkoutExercise)
-                    .where(WorkoutExercise.category == category)
-                    .order_by(WorkoutExercise.name_en, WorkoutExercise.exercise_id)
+                available = set(
+                    session.scalars(
+                        select(WorkoutExercise.exercise_id).where(
+                            WorkoutExercise.category == category,
+                            WorkoutExercise.exercise_id.in_(catalog),
+                        )
+                    )
                 )
-                return {
-                    "exercises": [
-                        {
-                            "id": exercise.exercise_id,
-                            "name": (exercise.aliases_ko or [exercise.name_en])[0],
-                        }
-                        for exercise in exercises
-                    ]
-                }
+            return {
+                "exercises": [
+                    {"id": exercise_id, "name": name}
+                    for exercise_id, name in catalog.items()
+                    if exercise_id in available
+                ]
+            }
         try:
             log_id = UUID(query.get("log_id", ""))
         except ValueError:

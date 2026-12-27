@@ -368,8 +368,6 @@ def test_selected_workout_is_saved_without_llm_and_is_idempotent(gym):
             {"exercise_id": PULLUP, "sets": 3, "reps": 8},
         ],
     }
-    found = gym.runner.view(gym.id, {"category": "상체"})
-    assert {exercise["id"] for exercise in found["exercises"]} == {BENCH, PULLUP}
     log_id = gym.write(**payload)
 
     assert gym.write(**payload) == log_id
@@ -407,3 +405,31 @@ def test_selected_workout_rejects_invalid_numbers_or_wrong_part(gym, session, pa
     assert session.scalar(select(func.count()).select_from(WorkoutLog)) == 0
     assert gym.items() == []
     assert gym.llm.asked == []
+
+
+def test_picker_only_lists_curated_exercises_in_the_selected_category(gym, session):
+    records = [
+        (73, "Bench Press", "상체"),
+        (1548, "Stair Master", "유산소"),
+        (1104, "Walking", "유산소"),
+        (530, "Run - Treadmill", "유산소"),
+        (624, "Stationary Bike", "유산소"),
+        (177, "Cycling", "유산소"),
+    ]
+    session.add_all(
+        WorkoutExercise(exercise_id=number, name_en=name, category=part)
+        for number, name, part in records
+    )
+    session.flush()
+
+    assert gym.runner.view(gym.id, {"category": "상체"}) == {
+        "exercises": [{"id": 73, "name": "벤치프레스"}],
+    }
+    assert gym.runner.view(gym.id, {"category": "유산소"}) == {
+        "exercises": [
+            {"id": 1548, "name": "천국의 계단"},
+            {"id": 1104, "name": "걷기"},
+            {"id": 530, "name": "러닝머신"},
+            {"id": 624, "name": "자전거"},
+        ],
+    }
