@@ -127,6 +127,8 @@ def test_gift_is_marked_only_after_it_is_ready(world):
 
 
 def test_empty_weekend_becomes_a_new_event(world):
+    # 검색 범위(7~10일 뒤)에 토요일이 들어오는 목요일을 기준으로 한다.
+    world.clock += timedelta(days=(3 - world.clock.weekday()) % 7)
     quiet(world)
     for key in [k for k in world.calendar.items if k.startswith("busy")]:
         del world.calendar.items[key]
@@ -153,6 +155,8 @@ def test_empty_weekend_becomes_a_new_event(world):
 
 
 def test_home_ideas_come_from_the_llm_when_the_list_is_empty(world):
+    # 검색 범위(7~10일 뒤)에 토요일이 들어오는 목요일을 기준으로 한다.
+    world.clock += timedelta(days=(3 - world.clock.weekday()) % 7)
     quiet(world)
     for key in [k for k in world.calendar.items if k.startswith("busy")]:
         del world.calendar.items[key]
