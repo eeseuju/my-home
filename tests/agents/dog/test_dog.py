@@ -1,6 +1,7 @@
 import json
 import logging
 from contextlib import nullcontext
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 import pytest
@@ -381,6 +382,21 @@ def test_retry_button_takes_the_newly_sent_visit_time(
     assert datetime.fromisoformat(event["start"]) == visit
 
 
+def test_new_visit_time_while_waiting_is_refused_with_a_notice(runner, installation):
+    visit = (datetime.now(SEOUL) + timedelta(days=3)).replace(microsecond=0)
+    sent = {"text": TEXT, "visit_at": visit.isoformat()}
+    runner.submit(installation, sent)
+    [run_id] = runner.run_pending(installation)
+
+    later = (visit + timedelta(days=1)).isoformat()
+    with pytest.raises(InvalidInput, match="방문 시각은 그대로"):
+        runner.submit(installation, {"text": TEXT, "visit_at": later})
+    runner.submit(installation, sent)  # 같은 시각이나 시각 없이 다시 넣는 것은 그대로
+    runner.submit(installation, {"text": TEXT})
+    card = runner.card(run_id)
+    assert any(f"{visit:%H:%M}" in line for line in card["planned"])
+
+
 @pytest.mark.parametrize(
     "answer",
     [
@@ -721,6 +737,11 @@ def _record_of(runner, installation):
     return record
 
 
+def _without_id(record):
+    """기록 글. 무작위 ID에 "123-4" 같은 글자가 섞여 가끔 걸리지 않게 뺀다."""
+    return str(replace(record, id=""))
+
+
 @pytest.mark.parametrize(
     ("use", "grades"),  # 시세가 🔴 🟡 🟢 ⚪일 때의 종합 등급
     [
@@ -752,7 +773,7 @@ def test_price_and_use_make_one_grade(
     [event] = calendar.events.values()
     assert grades[column] in event["title"]
     assert card["summary"][2] in event["description"]
-    assert "123-4" not in event["title"] + event["description"] + str(record)
+    assert "123-4" not in event["title"] + event["description"] + _without_id(record)
 
 
 def test_ledger_text_is_not_kept(session, runner, public, calendar, installation):
@@ -1032,7 +1053,7 @@ def test_answers_are_collected_then_checked_once(
     assert get_run(session, run_id).attempt == 2
     [record] = runner.agents["dog"].records(runner._load(installation)[1])
     assert record.items[-2] == "직접 입력: 주소, 집 종류, 전용면적"
-    assert "123-4" not in str(record)
+    assert "123-4" not in _without_id(record)
     assert runner.decide(run_id, approved=True, by="user-1") == S.SUCCEEDED
     [event] = calendar.events.values()
     assert "123-4" not in event["title"] + event["description"]
@@ -1369,3 +1390,16 @@ def test_link_with_listing_text_is_accepted_unchanged(
 
     saved = session.execute(select(DogListing.raw_text, DogListing.business_key)).one()
     assert saved == (text, listing_key(text))
+
+
+def test_card_warns_when_a_deleted_listing_was_approved_before(
+    session, runner, calendar, installation
+):
+    run_id, card = _card(runner, installation)
+    assert not any("전에 승인한" in line for line in card["planned"])
+    assert runner.decide(run_id, approved=True, by="user-1") == S.SUCCEEDED
+    listing = session.scalars(select(DogListing.id)).one()
+    runner.submit(installation, {"action": "delete", "listing": str(listing)})
+
+    _, card = _card(runner, installation)
+    assert any("전에 승인한" in line for line in card["planned"])
