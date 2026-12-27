@@ -14,7 +14,7 @@ from globee.agents.workout.models import WorkoutLog
 from globee.core.contract import PlatformContext
 from globee.core.db import engine, migrate
 from globee.core.errors import InvalidInput
-from globee.core.models import AgentInstallation, Workspace
+from globee.core.models import AffinityEvent, AgentInstallation, Workspace
 from globee.core.runner import Runner
 
 TODAY = date(2026, 12, 24)
@@ -65,6 +65,7 @@ def test_same_input_key_saves_once(session, agent, installation):
 
     assert first == second
     assert _count(session) == 1
+    assert session.scalar(select(func.count()).select_from(AffinityEvent)) == 1
 
 
 def test_same_text_on_another_day_is_a_new_log(session, agent, installation):
@@ -123,6 +124,7 @@ def test_bad_input_is_not_saved(session, agent, installation, changes):
         agent.accept(_ctx(installation), {**LOG, **changes})
 
     assert _count(session) == 0
+    assert session.scalar(select(func.count()).select_from(AffinityEvent)) == 0
 
 
 def test_category_must_be_in_my_split(session, agent, installation):
@@ -188,6 +190,8 @@ def test_concurrent_same_input_key_saves_one_pending_log(session):
             [log] = saved.scalars(select(WorkoutLog))
             assert first == second == str(log.id)
             assert log.parse_status == "pending"
+            [reward] = saved.scalars(select(AffinityEvent))
+            assert reward.dedup_key == f"workout_log:{log.id}"
     finally:
         with db_engine.begin() as conn:
             conn.execute(text(f"drop schema {schema} cascade"))

@@ -75,3 +75,16 @@ def workout_place(
     if cardio:
         return "야외", "강수량과 기온이 설정 범위에 있어 야외 러닝을 제안해요."
     return "헬스장", "예보에서 폭설이나 한파가 예상되지 않아 헬스장을 제안해요."
+
+
+_HOME_MOVES = {
+    "상체": ("벽 푸시업", "팔 돌리기"),
+    "하체": ("맨몸 스쿼트", "제자리 뒤꿈치 들기"),
+    "유산소": ("제자리 걷기", "옆으로 걷기"),
+    "코어": ("데드버그", "버드독"),
+}
+
+
+def home_routine(part: str) -> str:
+    moves = "\n".join(f"• {move}" for move in _HOME_MOVES[part])
+    return "맨몸 홈트\n" + moves

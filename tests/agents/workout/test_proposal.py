@@ -10,7 +10,7 @@ from globee.adapters.open_meteo import SlotForecast
 from globee.agents.workout import WorkoutAgent
 from globee.agents.workout.models import WorkoutExercise, WorkoutLog, WorkoutSessionItem
 from globee.core.errors import LookupUnavailable, RejectedError, ResultUnknownError
-from globee.core.models import AgentInstallation, Outbox, Run
+from globee.core.models import AgentInstallation, Approval, Outbox, Run
 from globee.core.runner import Runner
 from globee.core.states import RunStatus as S
 from tests.fairies_world import FakeCalendar, FakeDiscord, FakeLLM
@@ -79,7 +79,7 @@ def test_scheduled_proposal_waits_for_approval_and_writes_once(workout, session)
     assert calendar.made == {}
     assert discord.tries == 0
 
-    assert runner.decide(run.id, True, "user-1") == S.SUCCEEDED
+    assert runner.decide(run.id, True, "user-1", choice="넣어 줘") == S.SUCCEEDED
     runner.run_scheduled("workout")
 
     [event] = calendar.made.values()
@@ -95,7 +95,8 @@ def test_rejection_does_not_write(workout, session):
     runner.run_scheduled("workout")
     run_id = session.scalar(select(Run.id))
 
-    assert runner.decide(run_id, False, "user-1") == S.REJECTED
+    assert runner.decide(run_id, False, "user-1", reason="피곤") == S.REJECTED
+    assert session.get(Approval, run_id).reason == "피곤"
     assert calendar.made == {}
     assert discord.tries == 0
 
@@ -112,7 +113,7 @@ def test_discord_failure_preserves_calendar_only_when_unknown(
     runner.run_scheduled("workout")
     run_id = session.scalar(select(Run.id))
 
-    assert runner.decide(run_id, True, "user-1") == expected
+    assert runner.decide(run_id, True, "user-1", choice="넣어 줘") == expected
     assert len(calendar.made) == 1
     assert len(calendar.items) == remaining_events
     assert discord.tries == 1
@@ -155,7 +156,7 @@ def test_past_slot_is_rejected_before_writing(workout, session):
     runner.agents["workout"].now = lambda: NOW + timedelta(days=1)
     run_id = session.scalar(select(Run.id))
 
-    assert runner.decide(run_id, True, "user-1") == S.FAILED
+    assert runner.decide(run_id, True, "user-1", choice="넣어 줘") == S.FAILED
     assert calendar.made == {}
     assert discord.tries == 0
 
@@ -191,7 +192,7 @@ def test_routine_card_uses_saved_items_without_raw_text(workout, session):
 
     runner.run_scheduled("workout")
     run_id = session.scalar(select(Run.id))
-    assert runner.decide(run_id, True, "user-1") == S.SUCCEEDED
+    assert runner.decide(run_id, True, "user-1", choice="넣어 줘") == S.SUCCEEDED
 
     [card] = discord.posts.values()
     assert "벤치 · 5세트 · 5회 · 60kg" in card
@@ -229,9 +230,30 @@ def test_forecast_selects_the_same_place_for_approval_and_writes(
     assert calendar.made == {}
     assert discord.tries == 0
 
-    assert runner.decide(run_id, True, "user-1") == S.SUCCEEDED
+    assert runner.decide(run_id, True, "user-1", choice="넣어 줘") == S.SUCCEEDED
     [event] = calendar.made.values()
     assert event["location"] == place
     [card] = discord.posts.values()
     assert place in card and reason in card
+    if place == "집":
+        assert "맨몸 홈트" in card
     weather.forecast.assert_called_once()
+
+
+@pytest.mark.parametrize(("part", "minutes"), [("상체", 30), ("유산소", 15)])
+def test_light_choice_shortens_calendar_and_card(workout, session, part, minutes):
+    runner, installation, calendar, discord = workout
+    row = session.get(AgentInstallation, installation)
+    row.config = {**row.config, "split": [part]}
+    session.flush()
+    runner.run_scheduled("workout")
+    run_id = session.scalar(select(Run.id))
+    assert runner.card(run_id)["choices"] == ["넣어 줘", "가볍게"]
+
+    assert runner.decide(run_id, True, "user-1", choice="가볍게") == S.SUCCEEDED
+    [event] = calendar.made.values()
+    assert datetime.fromisoformat(event["end"]) - datetime.fromisoformat(
+        event["start"]
+    ) == timedelta(minutes=minutes)
+    assert f"{part} {minutes}분" in event["title"]
+    assert f"{part} {minutes}분" in next(iter(discord.posts.values()))

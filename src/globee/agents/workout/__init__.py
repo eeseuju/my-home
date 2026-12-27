@@ -48,6 +48,7 @@ ASK_DAYS = 1  # 물어본 다음 날까지만 묻고, 그 뒤에는 조용히 �
 class WorkoutState(TypedDict, total=False):
     item: dict  # 기록 ID 또는 제안 날짜. 원문은 상태에 넣지 않는다
     plan: dict | None
+    choice: str | None
 
 
 def seoul_today() -> date:
@@ -107,14 +108,25 @@ class WorkoutAgent:
         ):
             raise InvalidInput("저장 요청 키가 올바르지 않습니다")
 
-        key = {"installation_id": UUID(ctx.installation_id), "input_key": input_key}
+        installation_id = UUID(ctx.installation_id)
+        key = {"installation_id": installation_id, "input_key": input_key}
         with self.db() as session:
-            session.execute(
+            log_id = session.scalar(
                 insert(WorkoutLog)
                 .values(**key, category=category, raw_text=text, done_on=done_on)
                 .on_conflict_do_nothing(index_elements=list(key))
+                .returning(WorkoutLog.id)
             )
-            log_id = session.scalar(select(WorkoutLog.id).filter_by(**key))
+            if log_id is None:
+                log_id = session.scalar(select(WorkoutLog.id).filter_by(**key))
+            else:
+                core_store.add_affinity(
+                    session,
+                    installation_id,
+                    "workout_log",
+                    f"workout_log:{log_id}",
+                    config.affinity_points,
+                )
         return str(log_id)
 
     # ---------- 빠진 것 묻기 ----------
@@ -142,6 +154,23 @@ class WorkoutAgent:
                 )
                 for row, category in rows
             ]
+
+    def view(self, ctx: PlatformContext, query: dict[str, str]) -> dict:
+        """저장 직후 화면에서 추출 상태를 확인한다."""
+        try:
+            log_id = UUID(query.get("log_id", ""))
+        except ValueError:
+            raise InvalidInput("운동 기록 번호를 확인해 주세요") from None
+        with self.db() as session:
+            status = session.scalar(
+                select(WorkoutLog.parse_status).where(
+                    WorkoutLog.id == log_id,
+                    WorkoutLog.installation_id == UUID(ctx.installation_id),
+                )
+            )
+        if status is None:
+            raise InvalidInput("확인할 운동 기록이 없어요")
+        return {"parse_status": status}
 
     def overview(self, ctx: PlatformContext) -> list[str]:
         today = self.today()
@@ -248,12 +277,13 @@ class WorkoutAgent:
             }
 
         def approval(state: WorkoutState) -> dict:
-            ctx.request_approval(self.approval_card(state))
-            return {}
+            return {"choice": ctx.request_approval(self.approval_card(state))}
 
         def apply(state: WorkoutState) -> dict:
             found = state["plan"]
             assert found is not None
+            if state.get("choice") == "가볍게":
+                found = found["light"]
             event = found["event"]
             if datetime.fromisoformat(event["start"]) <= self.now():
                 raise RejectedError("제안한 운동 시각이 이미 지났어요")
@@ -371,24 +401,34 @@ class WorkoutAgent:
         place_line = f"{place} · {weather_reason}"
         if forecast is not None:
             place_line += " (예보: Open-Meteo)"
-        title = f"[운동] {part} {minutes}분"
-        when = f"{start:%m/%d %H:%M}~{end:%H:%M} (한국 시각)"
+        if place == "집":
+            routine = proposal.home_routine(part)
         reason = (
             "사흘 이상 운동 기록이 없어요."
             if nudge == rules.Nudge.GAP
             else "이번 주 운동 목표까지 남은 날이 얼마 없어요."
         )
+
+        def variation(length: int, finish: datetime) -> dict:
+            title = f"[운동] {part} {length}분"
+            when = f"{start:%m/%d %H:%M}~{finish:%H:%M} (한국 시각)"
+            return {
+                "event": {
+                    "title": title,
+                    "location": place,
+                    "start": start.isoformat(),
+                    "end": finish.isoformat(),
+                },
+                "when": when,
+                "routine": f"🏋️ {title} · {when}\n{place_line}\n{routine}",
+            }
+
+        half = minutes // 2
         return {
-            "event": {
-                "title": title,
-                "location": place,
-                "start": start.isoformat(),
-                "end": end.isoformat(),
-            },
-            "when": when,
+            **variation(minutes, end),
             "reason": reason,
             "place_line": place_line,
-            "routine": f"🏋️ {title} · {when}\n{place_line}\n{routine}",
+            "light": variation(half, start + timedelta(minutes=half)),
         }
 
     def approval_card(self, state: WorkoutState) -> ApprovalCard:
@@ -397,12 +437,15 @@ class WorkoutAgent:
         summary = [found["reason"], found["when"]]
         if place_line := found.get("place_line"):
             summary.append(place_line)
+        if light := found.get("light"):
+            summary.append(f"가볍게: {light['when']}")
         return ApprovalCard(
             title=found["event"]["title"],
             summary=summary,
             planned=["캘린더 운동 일정 1개", "Discord 루틴 카드 1개"],
             approve_label="넣어 줘",
             reject_label="오늘은 쉴래",
+            choices=["넣어 줘", "가볍게"] if light else [],
         )
 
     def actions(self, ctx: PlatformContext) -> dict[str, Action]:
