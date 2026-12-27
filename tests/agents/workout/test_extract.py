@@ -1,7 +1,8 @@
 """기록을 운동별로 나누고 빠진 것만 묻는지. LLM은 가짜를 쓴다."""
 
 from contextlib import nullcontext
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import func, select
@@ -77,7 +78,9 @@ class Gym:
 @pytest.fixture
 def empty_gym(session, install):
     installation = install(agent="workout")
-    session.get(AgentInstallation, installation).config = SPOT
+    row = session.get(AgentInstallation, installation)
+    row.config = SPOT
+    row.installed_at = datetime(2026, 12, 21, tzinfo=ZoneInfo("Asia/Seoul"))
     session.flush()
     return Gym(session, installation)
 

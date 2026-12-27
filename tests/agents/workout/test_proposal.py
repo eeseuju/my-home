@@ -30,7 +30,7 @@ def workout(session, install, weather):
     installation = install(agent="workout")
     row = session.get(AgentInstallation, installation)
     row.config = {"lat": 37.5, "lon": 127.0}
-    row.installed_at = NOW - timedelta(days=4)
+    row.installed_at = NOW - timedelta(days=8)
     session.flush()
 
     calendar, discord = FakeCalendar(), FakeDiscord()
@@ -257,3 +257,38 @@ def test_light_choice_shortens_calendar_and_card(workout, session, part, minutes
     ) == timedelta(minutes=minutes)
     assert f"{part} {minutes}분" in event["title"]
     assert f"{part} {minutes}분" in next(iter(discord.posts.values()))
+
+
+def test_switch_restarts_workout_week_only_when_reenabled(workout, session, weather):
+    runner, installation_id, _, _ = workout
+    row = session.get(AgentInstallation, installation_id)
+    first_install = row.installed_at
+    runner.configure(installation_id, {}, enabled=True)
+    assert row.reenabled_at is None
+    runner.configure(installation_id, {}, enabled=False)
+    assert row.reenabled_at is None
+    runner.configure(installation_id, {}, enabled=True)
+    assert row.reenabled_at is not None
+    assert row.installed_at == first_install
+    reenabled = row.reenabled_at
+    runner.configure(installation_id, {}, enabled=True)
+    assert row.reenabled_at == reenabled
+
+    # 고정된 서울 날짜로 새 주의 첫 3일과 제안 가능 시점을 검증한다.
+    row.reenabled_at = NOW
+    row.config = {**row.config, "weekly_goal": 7}
+    session.flush()
+    runner.run_scheduled("workout")
+    assert session.scalar(select(Run.status)) == S.SKIPPED
+    weather.forecast.assert_not_called()
+
+    agent = runner.agents["workout"]
+    three_days_later = NOW + timedelta(days=3)
+    agent.now = lambda: three_days_later
+    agent.today = three_days_later.date
+    runner.run_scheduled("workout")
+    assert (
+        session.scalar(select(Run.status).where(Run.status == S.WAITING_APPROVAL))
+        == S.WAITING_APPROVAL
+    )
+    weather.forecast.assert_called_once()

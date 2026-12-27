@@ -174,13 +174,16 @@ class WorkoutAgent:
 
     def overview(self, ctx: PlatformContext) -> list[str]:
         today = self.today()
-        monday = today - timedelta(days=today.weekday())
+        mine = UUID(ctx.installation_id)
         with self.db() as session:
+            installation = session.get_one(AgentInstallation, mine)
+            active = installation.reenabled_at or installation.installed_at
+            start = rules.week_start(today, active.astimezone(SEOUL).date())
             days = session.scalars(
                 select(WorkoutLog.done_on)
                 .where(
-                    WorkoutLog.installation_id == UUID(ctx.installation_id),
-                    WorkoutLog.done_on >= monday,
+                    WorkoutLog.installation_id == mine,
+                    WorkoutLog.done_on.between(start, today),
                 )
                 .distinct()
             ).all()
@@ -375,15 +378,19 @@ class WorkoutAgent:
                 )
             ).all()
             history = [(done, part) for done, part in records]
+            active = installation.reenabled_at or installation.installed_at
+            started_on = active.astimezone(SEOUL).date()
             nudge = rules.decide(
                 day,
                 (done for done, _ in history),
                 config.weekly_goal,
-                installation.installed_at.astimezone(SEOUL).date(),
+                started_on,
             )
             if nudge == rules.Nudge.NONE:
                 return None
-            part = rules.pick_part(day, history, config.split)
+            part = rules.pick_part(
+                day, history, config.split, start=rules.week_start(day, started_on)
+            )
             routine = _previous_routine(session, mine, part, day)
 
         minutes = 30 if part == "유산소" else 60
