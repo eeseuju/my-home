@@ -1,13 +1,15 @@
 from contextlib import nullcontext
 from datetime import datetime, timedelta
+from unittest.mock import Mock
 from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import select
 
+from globee.adapters.open_meteo import SlotForecast
 from globee.agents.workout import WorkoutAgent
 from globee.agents.workout.models import WorkoutExercise, WorkoutLog, WorkoutSessionItem
-from globee.core.errors import RejectedError, ResultUnknownError
+from globee.core.errors import LookupUnavailable, RejectedError, ResultUnknownError
 from globee.core.models import AgentInstallation, Outbox, Run
 from globee.core.runner import Runner
 from globee.core.states import RunStatus as S
@@ -17,7 +19,14 @@ NOW = datetime(2026, 12, 24, 6, 30, tzinfo=ZoneInfo("Asia/Seoul"))
 
 
 @pytest.fixture
-def workout(session, install):
+def weather():
+    adapter = Mock()
+    adapter.forecast.return_value = SlotForecast(10, 0, 0)
+    return adapter
+
+
+@pytest.fixture
+def workout(session, install, weather):
     installation = install(agent="workout")
     row = session.get(AgentInstallation, installation)
     row.config = {"lat": 37.5, "lon": 127.0}
@@ -36,6 +45,7 @@ def workout(session, install):
         llm=FakeLLM,
         calendar=lambda: calendar,
         discord=discord,
+        weather=lambda: weather,
     )
     runner = Runner([agent], db=db)
     return runner, installation, calendar, discord
@@ -186,3 +196,42 @@ def test_routine_card_uses_saved_items_without_raw_text(workout, session):
     [card] = discord.posts.values()
     assert "벤치 · 5세트 · 5회 · 60kg" in card
     assert "비밀 메모" not in card
+
+
+@pytest.mark.parametrize(
+    ("part", "forecast", "place", "reason"),
+    [
+        ("유산소", SlotForecast(10, 0, 0), "야외", "야외 러닝"),
+        ("유산소", SlotForecast(10, 0.5, 0), "헬스장", "러닝머신"),
+        ("상체", SlotForecast(10, 0.5, 0), "헬스장", "강수"),
+        ("상체", SlotForecast(0, 0, 1), "집", "폭설"),
+        ("유산소", SlotForecast(-10, 0, 0), "집", "한파"),
+        ("유산소", None, "헬스장", "예보를 확인하지 못"),
+    ],
+)
+def test_forecast_selects_the_same_place_for_approval_and_writes(
+    workout, session, weather, part, forecast, place, reason
+):
+    runner, installation, calendar, discord = workout
+    row = session.get(AgentInstallation, installation)
+    row.config = {**row.config, "split": [part]}
+    session.flush()
+    if forecast is None:
+        weather.forecast.side_effect = LookupUnavailable
+    else:
+        weather.forecast.return_value = forecast
+
+    runner.run_scheduled("workout")
+    run_id = session.scalar(select(Run.id))
+    summary = "\n".join(runner.card(run_id)["summary"])
+    assert place in summary
+    assert reason in summary
+    assert calendar.made == {}
+    assert discord.tries == 0
+
+    assert runner.decide(run_id, True, "user-1") == S.SUCCEEDED
+    [event] = calendar.made.values()
+    assert event["location"] == place
+    [card] = discord.posts.values()
+    assert place in card and reason in card
+    weather.forecast.assert_called_once()

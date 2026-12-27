@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from globee.adapters.discord import Discord, open_discord
 from globee.adapters.google_calendar import GoogleCalendar, open_calendar
 from globee.adapters.llm import OpenAILLM, open_llm
+from globee.adapters.open_meteo import OpenMeteo, open_meteo
 from globee.agents.workout import followup, proposal, rules
 from globee.agents.workout.config import WorkoutConfig
 from globee.agents.workout.models import (
@@ -30,7 +31,7 @@ from globee.agents.workout.schema import ParsedLog, only_known
 from globee.core import store as core_store
 from globee.core.contract import Action, ApprovalCard, PlatformContext, Question, Step
 from globee.core.db import transaction
-from globee.core.errors import InvalidInput, RejectedError
+from globee.core.errors import InvalidInput, LookupUnavailable, RejectedError
 from globee.core.models import AgentInstallation
 from globee.core.states import RunStatus
 
@@ -73,12 +74,14 @@ class WorkoutAgent:
         calendar: Callable[[], GoogleCalendar] = open_calendar,
         discord: Callable[[str], Discord] = open_discord,
         now: Callable[[], datetime] = lambda: datetime.now(SEOUL),
+        weather: Callable[[], OpenMeteo] = open_meteo,
     ) -> None:
         self.db = db
         self.llm = llm
         self.calendar = calendar
         self.discord = discord
         self.now = now
+        self.weather = weather
         self.today = today  # 테스트에서 날짜를 고정할 수 있게 받는다
 
     def accept(self, ctx: PlatformContext, payload: dict) -> str:
@@ -360,6 +363,14 @@ class WorkoutAgent:
         if slot is None:
             return None
         start, end = slot
+        try:
+            forecast = self.weather().forecast(config.lat, config.lon, start, end)
+        except LookupUnavailable:
+            forecast = None
+        place, weather_reason = proposal.workout_place(part, config, forecast)
+        place_line = f"{place} · {weather_reason}"
+        if forecast is not None:
+            place_line += " (예보: Open-Meteo)"
         title = f"[운동] {part} {minutes}분"
         when = f"{start:%m/%d %H:%M}~{end:%H:%M} (한국 시각)"
         reason = (
@@ -370,20 +381,25 @@ class WorkoutAgent:
         return {
             "event": {
                 "title": title,
+                "location": place,
                 "start": start.isoformat(),
                 "end": end.isoformat(),
             },
             "when": when,
             "reason": reason,
-            "routine": f"🏋️ {title} · {when}\n{routine}",
+            "place_line": place_line,
+            "routine": f"🏋️ {title} · {when}\n{place_line}\n{routine}",
         }
 
     def approval_card(self, state: WorkoutState) -> ApprovalCard:
         found = state["plan"]
         assert found is not None
+        summary = [found["reason"], found["when"]]
+        if place_line := found.get("place_line"):
+            summary.append(place_line)
         return ApprovalCard(
             title=found["event"]["title"],
-            summary=[found["reason"], found["when"]],
+            summary=summary,
             planned=["캘린더 운동 일정 1개", "Discord 루틴 카드 1개"],
             approve_label="넣어 줘",
             reject_label="오늘은 쉴래",
