@@ -347,3 +347,63 @@ def test_treadmill_skip_leaves_no_workout_item(gym, session):
     assert session.scalar(select(WorkoutQuestion)).status == "skipped"
     assert gym.status(log_id) == "ok"
     assert session.get(WorkoutLog, log_id).raw_text == "러닝머신 뛰었음"
+
+
+def test_day_only_preserves_activity_without_creating_items(gym, session):
+    log_id = gym.write(mode="day", text=None, done_on="2026-12-24")
+
+    assert gym.status(log_id) == "ok"
+    assert gym.items() == []
+    assert gym.questions() == []
+    assert gym.llm.asked == []
+    assert gym.runner.overview(gym.id) == ["이번 주 운동 1일 (목표 3일)"]
+
+
+def test_selected_workout_is_saved_without_llm_and_is_idempotent(gym):
+    payload = {
+        "mode": "selected",
+        "text": None,
+        "items": [
+            {"exercise_id": BENCH, "sets": 5, "reps": 5, "weight_kg": 60},
+            {"exercise_id": PULLUP, "sets": 3, "reps": 8},
+        ],
+    }
+    found = gym.runner.view(gym.id, {"category": "상체"})
+    assert {exercise["id"] for exercise in found["exercises"]} == {BENCH, PULLUP}
+    log_id = gym.write(**payload)
+
+    assert gym.write(**payload) == log_id
+    assert gym.status(log_id) == "ok"
+    assert sorted(gym.items()) == [(BENCH, 5, 5, 60, None), (PULLUP, 3, 8, None, None)]
+    assert gym.questions() == []
+    assert gym.llm.asked == []
+
+
+def test_selected_cardio_saves_minutes_without_llm(gym):
+    gym.write(
+        mode="selected",
+        category="유산소",
+        text=None,
+        items=[{"exercise_id": RUN, "minutes": 20}],
+    )
+
+    assert gym.items() == [(RUN, None, None, None, 20)]
+    assert gym.llm.asked == []
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"exercise_id": RUN, "sets": 2, "reps": 4},
+        {"exercise_id": BENCH, "sets": 0, "reps": 4},
+        {"exercise_id": BENCH, "sets": 2, "reps": True},
+        {"exercise_id": BENCH, "sets": 2},
+    ],
+)
+def test_selected_workout_rejects_invalid_numbers_or_wrong_part(gym, session, payload):
+    with pytest.raises(InvalidInput):
+        gym.write(mode="selected", text=None, items=[payload])
+
+    assert session.scalar(select(func.count()).select_from(WorkoutLog)) == 0
+    assert gym.items() == []
+    assert gym.llm.asked == []

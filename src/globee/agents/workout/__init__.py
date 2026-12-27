@@ -9,7 +9,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from langgraph.graph import END, START, StateGraph
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
@@ -27,7 +27,7 @@ from globee.agents.workout.models import (
     WorkoutSessionItem,
 )
 from globee.agents.workout.prompts import READ_LOG, log_input
-from globee.agents.workout.schema import ParsedLog, only_known
+from globee.agents.workout.schema import SELECTED_EXERCISES, ParsedLog, only_known
 from globee.core import store as core_store
 from globee.core.contract import Action, ApprovalCard, PlatformContext, Question, Step
 from globee.core.db import transaction
@@ -97,7 +97,15 @@ class WorkoutAgent:
         category = payload.get("category")
         if category not in config.split:
             raise InvalidInput("부위는 설정한 분할 중에서 골라 주세요")
-        text = _read_text(payload.get("text"))
+        mode = payload.get("mode", "text")
+        if mode not in ("text", "selected", "day"):
+            raise InvalidInput("운동 기록 방법을 골라 주세요")
+        text = _read_text(payload.get("text")) if mode == "text" else ""
+        items = (
+            _selected_items(payload.get("items"), category)
+            if mode == "selected"
+            else []
+        )
         done_on = _read_day(payload.get("done_on"), self.today())
         input_key = payload.get("input_key")
         if (
@@ -111,15 +119,33 @@ class WorkoutAgent:
         installation_id = UUID(ctx.installation_id)
         key = {"installation_id": installation_id, "input_key": input_key}
         with self.db() as session:
+            if items:
+                ids = {item["exercise_id"] for item in items}
+                known = session.scalars(
+                    select(WorkoutExercise.exercise_id).where(
+                        WorkoutExercise.category == category,
+                        WorkoutExercise.exercise_id.in_(ids),
+                    )
+                )
+                if set(known) != ids:
+                    raise InvalidInput("선택한 부위의 운동 목록에서 골라 주세요")
             log_id = session.scalar(
                 insert(WorkoutLog)
-                .values(**key, category=category, raw_text=text, done_on=done_on)
+                .values(
+                    **key,
+                    category=category,
+                    raw_text=text,
+                    done_on=done_on,
+                    parse_status="pending" if mode == "text" else "ok",
+                )
                 .on_conflict_do_nothing(index_elements=list(key))
                 .returning(WorkoutLog.id)
             )
             if log_id is None:
                 log_id = session.scalar(select(WorkoutLog.id).filter_by(**key))
             else:
+                if items:
+                    _save_items(session, log_id, items)
                 core_store.add_affinity(
                     session,
                     installation_id,
@@ -156,7 +182,26 @@ class WorkoutAgent:
             ]
 
     def view(self, ctx: PlatformContext, query: dict[str, str]) -> dict:
-        """저장 직후 화면에서 추출 상태를 확인한다."""
+        """운동 선택 목록이나 저장 직후 추출 상태를 돌려준다."""
+        if "category" in query:
+            category = query["category"]
+            if category not in ctx.config.split:
+                raise InvalidInput("부위는 설정한 분할 중에서 골라 주세요")
+            with self.db() as session:
+                exercises = session.scalars(
+                    select(WorkoutExercise)
+                    .where(WorkoutExercise.category == category)
+                    .order_by(WorkoutExercise.name_en, WorkoutExercise.exercise_id)
+                )
+                return {
+                    "exercises": [
+                        {
+                            "id": exercise.exercise_id,
+                            "name": (exercise.aliases_ko or [exercise.name_en])[0],
+                        }
+                        for exercise in exercises
+                    ]
+                }
         try:
             log_id = UUID(query.get("log_id", ""))
         except ValueError:
@@ -490,6 +535,22 @@ def _previous_routine(session: Session, mine: UUID, part: str, day: date) -> str
     if not lines:
         return "이 부위에 저장된 지난 루틴이 없어요."
     return "지난 운동 기록\n" + "\n".join(lines)[:1500]
+
+
+def _selected_items(value: object, category: str) -> list[dict]:
+    try:
+        items = SELECTED_EXERCISES.validate_python(value)
+    except ValidationError:
+        raise InvalidInput("운동과 세트·횟수 또는 시간을 확인해 주세요") from None
+    for item in items:
+        if category == "유산소":
+            if item.minutes is None or any(
+                v is not None for v in (item.sets, item.reps, item.weight_kg)
+            ):
+                raise InvalidInput("유산소 운동은 시간(분)을 넣어 주세요")
+        elif item.sets is None or item.reps is None or item.minutes is not None:
+            raise InvalidInput("운동마다 세트와 한 세트 횟수를 골라 주세요")
+    return [item.model_dump() for item in items]
 
 
 def _save_items(session: Session, log_id: UUID, items: list[dict]) -> None:

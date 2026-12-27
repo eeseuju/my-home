@@ -16,6 +16,9 @@
   input, textarea, select, button { font: inherit; padding: .6rem .75rem; border: 1px solid #658098; border-radius: .32rem; }
   input, textarea, select { background: #fff; color: inherit; width: 100%; }
   textarea { min-height: 5.7rem; resize: vertical; }
+  fieldset { padding: 0; margin: 0 0 1rem; border: 0; min-width: 0; }
+  .exercise { padding: .5rem 0 1rem; border-bottom: 1px solid #c4d4df; }
+  #add-exercise { margin-top: .7rem; }
   button { background: #225399; color: white; border-color: #225399; cursor: pointer; }
   button.secondary { color: #225399; background: white; }
   button[disabled] { opacity: .55; cursor: wait; }
@@ -43,8 +46,24 @@
           <label>부위 <select id="category" required></select></label>
           <label>운동 날짜 <input id="day" type="date" required></label>
         </div>
-        <label>운동 내용 <textarea id="text" maxlength="200" placeholder="예: 벤치 5x5" required></textarea></label>
-        <button>운동 기록 저장</button>
+        <label>기록 방법
+          <select id="mode">
+            <option value="selected">목록에서 운동 고르기</option>
+            <option value="text">글로 기록하기</option>
+          </select>
+        </label>
+        <fieldset id="selected-fields">
+          <div id="exercises"></div>
+          <p id="empty-catalog" hidden>이 부위의 운동 목록이 아직 없어요. ‘그냥 운동함’을 눌러 날짜만 남길 수 있어요.</p>
+          <button type="button" id="add-exercise" class="secondary">운동 추가</button>
+        </fieldset>
+        <fieldset id="text-fields" hidden disabled>
+          <label>운동 내용 <textarea id="text" maxlength="200" placeholder="예: 벤치 5x5" required></textarea></label>
+        </fieldset>
+        <div class="row">
+          <button>운동 기록 저장</button>
+          <button id="day-only" class="secondary" formnovalidate>그냥 운동함</button>
+        </div>
       </form>
     </section>
     <section id="questions-section" hidden><h2>빠진 운동 정보</h2><div id="questions"></div></section>
@@ -63,6 +82,8 @@ const node = (tag, text) => {
 let bearer = "";
 let draft = null;
 let busy = false;
+let catalog = [];
+let catalogKey = "";
 function seoulDate() {
   const formatter = new Intl.DateTimeFormat("en", {
     timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit"
@@ -167,6 +188,82 @@ function showApprovals(cards) {
   }));
   byId("approvals-section").hidden = !cards.length;
 }
+function option(value, text = value) {
+  const item = node("option", text);
+  item.value = value;
+  return item;
+}
+function numberOptions(title, max) {
+  const select = node("select");
+  select.required = true;
+  select.append(option("", title));
+  for (let value = 1; value <= max; value++) select.append(option(String(value)));
+  return select;
+}
+function addExercise() {
+  if (!catalog.length || byId("exercises").children.length >= 20) return;
+  const row = node("div");
+  row.className = "exercise";
+  const exercise = node("select");
+  exercise.name = "exercise";
+  exercise.required = true;
+  exercise.append(option("", "운동 선택"), ...catalog.map(item => option(item.id, item.name)));
+  row.append(label("운동", exercise));
+  const measures = node("div");
+  measures.className = "row";
+  if (byId("category").value === "유산소") {
+    const minutes = node("input");
+    minutes.type = "number";
+    minutes.name = "minutes";
+    minutes.min = "1";
+    minutes.max = "600";
+    minutes.required = true;
+    measures.append(label("시간 (분)", minutes));
+  } else {
+    const sets = numberOptions("세트 선택", 20);
+    const reps = numberOptions("횟수 선택", 100);
+    sets.name = "sets";
+    reps.name = "reps";
+    measures.append(label("세트 수", sets), label("한 세트 횟수", reps));
+  }
+  row.append(measures, action("이 운동 빼기", () => {
+    row.remove();
+    if (!byId("exercises").children.length) addExercise();
+  }, true));
+  byId("exercises").append(row);
+}
+function showEntryMode() {
+  const mode = byId("mode").value;
+  for (const id of ["selected", "text"]) {
+    const section = byId(id + "-fields");
+    section.hidden = mode !== id;
+    section.disabled = mode !== id;
+  }
+}
+async function loadCatalog(ws) {
+  const part = byId("category").value;
+  const key = ws + ":" + part;
+  if (!part || key === catalogKey) return;
+  catalogKey = "";
+  catalog = [];
+  byId("exercises").replaceChildren();
+  byId("add-exercise").hidden = true;
+  const data = await request(agentPath(ws) + "/view?category=" + encodeURIComponent(part));
+  catalog = data.exercises;
+  catalogKey = key;
+  byId("add-exercise").hidden = !catalog.length;
+  byId("empty-catalog").hidden = Boolean(catalog.length);
+  addExercise();
+}
+function collectExercises() {
+  return [...byId("exercises").children].map(row => {
+    const values = {exercise_id: Number(row.querySelector('[name="exercise"]').value)};
+    for (const input of row.querySelectorAll('[name="sets"], [name="reps"], [name="minutes"]')) {
+      values[input.name] = Number(input.value);
+    }
+    return values;
+  });
+}
 async function reload() {
   const ws = byId("workspace").value;
   byId("records").hidden = true;
@@ -181,6 +278,7 @@ async function reload() {
   category.replaceChildren(...workout.config.split.map(part => node("option", part)));
   if (workout.config.split.includes(selected)) category.value = selected;
   byId("records").hidden = false;
+  await loadCatalog(ws);
   const [questions, runs] = await Promise.all([
     request(agentPath(ws) + "/questions"),
     request("/workspaces/" + encodeURIComponent(ws) + "/runs?agent=workout&status=WAITING_APPROVAL")
@@ -214,16 +312,28 @@ byId("workspace").addEventListener("change", () => perform(async () => {
 }));
 byId("refresh").addEventListener("click", () => perform(reload));
 byId("day").value = seoulDate();
+byId("mode").addEventListener("change", showEntryMode);
+byId("category").addEventListener("change", () => perform(() => loadCatalog(byId("workspace").value)));
+byId("add-exercise").addEventListener("click", addExercise);
+showEntryMode();
 byId("record").addEventListener("submit", event => {
   event.preventDefault();
   perform(async () => {
     const ws = byId("workspace").value;
-    const payload = {category: byId("category").value, done_on: byId("day").value, text: byId("text").value};
+    const mode = event.submitter?.id === "day-only" ? "day" : byId("mode").value;
+    const payload = {category: byId("category").value, done_on: byId("day").value, mode};
+    if (mode === "text") payload.text = byId("text").value;
+    if (mode === "selected") {
+      payload.items = collectExercises();
+      if (!payload.items.length) throw new Error("운동 목록이 없어요. 다른 기록 방법을 골라 주세요.");
+    }
     const fingerprint = JSON.stringify([ws, payload]);
     if (draft?.fingerprint !== fingerprint) draft = {fingerprint, key: crypto.randomUUID()};
     const accepted = await request(agentPath(ws) + "/trigger", {...payload, input_key: draft.key});
     draft = null;
     byId("text").value = "";
+    byId("exercises").replaceChildren();
+    addExercise();
     report("운동 기록을 저장했어요.");
     try {
       const record = await request(agentPath(ws) + "/view?log_id=" + encodeURIComponent(accepted.accepted_id));
