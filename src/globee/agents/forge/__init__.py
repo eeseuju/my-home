@@ -131,7 +131,7 @@ class ForgeAgent:
         if "report" in payload or "action" in payload:
             return store.manage(ctx, payload, self.db, days=ctx.config.report_days)
         accepted_id = store.accept(ctx, payload, db=self.db)
-        ctx.earn("write", f"write:{datetime.now(store.SEOUL):%Y-%m-%d}")  # 하루 한 번
+        ctx.earn("write", f"write:{accepted_id}")  # 같은 접수는 한 번
         return accepted_id
 
     def questions(self, ctx: PlatformContext) -> list[Question]:

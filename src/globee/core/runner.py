@@ -461,20 +461,11 @@ class Runner:
             actor = "core" if decision == "expired" else by
             store.set_status(session, run_id, S.WAITING_APPROVAL, new, actor=actor)
 
-        if decision != "expired":  # 승인과 거절의 점수는 같다
-            self._earn_answer(run.installation_id, run_id)
+        if decision == "approved":  # 거절과 만료는 안 오른다
+            self._earn(run.installation_id, "answer", f"answer:{run_id}")
         if new != S.EXECUTING:
             return new  # 그래프를 이어서 돌리지 않으므로 외부는 바뀌지 않는다
         return self._resume(agent, graph, config, run_id, choice, journal)
-
-    def _earn_answer(self, installation_id: UUID, run_id: UUID) -> None:
-        try:  # 결정은 이미 저장했다. 여기서 실패하면 실행이 EXECUTING에 멈춘다
-            with self.db() as session:
-                row = store.get_installation(session, installation_id)
-            if row and getattr(self.agents.get(row.agent), "earns_on_decision", False):
-                self._earn(installation_id, "answer", f"answer:{run_id}")
-        except Exception as error:
-            log.error("친밀도를 올리지 못했습니다 (%s)", type(error).__name__)
 
     def affinity_rule(self, installation: AgentInstallation) -> AgentConfig:
         """이 설치의 친밀도 설정. 저장한 설정이 틀리면 그 에이전트의 기본값."""
@@ -502,9 +493,10 @@ class Runner:
             log.error("친밀도를 올리지 못했습니다 (%s)", type(error).__name__)
 
     def affinity(self, installation: AgentInstallation) -> dict:
-        """지금 점수와 마지막 활동 시각."""
+        """지금 점수, 마지막 활동 시각, 함께한 횟수(간식 뺀 기록 수)."""
         with self.db() as session:
             events = store.list_affinity(session, installation.id)
+            together = store.count_together(session, installation.id)
         rule = self.affinity_rule(installation)
         decay = (
             (rule.affinity_first_day, rule.affinity_first_loss),
@@ -513,6 +505,7 @@ class Runner:
         return {
             "score": score(events, datetime.now(SEOUL), decay),
             "last_active_at": events[-1][0] if events else None,
+            "together": together,
         }
 
     def retry(self, run_id: UUID) -> UUID:

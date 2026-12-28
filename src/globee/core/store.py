@@ -560,6 +560,18 @@ def list_affinity(session: Session, installation_id: UUID) -> list[tuple]:
     return [tuple(row) for row in rows]
 
 
+def count_together(session: Session, installation_id: UUID) -> int:
+    """함께한 횟수. 간식을 준 것은 세지 않는다."""
+    return session.execute(
+        select(func.count())
+        .select_from(AffinityEvent)
+        .where(
+            AffinityEvent.installation_id == installation_id,
+            AffinityEvent.reason != SNACK,
+        )
+    ).scalar_one()
+
+
 def count_snacks(session: Session, workspace_id: UUID) -> int:
     """남은 간식. 친밀도 기록 하나(간식을 준 것은 빼고)가 간식 하나라서 따로 안 적는다."""
     earned, given = session.execute(

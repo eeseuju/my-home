@@ -637,14 +637,16 @@ def test_turned_off_forge_still_deletes_old_text(session, db, install):
     assert session.query(Run).count() == before  # 지우기만 하고 실행하지 않는다
 
 
-def test_affinity_once_a_day_and_never_drops(session, db, install):
+def test_affinity_once_per_submission_and_never_drops(session, db, install):
     runner, agent, saver, tools = make_runner(db)
     inst_id = install(agent="forge")
 
     runner.submit(inst_id, {"text": TEXT})
     runner.submit(inst_id, {"text": f"{TEXT} 또 적었어."})
+    runner.submit(inst_id, {"text": TEXT})  # 같은 접수는 다시 안 오른다
 
-    [event] = session.query(AffinityEvent)
-    assert event.reason == "write" and RAW_MARKER not in event.dedup_key
+    events = session.query(AffinityEvent).filter_by(reason="write").all()
+    assert len(events) == 2
+    assert not any(RAW_MARKER in event.dedup_key for event in events)
     config = agent.config_model()
     assert (config.affinity_first_loss, config.affinity_second_loss) == (0, 0)

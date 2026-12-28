@@ -59,7 +59,6 @@ from globee.core.contract import (
     PlatformContext,
     Question,
     Record,
-    RestDay,
     Step,
 )
 from globee.core.db import transaction
@@ -127,9 +126,6 @@ class DogConfig(AgentConfig):
     danger_ratio_pct: int = Field(default=80, ge=60, le=80)  # 더 엄격하게만
     caution_ratio_pct: int = Field(default=70, ge=50, le=70)
     visit_minutes: int = Field(default=60, ge=30, le=180)
-    # 집은 매일 보지 않아 친밀도가 느리게 떨어진다
-    affinity_first_day: RestDay = 7
-    affinity_second_day: RestDay = 14
 
     @model_validator(mode="after")
     def _caution_comes_first(self) -> "DogConfig":
@@ -172,7 +168,6 @@ class DogAgent:
     chat_jobs = {"붙여 넣은 전월세 매물 글 검사하기": {"text": None}}
     typed_answers = True  # 질문의 답은 고르지 않고 적어도 된다
     has_overview = False  # 현황 글이 없어 `/현황`에 넣지 않는다
-    earns_on_decision = True  # 친밀도: 승인 카드에 답하면 오른다
     config_model: type[BaseModel] = DogConfig
 
     def __init__(

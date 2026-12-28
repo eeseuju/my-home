@@ -376,7 +376,7 @@ uv run --env-file .env uvicorn globee.main:app
 | --- | --- |
 | `GET /workspaces` | 내 글로브 목록 |
 | `POST /workspaces` | 글로브 만들기 (이름) |
-| `GET /workspaces/{ws}/agents` | 설치된 에이전트, 설정, 친밀도(`affinity.score` 0~100, `last_active_at`) |
+| `GET /workspaces/{ws}/agents` | 설치된 에이전트, 설정, 친밀도(`affinity.score` 0~100, `last_active_at`, 함께한 횟수 `together`) |
 | `PUT /workspaces/{ws}/agents/{name}` | 에이전트 설치 |
 | `PATCH /workspaces/{ws}/agents/{name}` | 설정 바꾸기, 켜기·끄기 |
 | `POST /workspaces/{ws}/agents/{name}/trigger` | 사용자 입력 접수 |

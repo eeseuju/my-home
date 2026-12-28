@@ -22,6 +22,7 @@ from tests.fake_agent import FakeAgent
 
 TOKEN = "t" * 32
 NOW = datetime(2027, 3, 31, 12, tzinfo=SEOUL)
+DROPS = ((3, 5), (7, 10))  # 떨어지게 켠 설정
 
 
 def ago(days):
@@ -34,48 +35,44 @@ def ago(days):
 )
 def test_score_drops_after_rest(rested, left):
     events = [(ago(rested + n), 10) for n in (4, 3, 2, 1, 0)]
-    assert score(events, NOW) == left
+    assert score(events, NOW, DROPS) == left
 
 
 def test_old_rest_is_not_given_back():
     # 10점, 7일 쉼(-30, 0 아래로는 안 감), 다시 10점
-    assert score([(ago(7), 10), (ago(0), 10)], NOW) == 10
-    assert score([(ago(1), 10), (ago(0), 10)], NOW) == 20
+    assert score([(ago(7), 10), (ago(0), 10)], NOW, DROPS) == 10
+    assert score([(ago(1), 10), (ago(0), 10)], NOW, DROPS) == 20
 
 
 def test_score_has_a_top_and_decay_can_be_off():
     events = [(ago(100), 10)] * 15
-    assert score(events, NOW, decay=()) == 100
-    assert score(events, NOW) == 0
+    assert score(events, NOW) == 100  # 기본은 안 떨어진다
+    assert score(events, NOW, DROPS) == 0
 
 
 def test_days_are_seoul_days():
     late = datetime(2027, 3, 28, 23, 59, tzinfo=SEOUL)
     early = datetime(2027, 3, 31, 0, 1, tzinfo=SEOUL)
-    assert score([(late, 10)], early) == 5  # 시간은 이틀이지만 날짜는 3일째
+    assert score([(late, 10)], early, DROPS) == 5  # 시간은 이틀이지만 날짜는 3일째
 
 
 @pytest.fixture
 def runner(session):
-    agent = FakeAgent()
-    agent.earns_on_decision = True
-    return Runner([agent], db=lambda: nullcontext(session))
+    return Runner([FakeAgent()], db=lambda: nullcontext(session))
 
 
-@pytest.mark.parametrize("approved", [True, False])
-def test_answering_a_card_earns_the_same(session, runner, install, approved):
+@pytest.mark.parametrize(("approved", "count"), [(True, 1), (False, 0)])
+def test_only_approving_a_card_earns(session, runner, install, approved, count):
     installation = install()
     runner.submit(installation, {"text": "안녕"})
     [run_id] = store.waiting_runs(session, installation)
 
     runner.decide(run_id, approved, "user-1")
 
-    [event] = session.query(AffinityEvent)
-    assert (event.reason, event.points, event.dedup_key) == (
-        "answer",
-        10,
-        f"answer:{run_id}",
-    )
+    events = session.query(AffinityEvent).all()
+    assert [(e.reason, e.points, e.dedup_key) for e in events] == [
+        ("answer", 10, f"answer:{run_id}")
+    ] * count
 
 
 def test_agent_list_shows_score_once_per_key(session, runner, install):
@@ -118,6 +115,7 @@ def test_work_gives_a_snack_once_and_snack_raises_score(session, runner, install
     given = client.post(f"{ws}/agents/fake/snack", json={"points": 99}).json()
 
     assert (given["affinity"]["score"], given["snacks"]) == (20, 0)
+    assert given["affinity"]["together"] == 1  # 간식은 함께한 횟수가 아니다
     assert client.post(f"{ws}/agents/fake/snack").status_code == 409
     other = client_for(runner, "user-2")
     assert other.get(f"{ws}/snacks").status_code == 403
@@ -138,8 +136,8 @@ def test_full_score_keeps_the_snack(session, runner, install):
 
 
 def test_snack_day_is_not_a_rest_day():
-    assert score([(ago(6), 10), (ago(0), 10)], NOW) == 10
-    assert score([(ago(6), 10), (ago(4), 10), (ago(0), 10)], NOW) == 20
+    assert score([(ago(6), 10), (ago(0), 10)], NOW, DROPS) == 10
+    assert score([(ago(6), 10), (ago(4), 10), (ago(0), 10)], NOW, DROPS) == 20
 
 
 def test_two_snacks_at_once_never_go_below_zero(real_db):  # noqa: F811
@@ -268,6 +266,9 @@ def test_owner_changes_points_and_decay(session, runner, install):
     def shown():
         return client.patch(url, json={}).json()["affinity"]["score"]
 
+    assert shown() == 10  # 기본은 안 떨어진다
+    on = {"affinity_first_loss": 5, "affinity_second_loss": 10}
+    assert client.patch(url, json={"config": on}).status_code == 200
     assert shown() == 0  # 3, 4일째에 5씩 깎였다
     off = {"affinity_first_loss": 0, "affinity_second_loss": 0, "affinity_points": 30}
     assert client.patch(url, json={"config": off}).status_code == 200
