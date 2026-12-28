@@ -49,9 +49,9 @@ class WorkoutConfig(AgentConfig):
     sleep_window: SleepWindow = SleepWindow(start=time(22, 0), end=time(6, 30))
     # 일정 앞뒤로 비우는 이동 시간
     travel_minutes: int = Field(default=60, ge=0, le=180)
-    # 날씨를 볼 위치. 기본값 없이 꼭 설정한다 (한국 범위)
-    lat: float = Field(ge=33, le=39)
-    lon: float = Field(ge=124, le=132)
+    # 날씨를 볼 위치 (한국 범위). 안 보내면 서울 시청
+    lat: float = Field(default=37.5665, ge=33, le=39)
+    lon: float = Field(default=126.9780, ge=124, le=132)
     rain_mm_per_h: float = Field(default=0.5, gt=0)
     snow_cm_per_h: float = Field(default=1.0, gt=0)
     cold_celsius: float = Field(default=-10, ge=-30, le=0)

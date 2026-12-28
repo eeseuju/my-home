@@ -4,12 +4,14 @@ from unittest.mock import Mock
 from zoneinfo import ZoneInfo
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from globee.adapters.open_meteo import SlotForecast
 from globee.agents.workout import WorkoutAgent
 from globee.agents.workout.models import WorkoutExercise, WorkoutLog, WorkoutSessionItem
 from globee.bot.desk import Desk
+from globee.core.api import create_app
 from globee.core.errors import LookupUnavailable, RejectedError, ResultUnknownError
 from globee.core.models import AgentInstallation, Approval, Outbox, Run
 from globee.core.runner import Runner
@@ -352,3 +354,25 @@ def test_discord_manual_proposal_reuses_approval_flow(
     if written:
         [event] = calendar.made.values()
         assert ("30분" if button == 1 else "60분") in event["title"]
+
+
+def test_web_recommendation_is_for_the_owner_of_an_enabled_fairy(workout, session):
+    runner, installation, _, _ = workout
+    row = session.get(AgentInstallation, installation)
+    app = create_app(runner, {"owner": "user-1", "other": "user-2"}.get)
+    path = f"/workspaces/{row.workspace_id}/agents/workout/recommend"
+    with TestClient(app) as client:
+        owner = {"Authorization": "Bearer owner"}
+        assert client.post(path).status_code == 401
+        other = client.post(path, headers={"Authorization": "Bearer other"})
+        assert other.status_code == 403
+
+        first = client.post(path, headers=owner).json()
+        assert (first["status"], first["existing"]) == ("WAITING_APPROVAL", False)
+        assert first["message"] == "추천을 준비했어요. 채널에 승인 카드를 올릴게요."
+        again = client.post(path, headers=owner).json()
+        assert again["existing"] and "이미 승인 대기 중" in again["message"]
+
+        runner.configure(installation, enabled=False)
+        off = client.post(path, headers=owner)
+        assert off.status_code == 422 and off.json()["code"] == "INVALID_INPUT"

@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import date
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Request, Response
@@ -325,6 +325,15 @@ def create_app(
     def trigger(ws: UUID, name: str, payload: dict, me: User) -> dict:
         accepted_id = runner.submit(find_installation(ws, name, me).id, payload)
         return {"accepted_id": accepted_id}
+
+    @app.post("/workspaces/{ws}/agents/workout/recommend")
+    def recommend_workout(ws: UUID, me: User) -> dict:
+        installation = find_installation(ws, "workout", me)
+        runner.expire_approvals()  # 지난 카드가 닫혀야 다시 물을 수 있다
+        status, existing = runner.run_requested(installation.id)
+        workout: Any = runner.agents["workout"]
+        says = workout.requested_says(status, existing)
+        return {"status": status, "existing": existing, "message": says}
 
     @app.get("/workspaces/{ws}/runs")
     def runs(

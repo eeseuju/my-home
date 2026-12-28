@@ -163,7 +163,7 @@ DISCORD_WEBHOOK_WORKOUT=your-webhook-url
 
 ### 운동 에이전트 설치
 
-`PUT /workspaces/{ws}/agents/workout`으로 설치할 때 `config.lat`와 `config.lon`을 함께 보냅니다. 두 좌표는 필수이며 자동 설치에 포함할 때도 설치별 값을 전달해야 합니다. 아래 좌표는 테스트용 예시입니다.
+`PUT /workspaces/{ws}/agents/workout`으로 설치할 때 `config.lat`와 `config.lon`을 함께 보낼 수 있습니다. 안 보내면 서울 시청 좌표(37.5665, 126.9780)를 씁니다. 아래 좌표는 테스트용 예시입니다.
 
 ```json
 {
