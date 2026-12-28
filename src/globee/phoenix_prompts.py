@@ -35,7 +35,7 @@ from globee.agents.organizer.schema import (
     Ideas,
     Picks,
 )
-from globee.bot.desk import PICK_JOB, Pick
+from globee.core.chat import PICK_JOB, Pick
 
 URL = "http://localhost:6006"  # 이 컴퓨터의 Phoenix에만 올린다
 MODEL = "gpt-6-luna"  # .env.example의 예시. Playground에서 바꿀 수 있다

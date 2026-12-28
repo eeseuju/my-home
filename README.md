@@ -392,12 +392,22 @@ uv run --env-file .env uvicorn globee.main:app
 | `GET /workspaces/{ws}/overview` | 내가 할 일(승인, 질문, 실패), 요정 상태, 간식, 최근 기록 10개 |
 | `GET /workspaces/{ws}/agents/{name}/overview` | 그 요정의 현황 글(Discord `/현황`과 같음) |
 | `GET /workspaces/{ws}/records` | 에이전트들의 기록 카드, 최신순 |
+| `POST /workspaces/{ws}/chat` | 말로 시키기(`text` 4000자). 아래 참고 |
 | `GET /runs/{run_id}` | 실행 상세와 감사로그 |
 | `POST /runs/{run_id}/retry` | 실패·되돌림·만료로 끝난 실행을 다시 실행 (승인도 새로) |
 | `GET /approvals/{run_id}` | 승인 카드 |
 | `POST /approvals/{run_id}/decision` | 승인·거절, 선택값(`choice`) |
 
 토큰이 없거나 틀리면 401, 내 글로브가 아니면 403, 이미 결정된 승인은 409를 돌려줍니다.
+
+말로 시키기는 적은 글이 어느 요정의 일인지 LLM이 고릅니다.
+
+```json
+POST /workspaces/{ws}/chat   {"text": "저녁 뭐 먹지"}
+{"status": "accepted", "agent": "fridge", "job": "저녁 메뉴 정하기", "accepted_id": "…"}
+```
+
+`status`는 `accepted`(접수함), `sleeping`(그 요정이 꺼져 있어 접수하지 않음. `PATCH`로 켠 뒤 다시 보냅니다), `none`(시킨 말이 아니거나 애매함), `several`(두 가지 이상)입니다. `none`과 `several`은 `agent`, `job`, `accepted_id`가 `null`입니다. LLM을 부를 수 없으면 503(`CHAT_UNAVAILABLE`), 요정이 글을 거절하면 422입니다.
 
 ### 웹 화면
 
