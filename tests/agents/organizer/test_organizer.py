@@ -6,9 +6,11 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import pytest
+from sqlalchemy import func, update
 
 from globee.agents.organizer import rules
 from globee.core.errors import RetryableError
+from globee.core.models import Approval, Run
 
 SEOUL = ZoneInfo("Asia/Seoul")
 SHEET = [
@@ -127,7 +129,7 @@ def test_gift_is_marked_only_after_it_is_ready(world):
 
 
 def test_empty_weekend_becomes_a_new_event(world):
-    # 검색 범위(7~10일 뒤)에 토요일이 들어오는 목요일을 기준으로 한다.
+    # 날짜에 따라 결과가 달라지지 않게 목요일을 기준으로 한다.
     world.clock += timedelta(days=(3 - world.clock.weekday()) % 7)
     quiet(world)
     for key in [k for k in world.calendar.items if k.startswith("busy")]:
@@ -155,7 +157,7 @@ def test_empty_weekend_becomes_a_new_event(world):
 
 
 def test_home_ideas_come_from_the_llm_when_the_list_is_empty(world):
-    # 검색 범위(7~10일 뒤)에 토요일이 들어오는 목요일을 기준으로 한다.
+    # 날짜에 따라 결과가 달라지지 않게 목요일을 기준으로 한다.
     world.clock += timedelta(days=(3 - world.clock.weekday()) % 7)
     quiet(world)
     for key in [k for k in world.calendar.items if k.startswith("busy")]:
@@ -234,11 +236,22 @@ def test_sheet_url_must_be_http():
     assert rules.read_interest(row).source_url == ""
 
 
-def test_days_to_scan_covers_missed_days():
-    today = date(2026, 12, 1)
-    assert rules.days_to_scan(today, 10, 3) == [
-        date(2026, 12, d) for d in (8, 9, 10, 11)
-    ]
+@pytest.mark.parametrize("shift", range(7))
+def test_ten_days_always_include_a_saturday(shift):
+    today = date(2026, 12, 28) + timedelta(days=shift)
+    days = rules.days_to_scan(today, 10)
+    assert (days[0], days[-1]) == (today + timedelta(1), today + timedelta(10))
+    assert any(day.weekday() == 5 for day in days)
+
+
+def test_a_near_event_is_asked_only_once(world):
+    quiet(world)
+    world.calendar.add("meet", "민지 만나기", in_days(world, 2), 2)
+    scan(world)
+    assert "민지 만나기" in world.card().title
+    world.clock += timedelta(days=1)
+    scan(world)
+    assert not [p for p in world.cards() if "민지" in p.title]
 
 
 REAL = {
@@ -284,3 +297,28 @@ def test_finished_event_and_removed_row_are_not_offered(world):
     world.sheet.table = [old]  # 시트에서 지웠다
     world.press(world.card(), "다시 추천")
     assert "찾지 못했어요" in world.card().title
+
+
+def test_scan_says_so_when_there_is_nothing_new(world):
+    quiet(world)
+    assert "새로 물어볼 일정이 없어요" in scan(world)
+    world.calendar.add("meet", "민지 만나기", in_days(world, 3), 2)
+    assert "카드가 올라와요" in scan(world)
+    world.cards()
+    assert "새로 물어볼 일정이 없어요" in scan(world)
+
+
+def test_scan_closes_an_expired_card_and_asks_again(world):
+    """API 서버 없이 봇만 켜도 24시간 지난 카드가 멈춰 있지 않는다."""
+    quiet(world)
+    world.calendar.add("meet", "민지 만나기", in_days(world, 5), 2)
+    scan(world)
+    old = world.card()
+    world.session.execute(
+        update(Approval).values(expires_at=func.now() - timedelta(hours=1))
+    )
+    world.session.execute(update(Run).values(created_at=Run.created_at - timedelta(2)))
+    assert "카드가 올라와요" in scan(world)
+    again = world.card()
+    assert again.id != old.id and "민지 만나기" in again.title
+    assert world.press(old, "식사") == "이미 끝난 카드예요"
