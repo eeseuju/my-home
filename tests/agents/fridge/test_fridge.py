@@ -385,3 +385,24 @@ def test_extra_needed_counts_what_is_not_at_home():
     stock = {"두부": Stock("두부", "count", 1, "모")}
     text = "두부 20g, 애느타리버섯 20g, 된장 5g, 물 300ml"
     assert rules.extra_needed(text, stock) == 1  # 애느타리버섯
+
+
+@pytest.mark.parametrize(
+    ("choice", "searched"), [("안 들러요", True), ("들러요", False)]
+)
+def test_public_search_counts_only_what_can_be_cooked_today(kitchen, choice, searched):
+    # 세 요리 모두 두부를 사야 한다. 마트에 안 가면 만들 수 있는 것이 없는 셈이다
+    kitchen.sheet.table = [
+        {"레시피명": f"두부 요리 {n}", "재료": "두부 1모", "조리법": "굽는다"}
+        for n in range(3)
+    ]
+    kitchen.llm.answers["RecipesOut"] = {
+        "recipes": [
+            {"number": n, "ingredients": [need("두부", 1, "모")], "steps": ["굽는다"]}
+            for n in (1, 2, 3)
+        ]
+    }
+    fill(kitchen)
+    kitchen.desk.submit("fridge", {"cook": True})
+    kitchen.press(kitchen.card(), choice)
+    assert bool(kitchen.recipes.asked) is searched

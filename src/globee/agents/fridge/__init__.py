@@ -299,12 +299,13 @@ class FridgeAgent:
         def begin(state: FridgeState) -> dict:
             """마트 답을 적고, 애매한 재료가 있으면 먼저 묻는 단계로 보낸다."""
             visits = state["choice"] == MART
+            limit = config.max_buy if visits else 0  # 살 수 있는 수
             # 2차: 모자라면 공공 레시피 DB. 첫 질문이 늦게 뜨지 않게 답을 받은 뒤에 찾는다
             if state["choice"] in (MART, NO_MART):
-                self._search_public(ctx, mine)
+                self._search_public(ctx, mine, limit)
             with self.db() as session:
                 fits = self._fits(session, mine, config)
-                names = rules.names_to_ask(fits, config.max_buy if visits else 0)
+                names = rules.names_to_ask(fits, limit)
                 store.move_meal(
                     session,
                     UUID(state["item"]["meal_id"]),
@@ -444,14 +445,14 @@ class FridgeAgent:
         found = {r["sheet_key"]: r for row in rows if (r := rules.read_recipe(row))}
         self._save_new(mine, [r for key, r in found.items() if key not in known])
 
-    def _search_public(self, ctx: PlatformContext, mine: UUID) -> None:
+    def _search_public(self, ctx: PlatformContext, mine: UUID, limit: int) -> None:
         """시트 레시피로 만들 수 있는 것이 모자라면, 재고 이름으로 공공 레시피 DB를 찾는다.
 
         읽기만 하고, 안 되면 시트 레시피만으로 추천한다.
         """
         config: FridgeConfig = ctx.config
         with self.db() as session:
-            ready = rules.cookable(self._fits(session, mine, config), config.max_buy)
+            ready = rules.cookable(self._fits(session, mine, config), limit)
             stock = store.list_stock(session, mine)
             known = store.known_recipes(session, mine)
         names = rules.names_to_search(stock)[:SEARCH_NAMES]
