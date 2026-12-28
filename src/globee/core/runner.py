@@ -208,6 +208,8 @@ class Runner:
                 if config:
                     row.config = checked
             if enabled is not None:
+                if enabled and not row.enabled:
+                    row.reenabled_at = datetime.now(SEOUL)
                 row.enabled = enabled
             session.flush()
 

@@ -14,7 +14,7 @@ from globee.agents.workout.models import WorkoutLog
 from globee.core.contract import PlatformContext
 from globee.core.db import engine, migrate
 from globee.core.errors import InvalidInput
-from globee.core.models import AgentInstallation, Workspace
+from globee.core.models import AffinityEvent, AgentInstallation, Workspace
 from globee.core.runner import Runner
 
 TODAY = date(2026, 12, 24)
@@ -60,11 +60,15 @@ def test_saves_log_as_pending(session, agent, installation):
 
 
 def test_same_input_key_saves_once(session, agent, installation):
-    first = agent.accept(_ctx(installation), LOG)
-    second = agent.accept(_ctx(installation), LOG)  # 저장 버튼을 두 번 누름
+    session.get(AgentInstallation, installation).config = SPOT
+    session.flush()
+    runner = Runner([agent], db=lambda: nullcontext(session))
+    first = runner.submit(installation, LOG)
+    second = runner.submit(installation, LOG)  # 저장 버튼을 두 번 누름
 
     assert first == second
     assert _count(session) == 1
+    assert session.scalar(select(func.count()).select_from(AffinityEvent)) == 1
 
 
 def test_same_text_on_another_day_is_a_new_log(session, agent, installation):
@@ -123,6 +127,7 @@ def test_bad_input_is_not_saved(session, agent, installation, changes):
         agent.accept(_ctx(installation), {**LOG, **changes})
 
     assert _count(session) == 0
+    assert session.scalar(select(func.count()).select_from(AffinityEvent)) == 0
 
 
 def test_category_must_be_in_my_split(session, agent, installation):
@@ -162,7 +167,9 @@ def test_concurrent_same_input_key_saves_one_pending_log(session):
                 globe = Workspace(owner_user_id="user-1", name="concurrent")
                 setup.add(globe)
                 setup.flush()
-                installation = AgentInstallation(workspace_id=globe.id, agent="workout")
+                installation = AgentInstallation(
+                    workspace_id=globe.id, agent="workout", config=SPOT
+                )
                 setup.add(installation)
                 setup.flush()
                 installation_id = installation.id
@@ -170,17 +177,24 @@ def test_concurrent_same_input_key_saves_one_pending_log(session):
         ready = Barrier(2, timeout=10)
 
         @contextmanager
-        def concurrent_db():
-            with Session(db_engine) as request, request.begin():
+        def scoped_db():
+            with Session(db_engine, expire_on_commit=False) as request, request.begin():
                 request.execute(text(f"set local search_path to {schema}"))
                 request.execute(text("set local statement_timeout to '10s'"))
+                yield request
+
+        @contextmanager
+        def concurrent_db():
+            with scoped_db() as request:
                 ready.wait()
                 yield request
 
         agent = WorkoutAgent(db=concurrent_db, today=lambda: TODAY)
+        agent.run_on_accept = False  # 이번 시험은 접수와 보상만 검증한다
+        runner = Runner([agent], db=scoped_db)
         with ThreadPoolExecutor(max_workers=2) as pool:
             first, second = pool.map(
-                lambda _: agent.accept(_ctx(installation_id), LOG), range(2)
+                lambda _: runner.submit(installation_id, LOG), range(2)
             )
 
         with Session(db_engine) as saved:
@@ -188,6 +202,37 @@ def test_concurrent_same_input_key_saves_one_pending_log(session):
             [log] = saved.scalars(select(WorkoutLog))
             assert first == second == str(log.id)
             assert log.parse_status == "pending"
+            [reward] = saved.scalars(select(AffinityEvent))
+            assert reward.dedup_key == f"workout_log:{log.id}"
     finally:
         with db_engine.begin() as conn:
             conn.execute(text(f"drop schema {schema} cascade"))
+
+
+def test_reward_failure_does_not_prevent_workout_storage_and_retry_can_credit(
+    session, agent, installation, monkeypatch
+):
+    session.get(AgentInstallation, installation).config = {
+        **SPOT,
+        "affinity_points": 17,
+    }
+    session.flush()
+    runner = Runner([agent], db=lambda: nullcontext(session))
+
+    def unavailable(*args):
+        raise RuntimeError("reward storage unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("globee.core.store.add_affinity", unavailable)
+        log_id = runner.submit(installation, LOG)
+
+    assert session.get(WorkoutLog, log_id).parse_status == "pending"
+    assert session.scalar(select(AffinityEvent)) is None
+
+    assert runner.submit(installation, LOG) == log_id
+    [reward] = session.scalars(select(AffinityEvent))
+    assert (reward.reason, reward.dedup_key, reward.points) == (
+        "workout_log",
+        f"workout_log:{log_id}",
+        17,
+    )
