@@ -54,7 +54,7 @@
         </label>
         <fieldset id="selected-fields">
           <div id="exercises"></div>
-          <p id="empty-catalog" hidden>이 부위의 운동 목록이 아직 없어요. ‘그냥 운동함’을 눌러 날짜만 남길 수 있어요.</p>
+          <p id="empty-catalog" hidden>이 부위의 운동 목록이 아직 없어요. ‘운동했어요’로 간편하게 기록할 수 있어요.</p>
           <button type="button" id="add-exercise" class="secondary">운동 추가</button>
         </fieldset>
         <fieldset id="text-fields" hidden disabled>
@@ -62,8 +62,9 @@
         </fieldset>
         <div class="row">
           <button>운동 기록 저장</button>
-          <button id="day-only" class="secondary" formnovalidate>그냥 운동함</button>
+          <button id="day-only" class="secondary" formnovalidate aria-describedby="day-only-help">운동했어요</button>
         </div>
+        <p id="day-only-help">운동한 날짜만 저장해요</p>
       </form>
     </section>
     <section id="questions-section" hidden><h2>빠진 운동 정보</h2><div id="questions"></div></section>
