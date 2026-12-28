@@ -12,6 +12,7 @@ from globee.core.db import open_checkpointer
 from globee.core.log import setup_logging
 from globee.core.runner import Runner
 from globee.install import OWNER, bot_agents
+from globee.web.workout import router as workout_pages
 
 setup_logging()
 log = logging.getLogger(__name__)
@@ -38,3 +39,5 @@ else:  # 로그인 서버 없이 개발할 때
     check_token = fixed_token(os.environ["API_TEST_TOKEN"], user=OWNER)
     log.info("로그인 방식: 시험용 토큰")
 app = create_app(runner, check_token, login_url=issuer)
+
+app.include_router(workout_pages)
