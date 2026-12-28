@@ -26,7 +26,7 @@ from globee.core.connections import ConnectionMissing, in_globe, owners
 from globee.core.models import Outbox, Run
 from globee.core.outbox import SEOUL
 from globee.core.runner import Runner
-from globee.install import starter_agents
+from globee.install import FIRST_GLOBE, starter_agents
 from tests.adapters.test_discord import engine  # noqa: F401  진짜로 저장하는 DB
 
 TOKEN = "t" * 32
@@ -85,9 +85,9 @@ def real_runner(db):
     )
 
 
-def signed_up(session, db, **more):
+def signed_up(session, db, starter=None, **more):
     runner = real_runner(db)
-    web = client(runner, starter=starter_agents(), **more)
+    web = client(runner, starter=starter or starter_agents(), **more)
     [globe] = web.get("/workspaces").json()
     return runner, web, globe["id"]
 
@@ -96,12 +96,12 @@ def test_off_by_default(session, db):
     assert client(real_runner(db)).get("/workspaces").json() == []
 
 
-def test_first_login_makes_one_globe_with_switchable_fairies(session, db):
-    _, web, ws = signed_up(session, db)
+def test_first_login_makes_one_globe_with_only_the_calendar(session, db):
+    _, web, ws = signed_up(session, db, starter=FIRST_GLOBE)
     assert [g["id"] for g in web.get("/workspaces").json()] == [ws]  # 다시 와도 하나
     agents = web.get(f"/workspaces/{ws}/agents").json()
-    assert {a["name"] for a in agents} == set(starter_agents())
-    assert all(a["enabled"] for a in agents)
+    assert [(a["name"], a["enabled"]) for a in agents] == [("calendar", True)]
+    assert web.put(f"/workspaces/{ws}/agents/fridge").status_code == 200  # 직접 부른다
     off = web.patch(f"/workspaces/{ws}/agents/fridge", json={"enabled": False})
     assert off.status_code == 200 and off.json()["enabled"] is False
 
