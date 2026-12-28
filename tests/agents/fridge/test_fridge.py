@@ -239,7 +239,10 @@ def test_public_db_down_still_offers_sheet_recipes(kitchen):
     fill(kitchen)
     kitchen.desk.submit("fridge", {"cook": True})
     kitchen.press(kitchen.card(), "안 들러요")
-    assert kitchen.card().lines == ["1. 계란찜 - 있는 재료로 가능"]
+    assert kitchen.card().lines == [
+        "1. 계란찜 - 있는 재료로 가능",
+        "▶ Discord: 고른 레시피 카드 1개 올리기",
+    ]
 
 
 def test_names_to_search_skip_pantry_and_finished():

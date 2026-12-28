@@ -214,7 +214,7 @@ def test_commands_are_registered(prompt):
         return {c.name for c in Bot(FakeDesk(prompt), 1, 2, 7).tree.get_commands()}
 
     names = {"정리", "일정", "저녁", "영수증", "재고", "현황", "쓰기", "기록"}
-    names |= {"매물", "일기", "시세"}
+    names |= {"매물", "일기", "시세", "루틴추천"}
     assert asyncio.run(go()) == names
 
 
@@ -227,9 +227,9 @@ def test_command_choices_come_from_agents(prompt):
         }
 
     assert asyncio.run(go()) == {
-        "현황": {"calendar", "organizer", "fridge"},
+        "현황": {"calendar", "organizer", "fridge", "workout"},
         "쓰기": {"calendar", "fridge", "dog", "forge"},
-        "기록": {"calendar", "organizer", "fridge", "dog", "forge"},
+        "기록": {"calendar", "organizer", "fridge", "dog", "forge", "workout"},
     }
 
 
