@@ -332,7 +332,7 @@ def create_app(
         runner.expire_approvals()  # 지난 카드가 닫혀야 다시 물을 수 있다
         status, existing = runner.run_requested(installation.id)
         workout: Any = runner.agents["workout"]
-        says = workout.requested_says(status, existing)
+        says = workout.requested_says(status, existing, web=True)
         return {"status": status, "existing": existing, "message": says}
 
     @app.get("/workspaces/{ws}/runs")

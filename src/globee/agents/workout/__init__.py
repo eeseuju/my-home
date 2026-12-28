@@ -309,11 +309,16 @@ class WorkoutAgent:
     def collect_requested(self, ctx: PlatformContext) -> dict:
         return {"proposal_day": self.today().isoformat(), "requested": True}
 
-    def requested_says(self, status: RunStatus, existing: bool) -> str:
+    def requested_says(
+        self, status: RunStatus, existing: bool, *, web: bool = False
+    ) -> str:
         """바로 추천을 요청한 사람에게 할 말. Discord와 웹이 같이 쓴다."""
         if status == RunStatus.WAITING_APPROVAL:
             if existing:
-                return "이미 승인 대기 중인 운동 제안이 있어요. 채널의 카드를 확인해 주세요."
+                card = "승인 카드를" if web else "채널의 카드를"
+                return f"이미 승인 대기 중인 운동 제안이 있어요. {card} 확인해 주세요."
+            if web:
+                return "추천을 준비했어요. 승인 카드를 확인해 주세요."
             return "추천을 준비했어요. 채널에 승인 카드를 올릴게요."
         if status == RunStatus.SKIPPED:
             return "오늘이나 내일 운동할 수 있는 빈 시간을 찾지 못했어요."

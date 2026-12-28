@@ -369,9 +369,10 @@ def test_web_recommendation_is_for_the_owner_of_an_enabled_fairy(workout, sessio
 
         first = client.post(path, headers=owner).json()
         assert (first["status"], first["existing"]) == ("WAITING_APPROVAL", False)
-        assert first["message"] == "추천을 준비했어요. 채널에 승인 카드를 올릴게요."
+        assert first["message"] == "추천을 준비했어요. 승인 카드를 확인해 주세요."
         again = client.post(path, headers=owner).json()
         assert again["existing"] and "이미 승인 대기 중" in again["message"]
+        assert "채널" not in again["message"]
 
         runner.configure(installation, None, False)
         off = client.post(path, headers=owner)
