@@ -1,14 +1,16 @@
 from contextlib import nullcontext
 from datetime import datetime, timedelta
+from unittest.mock import Mock
 from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import select
 
+from globee.adapters.open_meteo import SlotForecast
 from globee.agents.workout import WorkoutAgent
 from globee.agents.workout.models import WorkoutExercise, WorkoutLog, WorkoutSessionItem
-from globee.core.errors import RejectedError, ResultUnknownError
-from globee.core.models import AgentInstallation, Outbox, Run
+from globee.core.errors import LookupUnavailable, RejectedError, ResultUnknownError
+from globee.core.models import AgentInstallation, Approval, Outbox, Run
 from globee.core.runner import Runner
 from globee.core.states import RunStatus as S
 from tests.fairies_world import FakeCalendar, FakeDiscord, FakeLLM
@@ -17,11 +19,18 @@ NOW = datetime(2026, 12, 24, 6, 30, tzinfo=ZoneInfo("Asia/Seoul"))
 
 
 @pytest.fixture
-def workout(session, install):
+def weather():
+    adapter = Mock()
+    adapter.forecast.return_value = SlotForecast(10, 0, 0)
+    return adapter
+
+
+@pytest.fixture
+def workout(session, install, weather):
     installation = install(agent="workout")
     row = session.get(AgentInstallation, installation)
     row.config = {"lat": 37.5, "lon": 127.0}
-    row.installed_at = NOW - timedelta(days=4)
+    row.installed_at = NOW - timedelta(days=8)
     session.flush()
 
     calendar, discord = FakeCalendar(), FakeDiscord()
@@ -36,6 +45,7 @@ def workout(session, install):
         llm=FakeLLM,
         calendar=lambda: calendar,
         discord=discord,
+        weather=lambda: weather,
     )
     runner = Runner([agent], db=db)
     return runner, installation, calendar, discord
@@ -69,7 +79,7 @@ def test_scheduled_proposal_waits_for_approval_and_writes_once(workout, session)
     assert calendar.made == {}
     assert discord.tries == 0
 
-    assert runner.decide(run.id, True, "user-1") == S.SUCCEEDED
+    assert runner.decide(run.id, True, "user-1", choice="캘린더에 추가") == S.SUCCEEDED
     runner.run_scheduled("workout")
 
     [event] = calendar.made.values()
@@ -85,7 +95,8 @@ def test_rejection_does_not_write(workout, session):
     runner.run_scheduled("workout")
     run_id = session.scalar(select(Run.id))
 
-    assert runner.decide(run_id, False, "user-1") == S.REJECTED
+    assert runner.decide(run_id, False, "user-1", reason="피곤") == S.REJECTED
+    assert session.get(Approval, run_id).reason == "피곤"
     assert calendar.made == {}
     assert discord.tries == 0
 
@@ -102,7 +113,7 @@ def test_discord_failure_preserves_calendar_only_when_unknown(
     runner.run_scheduled("workout")
     run_id = session.scalar(select(Run.id))
 
-    assert runner.decide(run_id, True, "user-1") == expected
+    assert runner.decide(run_id, True, "user-1", choice="캘린더에 추가") == expected
     assert len(calendar.made) == 1
     assert len(calendar.items) == remaining_events
     assert discord.tries == 1
@@ -145,7 +156,7 @@ def test_past_slot_is_rejected_before_writing(workout, session):
     runner.agents["workout"].now = lambda: NOW + timedelta(days=1)
     run_id = session.scalar(select(Run.id))
 
-    assert runner.decide(run_id, True, "user-1") == S.FAILED
+    assert runner.decide(run_id, True, "user-1", choice="캘린더에 추가") == S.FAILED
     assert calendar.made == {}
     assert discord.tries == 0
 
@@ -181,8 +192,128 @@ def test_routine_card_uses_saved_items_without_raw_text(workout, session):
 
     runner.run_scheduled("workout")
     run_id = session.scalar(select(Run.id))
-    assert runner.decide(run_id, True, "user-1") == S.SUCCEEDED
+    assert runner.decide(run_id, True, "user-1", choice="캘린더에 추가") == S.SUCCEEDED
 
     [card] = discord.posts.values()
     assert "벤치 · 5세트 · 5회 · 60kg" in card
     assert "비밀 메모" not in card
+
+
+@pytest.mark.parametrize(
+    ("part", "forecast", "place", "reason"),
+    [
+        ("유산소", SlotForecast(10, 0, 0), "야외", "야외 러닝"),
+        ("유산소", SlotForecast(10, 0.5, 0), "헬스장", "러닝머신"),
+        ("상체", SlotForecast(10, 0.5, 0), "헬스장", "강수"),
+        ("상체", SlotForecast(0, 0, 1), "집", "폭설"),
+        ("유산소", SlotForecast(-10, 0, 0), "집", "한파"),
+        ("유산소", None, "헬스장", "예보를 확인하지 못"),
+    ],
+)
+def test_forecast_selects_the_same_place_for_approval_and_writes(
+    workout, session, weather, part, forecast, place, reason
+):
+    runner, installation, calendar, discord = workout
+    row = session.get(AgentInstallation, installation)
+    row.config = {**row.config, "split": [part]}
+    session.flush()
+    if forecast is None:
+        weather.forecast.side_effect = LookupUnavailable
+    else:
+        weather.forecast.return_value = forecast
+
+    runner.run_scheduled("workout")
+    run_id = session.scalar(select(Run.id))
+    summary = "\n".join(runner.card(run_id)["summary"])
+    assert place in summary
+    assert reason in summary
+    assert calendar.made == {}
+    assert discord.tries == 0
+
+    assert runner.decide(run_id, True, "user-1", choice="캘린더에 추가") == S.SUCCEEDED
+    [event] = calendar.made.values()
+    assert event["location"] == place
+    [card] = discord.posts.values()
+    assert place in card and reason in card
+    if place == "집":
+        assert "맨몸 홈트" in card
+    weather.forecast.assert_called_once()
+
+
+@pytest.mark.parametrize(("part", "minutes"), [("상체", 30), ("유산소", 15)])
+def test_light_choice_shortens_calendar_and_card(workout, session, part, minutes):
+    runner, installation, calendar, discord = workout
+    row = session.get(AgentInstallation, installation)
+    row.config = {**row.config, "split": [part]}
+    session.flush()
+    runner.run_scheduled("workout")
+    run_id = session.scalar(select(Run.id))
+    card = runner.card(run_id)
+    assert card["choices"] == ["캘린더에 추가", "오늘은 가볍게"]
+    assert card["reject_label"] == "오늘은 패스"
+
+    assert runner.decide(run_id, True, "user-1", choice="오늘은 가볍게") == S.SUCCEEDED
+    [event] = calendar.made.values()
+    assert datetime.fromisoformat(event["end"]) - datetime.fromisoformat(
+        event["start"]
+    ) == timedelta(minutes=minutes)
+    assert f"{part} {minutes}분" in event["title"]
+    assert f"{part} {minutes}분" in next(iter(discord.posts.values()))
+
+
+def test_switch_restarts_workout_week_only_when_reenabled(workout, session, weather):
+    runner, installation_id, _, _ = workout
+    row = session.get(AgentInstallation, installation_id)
+    first_install = row.installed_at
+    runner.configure(installation_id, {}, enabled=True)
+    assert row.reenabled_at is None
+    runner.configure(installation_id, {}, enabled=False)
+    assert row.reenabled_at is None
+    runner.configure(installation_id, {}, enabled=True)
+    assert row.reenabled_at is not None
+    assert row.installed_at == first_install
+    reenabled = row.reenabled_at
+    runner.configure(installation_id, {}, enabled=True)
+    assert row.reenabled_at == reenabled
+
+    # 고정된 서울 날짜로 새 주의 첫 3일과 제안 가능 시점을 검증한다.
+    row.reenabled_at = NOW
+    row.config = {**row.config, "weekly_goal": 7}
+    session.flush()
+    runner.run_scheduled("workout")
+    assert session.scalar(select(Run.status)) == S.SKIPPED
+    weather.forecast.assert_not_called()
+
+    agent = runner.agents["workout"]
+    three_days_later = NOW + timedelta(days=3)
+    agent.now = lambda: three_days_later
+    agent.today = three_days_later.date
+    runner.run_scheduled("workout")
+    assert (
+        session.scalar(select(Run.status).where(Run.status == S.WAITING_APPROVAL))
+        == S.WAITING_APPROVAL
+    )
+    weather.forecast.assert_called_once()
+
+
+def test_pending_legacy_light_choice_can_still_be_approved(
+    workout, session, monkeypatch
+):
+    runner, _, calendar, _ = workout
+    agent = runner.agents["workout"]
+    current_card = agent.approval_card
+
+    def legacy_card(state):
+        card = current_card(state)
+        card.choices = ["넣어 줘", "가볍게"]
+        return card
+
+    with monkeypatch.context() as patch:
+        patch.setattr(agent, "approval_card", legacy_card)
+        runner.run_scheduled("workout")
+
+    run_id = session.scalar(select(Run.id))
+    assert runner.card(run_id)["choices"] == ["넣어 줘", "가볍게"]
+    assert runner.decide(run_id, True, "user-1", choice="가볍게") == S.SUCCEEDED
+    [event] = calendar.made.values()
+    assert event["title"] == "[운동] 상체 30분"
