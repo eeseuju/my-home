@@ -25,6 +25,10 @@
   :focus-visible { outline: 3px solid #a34917; outline-offset: 2px; }
   .row { display: flex; gap: .65rem; flex-wrap: wrap; align-items: end; }
   .row > label { flex: 1 1 10rem; }
+  #workout-navigation { margin-top: 1rem; }
+  #body-chart { width: 100%; max-width: 42rem; height: auto; }
+  .body-entry { display: grid; gap: .5rem; }
+  .body-entry p { margin: 0; }
   article { padding-block: 1rem; border-top: 1px solid #c4d4df; }
   #status { min-height: 1.5em; font-weight: 650; }
   [hidden] { display: none !important; }
@@ -39,6 +43,11 @@
   </form>
   <div id="workspace-controls" hidden>
     <div class="row"><label>글로브 <select id="workspace"></select></label><button id="refresh" class="secondary">새로고침</button></div>
+    <nav id="workout-navigation" class="row" aria-label="핏글로비 기록" hidden>
+      <button id="exercise-tab" aria-controls="exercise-panel" aria-pressed="true">운동 기록</button>
+      <button id="body-tab" class="secondary" aria-controls="body-panel" aria-pressed="false">몸 기록</button>
+    </nav>
+    <div id="exercise-panel">
     <section id="records" hidden>
       <h2>운동 기록</h2>
       <form id="record">
@@ -69,6 +78,35 @@
     </section>
     <section id="questions-section" hidden><h2>빠진 운동 정보</h2><div id="questions"></div></section>
     <section id="approvals-section" hidden><h2>운동 제안</h2><div id="approvals"></div></section>
+    </div>
+    <div id="body-panel" hidden>
+      <section>
+        <h2>몸 기록</h2>
+        <form id="body-form">
+          <div class="row">
+            <label>측정일 <input id="body-day" type="date" required></label>
+            <label>몸무게 (kg) <input id="body-weight" type="number" min="0.01" step="any" required></label>
+            <label>키 (cm) <input id="body-height" type="number" min="1" step="1" required></label>
+            <label>체지방률 (%) <input id="body-fat" type="number" min="0" max="100" step="any"></label>
+            <label>골격근량 (kg) <input id="body-muscle" type="number" min="0.01" step="any"></label>
+          </div>
+          <button>몸 기록 저장</button>
+        </form>
+      </section>
+      <section>
+        <h2>몸 리포트</h2>
+        <div id="body-summary"></div>
+        <div class="row">
+          <label>조회 기간 <select id="body-period"><option value="30">최근 30일</option><option value="90">최근 90일</option></select></label>
+          <label>그래프 항목 <select id="body-series"></select></label>
+        </div>
+        <canvas id="body-chart" width="672" height="230" aria-label="몸 측정값 변화 그래프" role="img"></canvas>
+        <p id="body-chart-label"></p>
+        <div id="body-comparison"></div>
+        <div id="body-workouts"></div>
+      </section>
+      <section><h2>측정 기록</h2><div id="body-list"></div></section>
+    </div>
   </div>
   <p id="status" role="status" aria-live="polite"></p>
 </main>
@@ -94,15 +132,15 @@ function seoulDate() {
 }
 const agentPath = ws => "/workspaces/" + encodeURIComponent(ws) + "/agents/workout";
 const report = text => { byId("status").textContent = text; };
-async function request(path, payload) {
+async function request(path, payload, method = payload === undefined ? "GET" : "POST") {
   const headers = {Authorization: "Bearer " + bearer};
-  const options = {headers, cache: "no-store"};
+  const options = {headers, method, cache: "no-store"};
   if (payload !== undefined) {
     headers["Content-Type"] = "application/json";
-    options.method = "POST";
     options.body = JSON.stringify(payload);
   }
   const response = await fetch(path, options);
+  if (response.status === 204) return null;
   const data = await response.json();
   if (!response.ok) throw new Error(data.message || "요청을 처리하지 못했어요.");
   return data;
@@ -265,15 +303,214 @@ function collectExercises() {
     return values;
   });
 }
+const bodyFields = {
+  weight_kg: ["몸무게", "kg"], body_fat_pct: ["체지방률", "%"],
+  skeletal_muscle_kg: ["골격근량", "kg"], bmi: ["BMI", ""]
+};
+const bodyInputs = {
+  weight_kg: "body-weight", height_cm: "body-height",
+  body_fat_pct: "body-fat", skeletal_muscle_kg: "body-muscle"
+};
+let bodyRows = [];
+let bodyReport = null;
+let bodySelected = false;
+function measureText(key, value, change = false) {
+  if (value == null) return "";
+  const rounded = Number(value.toFixed(1));
+  const prefix = change && rounded > 0 ? "+" : "";
+  const unit = change && key === "body_fat_pct" ? "%p" : bodyFields[key][1];
+  return prefix + rounded.toFixed(1) + unit;
+}
+function showBodyValues(target, values, change = false) {
+  const list = node("dl");
+  for (const [key, [label]] of Object.entries(bodyFields)) {
+    list.append(node("dt", label), node("dd", measureText(key, values[key], change)));
+  }
+  target.append(list);
+}
+function showComparison(target, comparison) {
+  if (!comparison) return;
+  target.append(node("p", comparison.from + " → " + comparison.to));
+  showBodyValues(target, comparison.changes, true);
+}
+function chartDate(date) {
+  return Date.parse(date + "T00:00:00Z");
+}
+function showBodyTrend() {
+  if (!bodyReport) return;
+  const period = bodyReport.periods[byId("body-period").value];
+  const key = byId("body-series").value;
+  const points = period.measurements.filter(row => row[key] != null);
+  const chart = byId("body-chart");
+  chart.hidden = points.length < 2;
+  const label = byId("body-chart-label");
+  label.hidden = !points.length;
+  label.textContent = points.map(row => row.measured_on + " " + measureText(key, row[key])).join(" · ");
+  if (!chart.hidden) {
+    const ctx = chart.getContext("2d");
+    const {width, height} = chart;
+    const [left, top, bottom] = [36, 16, height - 26];
+    const min = Math.min(...points.map(row => row[key]));
+    const max = Math.max(...points.map(row => row[key]));
+    const start = chartDate(period.from), end = chartDate(period.to);
+    const x = row => left + (chartDate(row.measured_on) - start) / (end - start) * (width - left - 24);
+    const y = row => max === min ? (top + bottom) / 2 : bottom - (row[key] - min) / (max - min) * (bottom - top);
+    ctx.clearRect(0, 0, width, height);
+    ctx.strokeStyle = "#658098";
+    ctx.beginPath();
+    ctx.moveTo(left, top);
+    ctx.lineTo(left, bottom);
+    ctx.lineTo(width - 24, bottom);
+    ctx.stroke();
+    ctx.strokeStyle = "#225399";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    let connected = false;
+    for (const row of period.measurements) {
+      if (row[key] == null) { connected = false; continue; }
+      if (connected) ctx.lineTo(x(row), y(row));
+      else ctx.moveTo(x(row), y(row));
+      connected = true;
+    }
+    ctx.stroke();
+    ctx.fillStyle = "#225399";
+    for (const row of points) {
+      ctx.beginPath();
+      ctx.arc(x(row), y(row), 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillText(period.from, left, height - 8);
+    ctx.textAlign = "right";
+    ctx.fillText(period.to, width - 24, height - 8);
+    ctx.textAlign = "left";
+  }
+  const comparison = byId("body-comparison");
+  comparison.replaceChildren();
+  showComparison(comparison, period.comparison);
+  const workouts = byId("body-workouts");
+  workouts.replaceChildren(node("p", "운동한 날 " + period.workout_days + "일"));
+  if (Object.keys(period.workouts_by_category).length) {
+    workouts.append(node("p", Object.entries(period.workouts_by_category)
+      .map(([part, count]) => part + " " + count + "건").join(" · ")));
+  }
+}
+function fillBodyForm(day) {
+  const recorded = bodyRows.find(row => row.measured_on === day);
+  byId("body-day").value = day;
+  for (const [key, id] of Object.entries(bodyInputs)) {
+    byId(id).value = recorded?.[key] ?? (key === "height_cm" ? bodyRows[0]?.height_cm ?? "" : "");
+  }
+}
+async function loadBody(ws, selectedDay = seoulDate()) {
+  const path = agentPath(ws);
+  [bodyRows, bodyReport] = await Promise.all([
+    request(path + "/body-metrics"), request(path + "/body-report")
+  ]);
+  fillBodyForm(selectedDay);
+  const summary = byId("body-summary");
+  summary.replaceChildren();
+  if (bodyReport.latest) {
+    summary.append(node("p", "최근 측정 · " + bodyReport.latest.measured_on));
+    showBodyValues(summary, bodyReport.latest);
+    if (bodyReport.previous_comparison) {
+      summary.append(node("h3", "이전 측정 대비"));
+      showComparison(summary, bodyReport.previous_comparison);
+    }
+  } else {
+    summary.append(node("p", "첫 측정값을 저장하면 여기에 표시돼요."));
+  }
+  const list = byId("body-list");
+  list.replaceChildren(...bodyRows.map(row => {
+    const item = node("article");
+    item.className = "body-entry";
+    const info = Object.keys(bodyFields).map(key => measureText(key, row[key])).filter(Boolean);
+    const controls = node("div");
+    controls.className = "row";
+    controls.append(
+      action("수정", () => fillBodyForm(row.measured_on), true),
+      action("삭제", async () => {
+        if (!confirm(row.measured_on + " 측정 기록을 삭제할까요?")) return;
+        await request(path + "/body-metrics/" + row.measured_on, undefined, "DELETE");
+        await loadBody(ws);
+        report("측정 기록을 삭제했어요.");
+      }, true)
+    );
+    item.append(node("strong", row.measured_on), node("p", info.join(" · ")), controls);
+    return item;
+  }));
+  showBodyTrend();
+}
+function selectBodyTab(selected) {
+  bodySelected = selected;
+  byId("exercise-panel").hidden = selected;
+  byId("body-panel").hidden = !selected;
+  for (const [id, active] of [["exercise-tab", !selected], ["body-tab", selected]]) {
+    byId(id).setAttribute("aria-pressed", String(active));
+    byId(id).classList.toggle("secondary", !active);
+  }
+}
+byId("body-day").max = seoulDate();
+byId("body-day").value = seoulDate();
+for (const [key, [label]] of Object.entries(bodyFields)) {
+  const option = node("option", label);
+  option.value = key;
+  byId("body-series").append(option);
+}
+byId("body-period").addEventListener("change", showBodyTrend);
+byId("body-series").addEventListener("change", showBodyTrend);
+byId("body-day").addEventListener("change", event => fillBodyForm(event.target.value));
+byId("exercise-tab").addEventListener("click", () => perform(async () => {
+  selectBodyTab(false);
+  await reload();
+}));
+byId("body-tab").addEventListener("click", () => perform(async () => {
+  await loadBody(byId("workspace").value);
+  selectBodyTab(true);
+}));
+byId("body-form").addEventListener("submit", event => {
+  event.preventDefault();
+  perform(async () => {
+    const ws = byId("workspace").value;
+    const day = byId("body-day").value;
+    const payload = Object.fromEntries(Object.entries(bodyInputs).map(([key, id]) => {
+      const value = byId(id).valueAsNumber;
+      return [key, Number.isFinite(value) ? value : null];
+    }));
+    await request(agentPath(ws) + "/body-metrics/" + day, payload, "PUT");
+    await loadBody(ws, day);
+    report("몸 기록을 저장했어요.");
+  });
+});
+function clearBody() {
+  bodyRows = [];
+  bodyReport = null;
+  for (const id of ["body-summary", "body-comparison", "body-workouts", "body-list", "body-chart-label"]) {
+    byId(id).replaceChildren();
+  }
+  const chart = byId("body-chart");
+  chart.getContext("2d").clearRect(0, 0, chart.width, chart.height);
+  fillBodyForm(seoulDate());
+}
 async function reload() {
   const ws = byId("workspace").value;
+  byId("workout-navigation").hidden = true;
+  byId("body-panel").hidden = true;
+  clearBody();
   byId("records").hidden = true;
   showQuestions(ws, []);
   showApprovals([]);
   if (!ws) { report("운동을 기록할 글로브가 없어요."); return false; }
   const agents = await request("/workspaces/" + encodeURIComponent(ws) + "/agents");
-  const workout = agents.find(agent => agent.name === "workout" && agent.enabled);
-  if (!workout) { report("이 글로브에서 운동 에이전트를 설치하고 켜 주세요."); return false; }
+  const workout = agents.find(agent => agent.name === "workout");
+  if (!workout) { report("이 글로브에 운동 에이전트를 설치해 주세요."); return false; }
+  byId("workout-navigation").hidden = false;
+  if (bodySelected) {
+    await loadBody(ws);
+    selectBodyTab(true);
+    return true;
+  }
+  selectBodyTab(false);
+  if (!workout.enabled) { report("운동을 기록하려면 에이전트를 켜 주세요."); return false; }
   const category = byId("category");
   const selected = category.value;
   category.replaceChildren(...workout.config.split.map(part => node("option", part)));
@@ -292,6 +529,8 @@ byId("connect").addEventListener("submit", event => {
   event.preventDefault();
   perform(async () => {
     const token = byId("token");
+    byId("workspace-controls").hidden = true;
+    clearBody();
     bearer = token.value.trim();
     const globes = await request("/workspaces");
     token.value = "";

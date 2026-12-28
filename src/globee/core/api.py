@@ -5,10 +5,11 @@ import os
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
+from datetime import date
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import (
@@ -162,11 +163,13 @@ def create_app(
     login_url: str | None = None,
     starter: tuple[str, ...] = (),
     auto_create: bool = False,
+    first: tuple[str, ...] = (),
 ) -> FastAPI:
     """login_url은 Keycloak realm 주소. /docs의 로그인 화면에만 쓴다.
 
     starter는 새 글로브에 깔 수 있는 요정. auto_create는 글로브가 없는 계정에 만들어 줄지의
-    기본값이고, 관리자가 화면에서 바꾸면 그 값을 쓴다.
+    기본값이고, 관리자가 화면에서 바꾸면 그 값을 쓴다. first는 관리자가 고르기 전에 새 글로브에
+    까는 요정. 비우면 starter 전부다.
     """
 
     @asynccontextmanager
@@ -268,8 +271,10 @@ def create_app(
         with runner.db() as session:
             return {"id": store.create_globe(session, me, body.name), "name": body.name}
 
+    first_agents = [name for name in first if name in starter] or list(starter)
+
     def chosen_starter(session) -> tuple[str, ...]:
-        chosen = settings.value(session, settings.STARTER_AGENTS, list(starter))
+        chosen = settings.value(session, settings.STARTER_AGENTS, first_agents)
         # 고른 뒤에 키가 없어져 못 까는 요정은 뺀다
         return tuple(name for name in chosen if name in starter) or starter
 
@@ -277,7 +282,7 @@ def create_app(
         defaults = {
             settings.AUTO_CREATE_GLOBE: auto_create,
             settings.DAILY_LLM_LIMIT: settings.DEFAULT_DAILY_LLM_LIMIT,
-            settings.STARTER_AGENTS: list(starter),
+            settings.STARTER_AGENTS: first_agents,
             settings.AFFINITY: AgentConfig().model_dump(
                 include=set(AffinityDefaults.model_fields)
             ),
@@ -442,6 +447,43 @@ def create_app(
     def view(ws: UUID, name: str, me: User, request: Request) -> dict:
         installation = find_installation(ws, name, me)
         return runner.view(installation.id, dict(request.query_params))
+
+    def body_metrics(ws: UUID, me: str):
+        installation = find_installation(ws, "workout", me)
+        service = getattr(runner.agents.get("workout"), "body_metrics", None)
+        if service is None:
+            raise ApiError(404, "NOT_FOUND", "몸 기록을 지원하지 않아요")
+        return installation.id, service
+
+    @app.put("/workspaces/{ws}/agents/workout/body-metrics/{day}")
+    def save_body_metric(
+        ws: UUID, day: date, payload: dict, me: User, response: Response
+    ) -> dict:
+        installation, service = body_metrics(ws, me)
+        response.headers["Cache-Control"] = "no-store"
+        with runner.db() as session:
+            return service.save(session, installation, day, payload)
+
+    @app.get("/workspaces/{ws}/agents/workout/body-metrics")
+    def list_body_metrics(ws: UUID, me: User, response: Response) -> list[dict]:
+        installation, service = body_metrics(ws, me)
+        response.headers["Cache-Control"] = "no-store"
+        with runner.db() as session:
+            return service.list(session, installation)
+
+    @app.delete("/workspaces/{ws}/agents/workout/body-metrics/{day}", status_code=204)
+    def delete_body_metric(ws: UUID, day: date, me: User) -> Response:
+        installation, service = body_metrics(ws, me)
+        with runner.db() as session:
+            service.delete(session, installation, day)
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+    @app.get("/workspaces/{ws}/agents/workout/body-report")
+    def body_report(ws: UUID, me: User, response: Response) -> dict:
+        installation, service = body_metrics(ws, me)
+        response.headers["Cache-Control"] = "no-store"
+        with runner.db() as session:
+            return service.report(session, installation)
 
     @app.post("/workspaces/{ws}/agents/{name}/trigger", status_code=202)
     def trigger(ws: UUID, name: str, payload: dict, me: User) -> dict:

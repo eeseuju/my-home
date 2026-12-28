@@ -15,6 +15,7 @@ from globee.core.models import AgentInstallation, Workspace
 
 OWNER = local_owner()
 FAIRIES = ("calendar", "organizer", "fridge")
+FIRST_GLOBE = ("calendar",)  # 첫 로그인 글로브. 나머지는 사용자가 직접 부른다
 
 
 def bot_agents() -> tuple[str, ...]:

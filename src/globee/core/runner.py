@@ -403,6 +403,31 @@ class Runner:
                     )
         return started
 
+    def run_requested(self, installation_id: UUID) -> tuple[S, bool]:
+        """사용자 요청으로 한 건을 실행한다. 이미 있으면 그 상태를 돌려준다."""
+        agent, ctx = self._load(installation_id)
+        collect = getattr(agent, "collect_requested", None)
+        if collect is None:
+            raise InvalidInput("바로 요청할 수 없는 에이전트예요")
+        item = collect(ctx)
+        with self.db() as session:
+            if store.waiting_runs(session, installation_id):
+                return S.WAITING_APPROVAL, True
+            latest = store.find_latest_run(
+                session, installation_id, agent.business_key(item)
+            )
+            if latest is not None:
+                if latest.status != S.SKIPPED or latest.attempt > 1:
+                    return S(latest.status), True
+                # 정기 실행에서 건너뛴 날에도 한 번은 수동으로 요청할 수 있다.
+                item = {**item, "attempt": latest.attempt + 1}
+        run_id = self._start(agent, ctx, item)
+        with self.db() as session:
+            run = store.get_run(session, run_id)
+            if run is None:
+                raise InvalidInput("운동 제안 실행을 찾지 못했어요")
+            return S(run.status), False
+
     def card(self, run_id: UUID) -> dict:
         """승인을 기다리는 실행의 승인 카드."""
         run = self._waiting_run(run_id)
