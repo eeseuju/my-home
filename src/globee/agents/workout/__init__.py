@@ -1,6 +1,5 @@
 """핏 글로비의 기록 접수, 추출, 운동 제안."""
 
-import logging
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from datetime import date, datetime, timedelta
@@ -35,8 +34,6 @@ from globee.core.db import transaction
 from globee.core.errors import InvalidInput, LookupUnavailable, RejectedError
 from globee.core.models import AgentInstallation
 from globee.core.states import RunStatus
-
-log = logging.getLogger(__name__)
 
 SEOUL = ZoneInfo("Asia/Seoul")
 MAX_TEXT = 200  # 기록 원문 최대 글자 수 (앞뒤 공백 제외)
@@ -269,20 +266,22 @@ class WorkoutAgent:
     def collect(self, ctx: PlatformContext) -> list[dict]:
         """아직 나누지 않은 기록. 거듭 실패한 기록은 확인 필요로 두고 그만한다."""
         mine = UUID(ctx.installation_id)
+        has_exercises = (
+            select(WorkoutExercise.exercise_id)
+            .where(WorkoutExercise.category == WorkoutLog.category)
+            .exists()
+        )
         with self.db() as session:
             logs = session.scalars(
                 select(WorkoutLog)
                 .where(
                     WorkoutLog.installation_id == mine,
                     WorkoutLog.parse_status == "pending",
+                    has_exercises,
                 )
                 .order_by(WorkoutLog.created_at, WorkoutLog.id)
             ).all()
             if not logs:
-                return []
-            if session.scalar(select(WorkoutExercise.exercise_id).limit(1)) is None:
-                # 사전을 넣으면 다음 실행에서 이어서 한다
-                log.warning("운동 사전이 비어 있어 기록을 나누지 않습니다")
                 return []
             items: list[dict] = [{"log_id": str(row.id)} for row in logs]
             runs = core_store.latest_runs(
