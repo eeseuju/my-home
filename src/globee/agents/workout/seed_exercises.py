@@ -4,6 +4,10 @@
 기록에 이미 쓰인 운동이 있을 수 있어, wger에서 없어진 운동도 지우지 않는다.
 """
 
+import argparse
+import json
+from pathlib import Path
+
 import requests
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
@@ -97,9 +101,23 @@ def save(session: Session, rows: list[dict]) -> None:
         )
 
 
-def main() -> None:
-    with requests.Session() as http:
-        rows = fetch(http)
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="핏 글로비 운동 사전을 준비합니다")
+    parser.add_argument(
+        "--file", type=Path, help="wger exerciseinfo 응답을 저장한 JSON 파일"
+    )
+    args = parser.parse_args(argv)
+    if args.file:
+        document = json.loads(args.file.read_text(encoding="utf-8"))
+        records = document["results"] if isinstance(document, dict) else document
+        rows = [row for record in records if (row := read_exercise(record))]
+    else:
+        with requests.Session() as http:
+            rows = fetch(http)
+    if not rows:
+        parser.exit(
+            1, "사용할 수 있는 운동이 없습니다. 입력 파일과 분류를 확인해 주세요.\n"
+        )
     with transaction() as session:
         save(session, rows)
     print(f"운동 {len(rows)}개를 넣었습니다")

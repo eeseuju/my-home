@@ -8,7 +8,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from langgraph.graph import END, START, StateGraph
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
@@ -16,7 +16,9 @@ from sqlalchemy.orm import Session
 from globee.adapters.discord import Discord, open_discord
 from globee.adapters.google_calendar import GoogleCalendar, open_calendar
 from globee.adapters.llm import OpenAILLM, open_llm
+from globee.adapters.open_meteo import OpenMeteo, open_meteo
 from globee.agents.workout import followup, proposal, rules
+from globee.agents.workout.catalog import CURATED_EXERCISES
 from globee.agents.workout.config import WorkoutConfig
 from globee.agents.workout.models import (
     WorkoutExercise,
@@ -25,11 +27,11 @@ from globee.agents.workout.models import (
     WorkoutSessionItem,
 )
 from globee.agents.workout.prompts import READ_LOG, log_input
-from globee.agents.workout.schema import ParsedLog, only_known
+from globee.agents.workout.schema import SELECTED_EXERCISES, ParsedLog, only_known
 from globee.core import store as core_store
 from globee.core.contract import Action, ApprovalCard, PlatformContext, Question, Step
 from globee.core.db import transaction
-from globee.core.errors import InvalidInput, RejectedError
+from globee.core.errors import InvalidInput, LookupUnavailable, RejectedError
 from globee.core.models import AgentInstallation
 from globee.core.states import RunStatus
 
@@ -44,6 +46,7 @@ ASK_DAYS = 1  # 물어본 다음 날까지만 묻고, 그 뒤에는 조용히 �
 class WorkoutState(TypedDict, total=False):
     item: dict  # 기록 ID 또는 제안 날짜. 원문은 상태에 넣지 않는다
     plan: dict | None
+    choice: str | None
 
 
 def seoul_today() -> date:
@@ -70,12 +73,14 @@ class WorkoutAgent:
         calendar: Callable[[], GoogleCalendar] = open_calendar,
         discord: Callable[[str], Discord] = open_discord,
         now: Callable[[], datetime] = lambda: datetime.now(SEOUL),
+        weather: Callable[[], OpenMeteo] = open_meteo,
     ) -> None:
         self.db = db
         self.llm = llm
         self.calendar = calendar
         self.discord = discord
         self.now = now
+        self.weather = weather
         self.today = today  # 테스트에서 날짜를 고정할 수 있게 받는다
 
     def accept(self, ctx: PlatformContext, payload: dict) -> str:
@@ -90,7 +95,15 @@ class WorkoutAgent:
         category = payload.get("category")
         if category not in config.split:
             raise InvalidInput("부위는 설정한 분할 중에서 골라 주세요")
-        text = _read_text(payload.get("text"))
+        mode = payload.get("mode", "text")
+        if mode not in ("text", "selected", "day"):
+            raise InvalidInput("운동 기록 방법을 골라 주세요")
+        text = _read_text(payload.get("text")) if mode == "text" else ""
+        items = (
+            _selected_items(payload.get("items"), category)
+            if mode == "selected"
+            else []
+        )
         done_on = _read_day(payload.get("done_on"), self.today())
         input_key = payload.get("input_key")
         if (
@@ -101,14 +114,38 @@ class WorkoutAgent:
         ):
             raise InvalidInput("저장 요청 키가 올바르지 않습니다")
 
-        key = {"installation_id": UUID(ctx.installation_id), "input_key": input_key}
+        installation_id = UUID(ctx.installation_id)
+        key = {"installation_id": installation_id, "input_key": input_key}
         with self.db() as session:
-            session.execute(
+            if items:
+                ids = {item["exercise_id"] for item in items}
+                known = session.scalars(
+                    select(WorkoutExercise.exercise_id).where(
+                        WorkoutExercise.category == category,
+                        WorkoutExercise.exercise_id.in_(ids),
+                    )
+                )
+                if set(known) != ids:
+                    raise InvalidInput("선택한 부위의 운동 목록에서 골라 주세요")
+            log_id = session.scalar(
                 insert(WorkoutLog)
-                .values(**key, category=category, raw_text=text, done_on=done_on)
+                .values(
+                    **key,
+                    category=category,
+                    raw_text=text,
+                    done_on=done_on,
+                    parse_status="pending" if mode == "text" else "ok",
+                )
                 .on_conflict_do_nothing(index_elements=list(key))
+                .returning(WorkoutLog.id)
             )
-            log_id = session.scalar(select(WorkoutLog.id).filter_by(**key))
+            if log_id is None:
+                log_id = session.scalar(select(WorkoutLog.id).filter_by(**key))
+            elif items:
+                _save_items(session, log_id, items)
+
+        # 보상은 저장이 끝난 뒤 따로 시도한다. 재요청에도 같은 키를 써서 보상을 한 번만 지급한다.
+        ctx.earn("workout_log", f"workout_log:{log_id}")
         return str(log_id)
 
     # ---------- 빠진 것 묻기 ----------
@@ -137,15 +174,56 @@ class WorkoutAgent:
                 for row, category in rows
             ]
 
+    def view(self, ctx: PlatformContext, query: dict[str, str]) -> dict:
+        """운동 선택 목록이나 저장 직후 추출 상태를 돌려준다."""
+        if "category" in query:
+            category = query["category"]
+            if category not in ctx.config.split:
+                raise InvalidInput("부위는 설정한 분할 중에서 골라 주세요")
+            catalog = CURATED_EXERCISES[category]
+            with self.db() as session:
+                available = set(
+                    session.scalars(
+                        select(WorkoutExercise.exercise_id).where(
+                            WorkoutExercise.category == category,
+                            WorkoutExercise.exercise_id.in_(catalog),
+                        )
+                    )
+                )
+            return {
+                "exercises": [
+                    {"id": exercise_id, "name": name}
+                    for exercise_id, name in catalog.items()
+                    if exercise_id in available
+                ]
+            }
+        try:
+            log_id = UUID(query.get("log_id", ""))
+        except ValueError:
+            raise InvalidInput("운동 기록 번호를 확인해 주세요") from None
+        with self.db() as session:
+            status = session.scalar(
+                select(WorkoutLog.parse_status).where(
+                    WorkoutLog.id == log_id,
+                    WorkoutLog.installation_id == UUID(ctx.installation_id),
+                )
+            )
+        if status is None:
+            raise InvalidInput("확인할 운동 기록이 없어요")
+        return {"parse_status": status}
+
     def overview(self, ctx: PlatformContext) -> list[str]:
         today = self.today()
-        monday = today - timedelta(days=today.weekday())
+        mine = UUID(ctx.installation_id)
         with self.db() as session:
+            installation = session.get_one(AgentInstallation, mine)
+            active = installation.reenabled_at or installation.installed_at
+            start = rules.week_start(today, active.astimezone(SEOUL).date())
             days = session.scalars(
                 select(WorkoutLog.done_on)
                 .where(
-                    WorkoutLog.installation_id == UUID(ctx.installation_id),
-                    WorkoutLog.done_on >= monday,
+                    WorkoutLog.installation_id == mine,
+                    WorkoutLog.done_on.between(start, today),
                 )
                 .distinct()
             ).all()
@@ -244,12 +322,13 @@ class WorkoutAgent:
             }
 
         def approval(state: WorkoutState) -> dict:
-            ctx.request_approval(self.approval_card(state))
-            return {}
+            return {"choice": ctx.request_approval(self.approval_card(state))}
 
         def apply(state: WorkoutState) -> dict:
             found = state["plan"]
             assert found is not None
+            if state.get("choice") in ("오늘은 가볍게", "가볍게"):
+                found = found["light"]
             event = found["event"]
             if datetime.fromisoformat(event["start"]) <= self.now():
                 raise RejectedError("제안한 운동 시각이 이미 지났어요")
@@ -341,15 +420,19 @@ class WorkoutAgent:
                 )
             ).all()
             history = [(done, part) for done, part in records]
+            active = installation.reenabled_at or installation.installed_at
+            started_on = active.astimezone(SEOUL).date()
             nudge = rules.decide(
                 day,
                 (done for done, _ in history),
                 config.weekly_goal,
-                installation.installed_at.astimezone(SEOUL).date(),
+                started_on,
             )
             if nudge == rules.Nudge.NONE:
                 return None
-            part = rules.pick_part(day, history, config.split)
+            part = rules.pick_part(
+                day, history, config.split, start=rules.week_start(day, started_on)
+            )
             routine = _previous_routine(session, mine, part, day)
 
         minutes = 30 if part == "유산소" else 60
@@ -359,33 +442,59 @@ class WorkoutAgent:
         if slot is None:
             return None
         start, end = slot
-        title = f"[운동] {part} {minutes}분"
-        when = f"{start:%m/%d %H:%M}~{end:%H:%M} (한국 시각)"
+        try:
+            forecast = self.weather().forecast(config.lat, config.lon, start, end)
+        except LookupUnavailable:
+            forecast = None
+        place, weather_reason = proposal.workout_place(part, config, forecast)
+        place_line = f"{place} · {weather_reason}"
+        if forecast is not None:
+            place_line += " (예보: Open-Meteo)"
+        if place == "집":
+            routine = proposal.home_routine(part)
         reason = (
             "사흘 이상 운동 기록이 없어요."
             if nudge == rules.Nudge.GAP
             else "이번 주 운동 목표까지 남은 날이 얼마 없어요."
         )
+
+        def variation(length: int, finish: datetime) -> dict:
+            title = f"[운동] {part} {length}분"
+            when = f"{start:%m/%d %H:%M}~{finish:%H:%M} (한국 시각)"
+            return {
+                "event": {
+                    "title": title,
+                    "location": place,
+                    "start": start.isoformat(),
+                    "end": finish.isoformat(),
+                },
+                "when": when,
+                "routine": f"🏋️ {title} · {when}\n{place_line}\n{routine}",
+            }
+
+        half = minutes // 2
         return {
-            "event": {
-                "title": title,
-                "start": start.isoformat(),
-                "end": end.isoformat(),
-            },
-            "when": when,
+            **variation(minutes, end),
             "reason": reason,
-            "routine": f"🏋️ {title} · {when}\n{routine}",
+            "place_line": place_line,
+            "light": variation(half, start + timedelta(minutes=half)),
         }
 
     def approval_card(self, state: WorkoutState) -> ApprovalCard:
         found = state["plan"]
         assert found is not None
+        summary = [found["reason"], found["when"]]
+        if place_line := found.get("place_line"):
+            summary.append(place_line)
+        if light := found.get("light"):
+            summary.append(f"오늘은 가볍게: {light['when']}")
         return ApprovalCard(
             title=found["event"]["title"],
-            summary=[found["reason"], found["when"]],
+            summary=summary,
             planned=["캘린더 운동 일정 1개", "Discord 루틴 카드 1개"],
-            approve_label="넣어 줘",
-            reject_label="오늘은 쉴래",
+            approve_label="캘린더에 추가",
+            reject_label="오늘은 패스",
+            choices=["캘린더에 추가", "오늘은 가볍게"] if light else [],
         )
 
     def actions(self, ctx: PlatformContext) -> dict[str, Action]:
@@ -423,6 +532,22 @@ def _previous_routine(session: Session, mine: UUID, part: str, day: date) -> str
     if not lines:
         return "이 부위에 저장된 지난 루틴이 없어요."
     return "지난 운동 기록\n" + "\n".join(lines)[:1500]
+
+
+def _selected_items(value: object, category: str) -> list[dict]:
+    try:
+        items = SELECTED_EXERCISES.validate_python(value)
+    except ValidationError:
+        raise InvalidInput("운동과 세트·횟수 또는 시간을 확인해 주세요") from None
+    for item in items:
+        if category == "유산소":
+            if item.minutes is None or any(
+                v is not None for v in (item.sets, item.reps, item.weight_kg)
+            ):
+                raise InvalidInput("유산소 운동은 시간(분)을 넣어 주세요")
+        elif item.sets is None or item.reps is None or item.minutes is not None:
+            raise InvalidInput("운동마다 세트와 한 세트 횟수를 골라 주세요")
+    return [item.model_dump() for item in items]
 
 
 def _save_items(session: Session, log_id: UUID, items: list[dict]) -> None:

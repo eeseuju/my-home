@@ -40,6 +40,7 @@ class AgentInstallation(Base):
     config: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'"))
     enabled: Mapped[bool] = mapped_column(server_default=text("true"))
     installed_at: Mapped[datetime] = mapped_column(server_default=NOW)
+    reenabled_at: Mapped[datetime | None]
 
 
 class Run(Base):

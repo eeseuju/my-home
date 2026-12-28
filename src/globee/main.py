@@ -12,6 +12,7 @@ from globee.core.db import open_checkpointer
 from globee.core.log import setup_logging
 from globee.core.runner import Runner
 from globee.install import OWNER, bot_agents, starter_agents
+from globee.web.workout import router as workout_pages
 
 setup_logging()
 log = logging.getLogger(__name__)
@@ -45,3 +46,5 @@ app = create_app(
     starter=starter_agents(),
     auto_create=os.environ.get("AUTO_CREATE_GLOBE") == "1",
 )
+
+app.include_router(workout_pages)
