@@ -43,6 +43,9 @@ KINDS = {  # 종류 칸의 글자에 이 말이 있으면. 위에서부터 본�
         "맛집",
         "카페",
         "술집",
+        "주점",
+        "이자카야",
+        "와인",
         "레스토랑",
         "restaurant",
     ),
@@ -160,9 +163,9 @@ def fits(kind: str, price: int | None, answer: str, budget: int | None) -> bool:
     return price is None or budget is None or price <= budget
 
 
-def days_to_scan(today: date, lead: int, catch_up: int) -> list[date]:
-    """lead일 뒤와, 서버가 꺼져 놓쳤을 수 있는 그 앞의 며칠."""
-    return [today + timedelta(days=n) for n in range(max(lead - catch_up, 1), lead + 1)]
+def days_to_scan(today: date, lead: int) -> list[date]:
+    """내일부터 lead일 뒤까지. lead가 7 이상이면 토요일이 꼭 들어간다."""
+    return [today + timedelta(days=n) for n in range(1, lead + 1)]
 
 
 def read_time(day: str, clock: str, hours: str, saturday: date) -> tuple[datetime, ...]:

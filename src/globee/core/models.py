@@ -38,6 +38,7 @@ class AgentInstallation(Base):
     # 키나 토큰은 넣지 않는다
     config: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'"))
     enabled: Mapped[bool] = mapped_column(server_default=text("true"))
+    installed_at: Mapped[datetime] = mapped_column(server_default=NOW)
 
 
 class Run(Base):
