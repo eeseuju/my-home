@@ -44,6 +44,8 @@ class OpenMeteo:
             (hour + HOUR * offset).strftime("%Y-%m-%dT%H:%M")
             for offset in range((through - hour) // HOUR + 1)
         ]
+        # 기온은 순간값이므로 운동이 끝난 다음 정각의 값은 제외한다.
+        temperature_stamps = stamps if through == end else stamps[:-1]
         params = {
             "latitude": lat,
             "longitude": lon,
@@ -60,7 +62,7 @@ class OpenMeteo:
             temperatures, precipitation, snowfall = (
                 [_number(hourly[field][indexes[stamp]]) for stamp in times]
                 for field, times in zip(
-                    FIELDS, (stamps, stamps[1:], stamps[1:]), strict=True
+                    FIELDS, (temperature_stamps, stamps[1:], stamps[1:]), strict=True
                 )
             )
             return SlotForecast(min(temperatures), max(precipitation), max(snowfall))

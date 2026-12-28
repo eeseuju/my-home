@@ -13,21 +13,27 @@ START = datetime(2026, 12, 24, 18, 30, tzinfo=SEOUL)
 END = datetime(2026, 12, 24, 19, 30, tzinfo=SEOUL)
 
 
-def test_uses_hourly_totals_covering_the_slot():
+@pytest.mark.parametrize(
+    ("end", "expected_minimum"),
+    [(END, 3), (END.replace(hour=20, minute=0), -20)],
+)
+def test_hourly_totals_cover_the_slot_but_temperature_stops_at_end(
+    end, expected_minimum
+):
     session = Mock()
     response = session.get.return_value
     response.status_code = 200
     response.json.return_value = {
         "hourly": {
             "time": ["2026-12-24T18:00", "2026-12-24T19:00", "2026-12-24T20:00"],
-            "temperature_2m": [-20, 3, -4],
+            "temperature_2m": [5, 3, -20],
             "precipitation": [20, 0, 0.8],
             "snowfall": [20, 0.5, 0],
         }
     }
 
-    assert OpenMeteo(session).forecast(37.5, 127.0, START, END) == SlotForecast(
-        -20, 0.8, 0.5
+    assert OpenMeteo(session).forecast(37.5, 127.0, START, end) == SlotForecast(
+        expected_minimum, 0.8, 0.5
     )
     params = session.get.call_args.kwargs["params"]
     assert params["timezone"] == "Asia/Seoul"
