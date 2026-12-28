@@ -323,11 +323,13 @@ def add_commands(bot: Bot) -> None:
         found = [a for a in agents if wanted(a)]
         return [app_commands.Choice(name=a.title, value=a.name) for a in found]
 
-    @bot.tree.command(name="정리", description="10일 뒤 일정을 지금 확인해요")
+    @bot.tree.command(name="정리", description="앞으로 10일 일정을 지금 확인해요")
     async def scan(interaction: discord.Interaction) -> None:
         await run(interaction, bot.desk.submit, "organizer", {"scan": True})
 
-    @bot.tree.command(name="일정", description="글로 일정을 넣어요")
+    @bot.tree.command(
+        name="일정", description="글로 일정을 넣어요. 날짜를 꼭 적어 주세요"
+    )
     @app_commands.describe(내용="예: 금요일 7시 을지로에서 저녁")
     async def event(interaction: discord.Interaction, 내용: str) -> None:
         payload = {"kind": "text", "text": 내용}

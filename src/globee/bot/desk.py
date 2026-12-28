@@ -21,7 +21,7 @@ from globee.core.chat import SEVERAL, Choice, choose
 from globee.core.contract import Agent, Question
 from globee.core.db import transaction
 from globee.core.errors import InvalidInput
-from globee.core.models import AgentInstallation, BotPrompt
+from globee.core.models import AgentInstallation, BotPrompt, Run
 from globee.core.runner import (
     AlreadyDecided,
     ResumeUnavailable,
@@ -262,12 +262,40 @@ class Desk:
         installation = self.installations().get(agent)
         if installation is None:
             return "설치되지 않은 에이전트예요"
+        before = self._runs(installation)
         try:
+            # API 서버를 켜지 않아도 지난 카드가 닫혀야 다시 물을 수 있다
+            self.runner.expire_approvals()
             existing = self.runner.existing(installation, payload)
             self.runner.submit(installation, payload)
         except InvalidInput as error:
             return f"⚠️ {error}"
-        return _again(existing) if existing else ACCEPTED
+        if existing:
+            return _again(existing)
+        # 카드가 올라오지 않을 요청이면 기다리게 하지 않고 이유를 알린다
+        new = [
+            run for id_, run in self._runs(installation).items() if id_ not in before
+        ]
+        if not any(status == RunStatus.WAITING_APPROVAL for status, _ in new):
+            said = getattr(self.runner.agents[agent], "failed_says", {})
+            for status, errors in new:
+                if status == RunStatus.FAILED:
+                    why = next((said[e] for e in errors if e in said), None)
+                    if why:
+                        return f"⚠️ {why}"
+                    return "접수했어요. 그런데 하지 못했어요. 바뀐 것은 없어요"
+            if nothing := getattr(self.runner.agents[agent], "nothing_new", None):
+                return nothing
+        return ACCEPTED
+
+    def _runs(self, installation: UUID) -> dict[UUID, tuple[str, list[str]]]:
+        with self.db() as session:
+            rows = session.execute(
+                select(Run.id, Run.status, Run.errors).where(
+                    Run.installation_id == installation
+                )
+            )
+            return {id_: (status, list(errors)) for id_, status, errors in rows}
 
     def overview(self, agent: str) -> list[str]:
         installation = self.installations().get(agent)
@@ -328,7 +356,9 @@ class Desk:
         if not isinstance(choice, Choice):
             return None
         said = self.submit(choice.agent, choice.payload)
-        if said != ACCEPTED:
+        if said.startswith(
+            ("⚠️", "📂")
+        ):  # 거절과 지난 기록에는 작업 이름을 붙이지 않는다
             return said
         return f"'{choice.job}'(으)로 {said}"
 
