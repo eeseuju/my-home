@@ -201,7 +201,7 @@ def test_workout_record_answer_and_one_scheduled_approval(
         )
         assert not events and not posts
 
-        payload = {"approved": True, "choice": "가볍게"}
+        payload = {"approved": True, "choice": "오늘은 가볍게"}
         assert client.post(decision, json=payload).json()["status"] == "SUCCEEDED"
         assert client.post(decision, json=payload).status_code == 409
         assert len(events) == len(posts) == 1

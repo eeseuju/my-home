@@ -79,7 +79,7 @@ def test_scheduled_proposal_waits_for_approval_and_writes_once(workout, session)
     assert calendar.made == {}
     assert discord.tries == 0
 
-    assert runner.decide(run.id, True, "user-1", choice="넣어 줘") == S.SUCCEEDED
+    assert runner.decide(run.id, True, "user-1", choice="캘린더에 추가") == S.SUCCEEDED
     runner.run_scheduled("workout")
 
     [event] = calendar.made.values()
@@ -113,7 +113,7 @@ def test_discord_failure_preserves_calendar_only_when_unknown(
     runner.run_scheduled("workout")
     run_id = session.scalar(select(Run.id))
 
-    assert runner.decide(run_id, True, "user-1", choice="넣어 줘") == expected
+    assert runner.decide(run_id, True, "user-1", choice="캘린더에 추가") == expected
     assert len(calendar.made) == 1
     assert len(calendar.items) == remaining_events
     assert discord.tries == 1
@@ -156,7 +156,7 @@ def test_past_slot_is_rejected_before_writing(workout, session):
     runner.agents["workout"].now = lambda: NOW + timedelta(days=1)
     run_id = session.scalar(select(Run.id))
 
-    assert runner.decide(run_id, True, "user-1", choice="넣어 줘") == S.FAILED
+    assert runner.decide(run_id, True, "user-1", choice="캘린더에 추가") == S.FAILED
     assert calendar.made == {}
     assert discord.tries == 0
 
@@ -192,7 +192,7 @@ def test_routine_card_uses_saved_items_without_raw_text(workout, session):
 
     runner.run_scheduled("workout")
     run_id = session.scalar(select(Run.id))
-    assert runner.decide(run_id, True, "user-1", choice="넣어 줘") == S.SUCCEEDED
+    assert runner.decide(run_id, True, "user-1", choice="캘린더에 추가") == S.SUCCEEDED
 
     [card] = discord.posts.values()
     assert "벤치 · 5세트 · 5회 · 60kg" in card
@@ -230,7 +230,7 @@ def test_forecast_selects_the_same_place_for_approval_and_writes(
     assert calendar.made == {}
     assert discord.tries == 0
 
-    assert runner.decide(run_id, True, "user-1", choice="넣어 줘") == S.SUCCEEDED
+    assert runner.decide(run_id, True, "user-1", choice="캘린더에 추가") == S.SUCCEEDED
     [event] = calendar.made.values()
     assert event["location"] == place
     [card] = discord.posts.values()
@@ -248,9 +248,11 @@ def test_light_choice_shortens_calendar_and_card(workout, session, part, minutes
     session.flush()
     runner.run_scheduled("workout")
     run_id = session.scalar(select(Run.id))
-    assert runner.card(run_id)["choices"] == ["넣어 줘", "가볍게"]
+    card = runner.card(run_id)
+    assert card["choices"] == ["캘린더에 추가", "오늘은 가볍게"]
+    assert card["reject_label"] == "오늘은 패스"
 
-    assert runner.decide(run_id, True, "user-1", choice="가볍게") == S.SUCCEEDED
+    assert runner.decide(run_id, True, "user-1", choice="오늘은 가볍게") == S.SUCCEEDED
     [event] = calendar.made.values()
     assert datetime.fromisoformat(event["end"]) - datetime.fromisoformat(
         event["start"]
@@ -292,3 +294,26 @@ def test_switch_restarts_workout_week_only_when_reenabled(workout, session, weat
         == S.WAITING_APPROVAL
     )
     weather.forecast.assert_called_once()
+
+
+def test_pending_legacy_light_choice_can_still_be_approved(
+    workout, session, monkeypatch
+):
+    runner, _, calendar, _ = workout
+    agent = runner.agents["workout"]
+    current_card = agent.approval_card
+
+    def legacy_card(state):
+        card = current_card(state)
+        card.choices = ["넣어 줘", "가볍게"]
+        return card
+
+    with monkeypatch.context() as patch:
+        patch.setattr(agent, "approval_card", legacy_card)
+        runner.run_scheduled("workout")
+
+    run_id = session.scalar(select(Run.id))
+    assert runner.card(run_id)["choices"] == ["넣어 줘", "가볍게"]
+    assert runner.decide(run_id, True, "user-1", choice="가볍게") == S.SUCCEEDED
+    [event] = calendar.made.values()
+    assert event["title"] == "[운동] 상체 30분"

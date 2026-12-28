@@ -328,7 +328,7 @@ class WorkoutAgent:
         def apply(state: WorkoutState) -> dict:
             found = state["plan"]
             assert found is not None
-            if state.get("choice") == "가볍게":
+            if state.get("choice") in ("오늘은 가볍게", "가볍게"):
                 found = found["light"]
             event = found["event"]
             if datetime.fromisoformat(event["start"]) <= self.now():
@@ -488,14 +488,14 @@ class WorkoutAgent:
         if place_line := found.get("place_line"):
             summary.append(place_line)
         if light := found.get("light"):
-            summary.append(f"가볍게: {light['when']}")
+            summary.append(f"오늘은 가볍게: {light['when']}")
         return ApprovalCard(
             title=found["event"]["title"],
             summary=summary,
             planned=["캘린더 운동 일정 1개", "Discord 루틴 카드 1개"],
-            approve_label="넣어 줘",
-            reject_label="오늘은 쉴래",
-            choices=["넣어 줘", "가볍게"] if light else [],
+            approve_label="캘린더에 추가",
+            reject_label="오늘은 패스",
+            choices=["캘린더에 추가", "오늘은 가볍게"] if light else [],
         )
 
     def actions(self, ctx: PlatformContext) -> dict[str, Action]:
