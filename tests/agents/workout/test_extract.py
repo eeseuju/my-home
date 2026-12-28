@@ -1,7 +1,8 @@
 """기록을 운동별로 나누고 빠진 것만 묻는지. LLM은 가짜를 쓴다."""
 
 from contextlib import nullcontext
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import func, select
@@ -77,7 +78,9 @@ class Gym:
 @pytest.fixture
 def empty_gym(session, install):
     installation = install(agent="workout")
-    session.get(AgentInstallation, installation).config = SPOT
+    row = session.get(AgentInstallation, installation)
+    row.config = SPOT
+    row.installed_at = datetime(2026, 12, 21, tzinfo=ZoneInfo("Asia/Seoul"))
     session.flush()
     return Gym(session, installation)
 
@@ -372,3 +375,89 @@ def test_treadmill_skip_leaves_no_workout_item(gym, session):
     assert session.scalar(select(WorkoutQuestion)).status == "skipped"
     assert gym.status(log_id) == "ok"
     assert session.get(WorkoutLog, log_id).raw_text == "러닝머신 뛰었음"
+
+
+def test_day_only_preserves_activity_without_creating_items(gym, session):
+    log_id = gym.write(mode="day", text=None, done_on="2026-12-24")
+
+    assert gym.status(log_id) == "ok"
+    assert gym.items() == []
+    assert gym.questions() == []
+    assert gym.llm.asked == []
+    assert gym.runner.overview(gym.id) == ["이번 주 운동 1일 (목표 3일)"]
+
+
+def test_selected_workout_is_saved_without_llm_and_is_idempotent(gym):
+    payload = {
+        "mode": "selected",
+        "text": None,
+        "items": [
+            {"exercise_id": BENCH, "sets": 5, "reps": 5, "weight_kg": 60},
+            {"exercise_id": PULLUP, "sets": 3, "reps": 8},
+        ],
+    }
+    log_id = gym.write(**payload)
+
+    assert gym.write(**payload) == log_id
+    assert gym.status(log_id) == "ok"
+    assert sorted(gym.items()) == [(BENCH, 5, 5, 60, None), (PULLUP, 3, 8, None, None)]
+    assert gym.questions() == []
+    assert gym.llm.asked == []
+
+
+def test_selected_cardio_saves_minutes_without_llm(gym):
+    gym.write(
+        mode="selected",
+        category="유산소",
+        text=None,
+        items=[{"exercise_id": RUN, "minutes": 20}],
+    )
+
+    assert gym.items() == [(RUN, None, None, None, 20)]
+    assert gym.llm.asked == []
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"exercise_id": RUN, "sets": 2, "reps": 4},
+        {"exercise_id": BENCH, "sets": 0, "reps": 4},
+        {"exercise_id": BENCH, "sets": 2, "reps": True},
+        {"exercise_id": BENCH, "sets": 2},
+    ],
+)
+def test_selected_workout_rejects_invalid_numbers_or_wrong_part(gym, session, payload):
+    with pytest.raises(InvalidInput):
+        gym.write(mode="selected", text=None, items=[payload])
+
+    assert session.scalar(select(func.count()).select_from(WorkoutLog)) == 0
+    assert gym.items() == []
+    assert gym.llm.asked == []
+
+
+def test_picker_only_lists_curated_exercises_in_the_selected_category(gym, session):
+    records = [
+        (73, "Bench Press", "상체"),
+        (1548, "Stair Master", "유산소"),
+        (1104, "Walking", "유산소"),
+        (530, "Run - Treadmill", "유산소"),
+        (624, "Stationary Bike", "유산소"),
+        (177, "Cycling", "유산소"),
+    ]
+    session.add_all(
+        WorkoutExercise(exercise_id=number, name_en=name, category=part)
+        for number, name, part in records
+    )
+    session.flush()
+
+    assert gym.runner.view(gym.id, {"category": "상체"}) == {
+        "exercises": [{"id": 73, "name": "벤치프레스"}],
+    }
+    assert gym.runner.view(gym.id, {"category": "유산소"}) == {
+        "exercises": [
+            {"id": 1548, "name": "천국의 계단"},
+            {"id": 1104, "name": "걷기"},
+            {"id": 530, "name": "러닝머신"},
+            {"id": 624, "name": "자전거"},
+        ],
+    }
