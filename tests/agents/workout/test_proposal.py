@@ -373,6 +373,6 @@ def test_web_recommendation_is_for_the_owner_of_an_enabled_fairy(workout, sessio
         again = client.post(path, headers=owner).json()
         assert again["existing"] and "이미 승인 대기 중" in again["message"]
 
-        runner.configure(installation, enabled=False)
+        runner.configure(installation, None, False)
         off = client.post(path, headers=owner)
         assert off.status_code == 422 and off.json()["code"] == "INVALID_INPUT"
