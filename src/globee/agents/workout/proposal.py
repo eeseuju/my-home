@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
+from globee.adapters.open_meteo import SlotForecast
 from globee.agents.workout.config import WorkoutConfig
 from globee.agents.workout.models import WorkoutExercise, WorkoutSessionItem
 
@@ -55,3 +56,35 @@ def routine_line(item: WorkoutSessionItem, exercise: WorkoutExercise) -> str:
         f"{item.minutes}분" if item.minutes is not None else "",
     ]
     return " · ".join([name, *filter(None, values)])
+
+
+def workout_place(
+    part: str, config: WorkoutConfig, forecast: SlotForecast | None
+) -> tuple[str, str]:
+    """승인 카드에 표시할 장소와 판단 근거."""
+    cardio = part == "유산소"
+    indoor = "러닝머신" if cardio else "실내 운동"
+    if forecast is None:
+        return "헬스장", f"예보를 확인하지 못해 {indoor}을 제안해요."
+    if forecast.snowfall_cm >= config.snow_cm_per_h:
+        return "집", "폭설 예보로 홈트를 제안해요."
+    if forecast.celsius <= config.cold_celsius:
+        return "집", "한파 예보로 홈트를 제안해요."
+    if forecast.precipitation_mm >= config.rain_mm_per_h:
+        return "헬스장", f"강수 예보로 {indoor}을 제안해요."
+    if cardio:
+        return "야외", "강수량과 기온이 설정 범위에 있어 야외 러닝을 제안해요."
+    return "헬스장", "예보에서 폭설이나 한파가 예상되지 않아 헬스장을 제안해요."
+
+
+_HOME_MOVES = {
+    "상체": ("벽 푸시업", "팔 돌리기"),
+    "하체": ("맨몸 스쿼트", "제자리 뒤꿈치 들기"),
+    "유산소": ("제자리 걷기", "옆으로 걷기"),
+    "코어": ("데드버그", "버드독"),
+}
+
+
+def home_routine(part: str) -> str:
+    moves = "\n".join(f"• {move}" for move in _HOME_MOVES[part])
+    return "맨몸 홈트\n" + moves
