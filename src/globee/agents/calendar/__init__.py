@@ -50,6 +50,10 @@ class NotAnEvent(RejectedError):
     """글을 일정으로 읽지 못했다."""
 
 
+class PastEvent(RejectedError):
+    """이미 지난 시간이다."""
+
+
 class CalendarConfig(AgentConfig):
     default_start: str = Field(default="10:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     look_back_days: int = Field(default=30, ge=1, le=90)  # 이보다 오래된 요청은 안 본다
@@ -76,6 +80,15 @@ class CalendarAgent:
     title = "캘린더 요정"
     schedule: str | None = "*/5 * * * *"  # 다른 요정이 맡긴 요청을 놓치지 않게
     run_on_accept = True
+    failed_says = {  # 접수했지만 카드를 올리지 못한 이유
+        "NotAnEvent": "날짜를 찾지 못해 일정을 넣지 않았어요."
+        " 날짜와 함께 적어 주세요. 예: 12월 31일 저녁 7시 민지 만나기",
+        "PastEvent": "이미 지난 시간이라 일정을 넣지 않았어요",
+    }
+    nothing_new = (
+        "오늘 이미 보낸 글이라 다시 하지 않았어요. 위에 올라온 카드를 확인하거나"
+        " 글을 조금 바꿔서 보내 주세요"
+    )
     write_payload = {"kind": "text"}
     chat_jobs = {"날짜가 있는 약속을 일정에 넣기": {"kind": "text", "text": None}}
     runs_after_answer = True  # 다른 요정이 맡긴 일을 곧바로 한다
@@ -224,7 +237,7 @@ class CalendarAgent:
             if end <= datetime.now(SEOUL) or (
                 found["moved"] and start <= datetime.now(SEOUL)
             ):
-                raise RejectedError("이미 지난 시간입니다")
+                raise PastEvent("이미 지난 시간입니다")
 
             overlap: bool | None = False
             if found["moved"]:
