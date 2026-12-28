@@ -229,9 +229,9 @@ def test_command_choices_come_from_agents(prompt):
         }
 
     assert asyncio.run(go()) == {
-        "현황": {"calendar", "organizer", "fridge"},
+        "현황": {"calendar", "organizer", "fridge", "workout"},
         "쓰기": {"calendar", "fridge", "dog", "forge"},
-        "기록": {"calendar", "organizer", "fridge", "dog", "forge"},
+        "기록": {"calendar", "organizer", "fridge", "dog", "forge", "workout"},
     }
 
 
@@ -657,12 +657,35 @@ def submitted(world, monkeypatch):
 )
 def test_chat_submits_what_the_agent_declared(world, monkeypatch, what, payload):
     found = submitted(world, monkeypatch)
-    # 접수한 뒤의 실행이 읽을 답. 여기서는 접수한 모양만 본다
-    world.llm.answers |= {"Receipt": RejectedError, "Event": RejectedError}
+    # 접수한 뒤의 실행이 읽을 답. 카드까지 올라가야 성공 문구가 나온다
+    tomorrow = (
+        (datetime.now(ZoneInfo("Asia/Seoul")) + timedelta(days=1)).date().isoformat()
+    )
+    world.llm.answers |= {
+        "TextEvent": {
+            "is_event": True,
+            "title": "점심 약속",
+            "date": tomorrow,
+            "start_time": "12:00",
+            "minutes": 60,
+        },
+        "Receipt": {
+            "items": [
+                {
+                    "name": "계란",
+                    "kind": "ingredient",
+                    "category": "기타",
+                    "tracking": "count",
+                    "quantity": 1,
+                    "unit": "개",
+                }
+            ]
+        },
+    }
     picks(world, number_of(world, what))
     said = world.desk.chat("적은 말")
     assert found == [payload]
-    assert said.startswith("📮 접수!")
+    assert words.ACCEPTED in said
 
 
 def test_chat_does_nothing_when_unsure_or_two_jobs(world, monkeypatch):
