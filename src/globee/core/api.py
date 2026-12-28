@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
 from sqlalchemy.exc import DataError
 
 from globee.core import store
+from globee.core.affinity import MAX_SCORE
 from globee.core.auth import CheckToken, LoginUnavailable
 from globee.core.errors import InvalidInput
 from globee.core.models import AgentInstallation, Memo, Run
@@ -206,7 +207,53 @@ def create_app(
             "title": agent.title if agent else row.agent,
             "enabled": row.enabled,
             "config": config,
+            "affinity": runner.affinity(row),
         }
+
+    @app.get("/workspaces/{ws}/overview")
+    def home(ws: UUID, me: User) -> dict:
+        """화면 하나에 보여 줄 것: 내가 할 일, 요정별 상태, 간식, 최근 기록."""
+        with runner.db() as session:
+            check_globe(session, ws, me)
+            rows = store.list_installations(session, ws)
+            snacks_left = store.count_snacks(session, ws)
+        shown = [
+            {k: v for k, v in show_agent(row).items() if k != "config"} for row in rows
+        ]
+        return {**runner.home(ws), "agents": shown, "snacks": snacks_left}
+
+    @app.get("/workspaces/{ws}/agents/{name}/overview")
+    def agent_overview(ws: UUID, name: str, me: User) -> dict:
+        """Discord `/현황`과 같은 줄."""
+        installation = find_installation(ws, name, me)
+        try:
+            return {"lines": runner.overview(installation.id)}
+        except InvalidInput:  # 꺼진 요정
+            raise
+        except Exception as error:  # 외부 서비스. 문구에는 내용이 섞일 수 있다
+            log.error("현황 읽기 실패: %s (%s)", name, type(error).__name__)
+            raise ApiError(503, "VIEW_UNAVAILABLE", "지금은 볼 수 없어요") from None
+
+    @app.get("/workspaces/{ws}/snacks")
+    def snacks(ws: UUID, me: User) -> dict[str, int]:
+        with runner.db() as session:
+            check_globe(session, ws, me)
+            return {"snacks": store.count_snacks(session, ws)}
+
+    @app.post("/workspaces/{ws}/agents/{name}/snack")
+    def give_snack(ws: UUID, name: str, me: User) -> dict:
+        """간식 하나를 이 요정에게 준다. 오르는 점수는 서버가 정한다."""
+        installation = find_installation(ws, name, me)
+        with runner.db() as session:
+            # 잠근 뒤에 점수를 본다. 먼저 보면 동시에 눌러 가득 찬 곳에 또 쓴다
+            store.lock_globe(session, ws)
+            if runner.affinity(installation)["score"] >= MAX_SCORE:  # 헛되이 안 쓰게
+                raise ApiError(409, "AFFINITY_FULL", "친밀도가 가득 찼어요")
+            points = runner.affinity_rule(installation).affinity_points
+            if not store.give_snack(session, ws, installation.id, points):
+                raise ApiError(409, "NO_SNACK", "간식이 없어요. 할 일을 하면 생겨요")
+            left = store.count_snacks(session, ws)
+        return {"affinity": runner.affinity(installation), "snacks": left}
 
     @app.get("/workspaces/{ws}/agents")
     def agents(ws: UUID, me: User) -> list[dict]:
