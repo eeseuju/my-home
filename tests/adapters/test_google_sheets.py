@@ -43,6 +43,16 @@ def test_rows_use_the_first_line_as_names():
     assert "%27%27" in session.urls[0]  # 작은따옴표는 두 번 적는다
 
 
+def test_tab_name_may_differ_only_in_spaces():
+    titles = ["장소 수집함", "레시피 수집함"]
+    tabs = {"sheets": [{"properties": {"title": t}} for t in titles]}
+    session = FakeSession((400, {}), (200, tabs), (200, TABLE))
+    assert len(GoogleSheet(session, "id").rows("장소수집함")) == 2
+    session = FakeSession((400, {}), (200, tabs))
+    with pytest.raises(LookupUnavailable):
+        GoogleSheet(session, "id").rows("없는 탭")
+
+
 def test_empty_tab():
     assert GoogleSheet(FakeSession((200, {})), "id").rows("x") == []
 

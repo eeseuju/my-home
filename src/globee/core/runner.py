@@ -372,7 +372,11 @@ class Runner:
             return agent.overview(ctx) if isinstance(agent, Asks) else []
 
     def run_pending(
-        self, installation_id: UUID, failed: list | None = None
+        self,
+        installation_id: UUID,
+        failed: list | None = None,
+        *,
+        scheduled: bool = False,
     ) -> list[UUID]:
         """처리할 대상을 모아 하나씩 실행한다. 이미 처리한 일은 다시 하지 않는다.
 
@@ -380,8 +384,13 @@ class Runner:
         """
         agent, ctx = self._load(installation_id)
         started: list[UUID] = []
+        collect = (
+            getattr(agent, "collect_scheduled", agent.collect)
+            if scheduled
+            else agent.collect
+        )
         with self._as_globe(ctx):
-            for item in agent.collect(ctx):
+            for item in collect(ctx):
                 try:
                     started.append(self._start(agent, ctx, item, failed))
                 except Exception as error:
@@ -552,7 +561,7 @@ class Runner:
             installations = store.find_enabled_installations(session, name)
         for installation_id in installations:
             try:
-                self.run_pending(installation_id)
+                self.run_pending(installation_id, scheduled=True)
             except Exception as error:
                 log.error("정기 실행 실패: %s (%s)", name, type(error).__name__)
         cleanup = getattr(self.agents.get(name), "cleanup", None)
