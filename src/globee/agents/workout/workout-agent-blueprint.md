@@ -150,10 +150,10 @@ flowchart LR
 - 캘린더: 19:00~20:00 "[운동] 하체 60분"
 - 디스코드: 오늘의 루틴 카드
 
-[넣어 줘]  [가볍게 (30분)]  [오늘은 쉴래 ▾ 피곤 / 바쁨 / 아픔]
+[캘린더에 추가]  [오늘은 가볍게 (30분)]  [오늘은 패스 ▾ 피곤 / 바쁨 / 아픔]
 ```
 
-명지는 양치하면서 **넣어 줘**를 누른다.
+명지는 양치하면서 **캘린더에 추가**를 누른다.
 
 - 캘린더에 "[운동] 하체 60분" 일정이 생기고
 - 디스코드에 루틴 카드가 온다
@@ -173,7 +173,7 @@ flowchart LR
 
 ### 😴 (만약) 목요일에 너무 피곤했다면 (T2)
 
-카드를 받았지만 몸이 천근만근. **오늘은 쉴래 → 피곤**을 누른다.
+카드를 받았지만 몸이 천근만근. **오늘은 패스 → 피곤**을 누른다.
 
 - 캘린더와 디스코드에는 아무것도 생기지 않는다. (REJECTED)
 - "목요일, 피곤"이라는 이유가 남는다. 나중에 "목요일은 자주 피곤하네" 패턴을 찾는 재료가 된다.
@@ -209,7 +209,7 @@ flowchart LR
 - 같은 날짜의 실행이 이미 있어서 새로 만들지 않는다. 일정도 카드도 하나뿐.
 
 **승인 버튼을 두 번 누름 (T5)**
-인터넷이 느려서 넣어 줘를 두 번 눌렀다.
+인터넷이 느려서 캘린더에 추가를 두 번 눌렀다.
 
 - 두 번째는 "이미 결정됨"으로 무시된다. 일정이 두 개 생기지 않는다.
 
@@ -299,15 +299,17 @@ flowchart LR
 
 ## 기록 입력 (`accept`)
 
-우리 웹에서 기록을 저장하면 core의 `Runner.submit`이 `WorkoutAgent.accept`를 부릅니다. `run_on_accept = False`라서 기록할 때마다 실행하지 않고, 다음 06:30 실행에서 모아 처리합니다.
+우리 웹에서 기록을 저장하면 core의 `Runner.submit`이 `WorkoutAgent.accept`를 부릅니다. `run_on_accept = True`라서 저장하자마자 LLM이 운동별로 나누고, 빠진 것이 있으면 바로 한 번 묻습니다. 나누기에 실패한 기록은 다음 실행(늦어도 06:30)에서 한 번 더 해 보고, 그래도 안 되면 `needs_review`로 둡니다.
 
-| payload 필드 | 검증                                 | 잘못되면       |
-| ------------ | ------------------------------------ | -------------- |
-| `category`   | 설정한 분할 목록 중 하나             | `InvalidInput` |
-| `text`       | 공백 제외 1\~200자                   | `InvalidInput` |
-| `done_on`    | 날짜, 오늘 이후 불가, 14일 이전 불가 | `InvalidInput` |
+| payload 필드 | 검증                                        | 잘못되면       |
+| ------------ | ------------------------------------------- | -------------- |
+| `category`   | 설정한 분할 목록 중 하나                    | `InvalidInput` |
+| `text`       | 앞뒤 공백 제외 1\~200자                     | `InvalidInput` |
+| `done_on`    | YYYY-MM-DD, 오늘 이후 불가, 14일 이전 불가  | `InvalidInput` |
+| `input_key`  | 1\~100자. 웹이 저장 버튼을 누를 때마다 만듦 | `InvalidInput` |
 
 - 통과하면 `workout_logs`에 `parse_status = pending`으로 저장하고 기록 ID를 돌려줍니다.
+- 같은 `input_key`로 다시 보내면 새로 만들지 않고 처음 기록의 ID를 돌려줍니다. 내용이 달라도 처음 기록을 그대로 둡니다.
 - `InvalidInput` 메시지에는 사용자가 쓴 글을 넣지 않습니다 (`errors.py` 규칙).
 - `needs_review`인 기록을 고쳐서 보내면 새로 만들지 않고 그 기록을 바꾸고 `pending`으로 되돌립니다. 다음 날 06:30 실행에서 다시 읽습니다.
 - 간식 +1은 저장 성공 후 웹(플랫폼) 쪽에서 줍니다.
@@ -330,7 +332,7 @@ flowchart TD
   P --> A[[approval · interrupt]]
   A -->|쉴래 + 이유| R([REJECTED · 변경 없음])
   A -->|24시간 지나 결정| X([EXPIRED · 변경 없음])
-  A -->|넣어 줘 / 가볍게| EX[execute<br/>Step: 일정 → 카드]
+  A -->|캘린더에 추가 / 오늘은 가볍게| EX[execute<br/>Step: 일정 → 카드]
   EX -->|성공 + verify| OK([SUCCEEDED])
   EX -->|아무것도 못 만들고 거절됨| F4([FAILED])
   EX -->|일부 만든 뒤 실패| M([지금: MANUAL_REQUIRED<br/>⏳ 보상 후: COMPENSATED / MANUAL_REQUIRED])
@@ -373,7 +375,7 @@ flowchart TD
 | `last_done`    | 날짜 또는 없음            | 마지막 운동일                                        |
 | `nudge`        | `none` / `gap` / `behind` | 판단 결과                                            |
 | `plan`         | Plan 또는 없음            | 제안할 부위·시각·분·장소·날씨 요약                   |
-| `choice`       | `"넣어 줘"` / `"가볍게"`  | 승인할 때 고른 값 (`ctx.request_approval`의 반환값)  |
+| `choice`       | `"캘린더에 추가"` / `"오늘은 가볍게"`  | 승인할 때 고른 값 (`ctx.request_approval`의 반환값)  |
 
 설정(분할, 주간 목표, 시간대, 위치)은 State가 아니라 `ctx.config`(`WorkoutConfig`)에서 읽습니다.
 
@@ -389,7 +391,7 @@ stateDiagram-v2
   PLANNED --> WAITING_APPROVAL: 승인함 열림
   WAITING_APPROVAL --> REJECTED: 쉴래
   WAITING_APPROVAL --> EXPIRED: 24시간 지나 결정
-  WAITING_APPROVAL --> EXECUTING: 넣어 줘 / 가볍게 (같은 thread 재개)
+  WAITING_APPROVAL --> EXECUTING: 캘린더에 추가 / 오늘은 가볍게 (같은 thread 재개)
   EXECUTING --> SUCCEEDED: 일정 + 카드 생성, verify 통과
   EXECUTING --> FAILED: 만든 것 없이 거절됨
   EXECUTING --> MANUAL_REQUIRED: 일부 만든 뒤 실패 (지금)
@@ -405,25 +407,26 @@ stateDiagram-v2
   FAILED --> [*]
 ```
 
-- "가볍게"는 승인할 때 고른 `choice`입니다. `execute` 노드가 분을 절반으로 줄인 Step을 만듭니다.
+- "오늘은 가볍게"는 승인할 때 고른 `choice`입니다. `execute` 노드가 분을 절반으로 줄인 Step을 만듭니다.
 - EXPIRED는 지금 "24시간이 지난 뒤 누군가 결정하려 할 때" 저장됩니다. 시간이 지나면 저절로 바뀌는 기능은 ⏳ core 예정입니다.
 
 ## 설정 (`config_model`)
 
 설치마다 `agent_installations.config`(jsonb)에 저장되고, core가 `WorkoutConfig`로 검증해 `ctx.config`로 넘깁니다. 키나 토큰, 건강 정보는 넣지 않습니다.
 
-| 필드             | 기본값                               | 검증              |
-| ---------------- | ------------------------------------ | ----------------- |
-| `split`          | `["상체", "하체", "유산소", "코어"]` | 1\~6개, 중복 없음 |
-| `weekly_goal`    | 3                                    | 1\~7              |
-| `weekday_window` | 18:00\~21:30                         | 시작 < 끝. 운동이 이 안에서 끝나야 함 |
-| `weekend_window` | 09:00\~13:00                         | 시작 < 끝         |
-| `sleep_window`   | 22:00\~06:30                         | 제안하지 않는 시간. 자정을 넘길 수 있음 |
-| `travel_minutes` | 60                                   | 0\~180. 일정 앞뒤로 비우는 이동 시간 |
-| `lat`, `lon`     | 없음 (설정 필수)                     | 한국 범위 좌표    |
-| `rain_mm_per_h`  | 0.5                                  | 0 초과            |
-| `snow_cm_per_h`  | 1.0                                  | 0 초과            |
-| `cold_celsius`   | −10                                  | −30\~0            |
+| 필드             | 기본값                               | 검증                                          |
+| ---------------- | ------------------------------------ | --------------------------------------------- |
+| `split`          | `["상체", "하체", "유산소", "코어"]` | 이 4개 중 1\~4개, 중복 없음 (DB check와 같음) |
+| `weekly_goal`    | 3                                    | 1\~7                                          |
+| `weekday_window` | 18:00\~21:30                         | 시작 < 끝. 운동이 이 안에서 끝나야 함         |
+| `weekend_window` | 09:00\~13:00                         | 시작 < 끝                                     |
+| `sleep_window`   | 22:00\~06:30                         | 제안하지 않는 시간. 자정을 넘길 수 있음       |
+| `travel_minutes` | 60                                   | 0\~180. 일정 앞뒤로 비우는 이동 시간          |
+| `lat`, `lon`     | 없음 (설정 필수)                     | 한국 범위 좌표                                |
+| `rain_mm_per_h`  | 0.5                                  | 0 초과                                        |
+| `snow_cm_per_h`  | 1.0                                  | 0 초과                                        |
+| `cold_celsius`   | −10                                  | −30\~0                                        |
+| `quiet_hours`    | `23:00-08:00`                        | 공통 설정(`AgentConfig`). 알림을 보내지 않음  |
 
 ## 데이터 모델 (Neon)
 
@@ -432,6 +435,7 @@ stateDiagram-v2
 ```mermaid
 erDiagram
   AGENT_INSTALLATIONS ||--o{ WORKOUT_LOGS : "설치별"
+  WORKOUT_LOGS ||--o| WORKOUT_QUESTIONS : "빠진 것 묻기"
   WORKOUT_LOGS ||--o{ WORKOUT_SESSION_ITEMS : "구조화"
   WORKOUT_EXERCISES ||--o{ WORKOUT_SESSION_ITEMS : "검증 기준"
   AGENT_INSTALLATIONS ||--o{ WORKOUT_BODY_METRICS : "설치별"
@@ -454,6 +458,13 @@ erDiagram
     float weight_kg "0-500"
     int minutes "1-600"
   }
+  WORKOUT_QUESTIONS {
+    uuid log_id PK "기록 하나에 질문 하나"
+    uuid installation_id FK
+    jsonb items "나눈 운동 목록. 원문은 없음"
+    date asked_on
+    string status "open, answered, skipped"
+  }
   WORKOUT_EXERCISES {
     int exercise_id PK "wger ID"
     string name_en
@@ -474,7 +485,7 @@ erDiagram
 
 - `WORKOUT_EXERCISES`는 wger의 운동·근육 목록을 미리 받아 저장(seed)하고, 한국어 줄임말 별칭을 붙입니다. 실행 중에 wger를 부르지 않으므로 외부 도구 수에 넣지 않습니다.
 - 승인 결정·`choice`·거절 이유는 core의 `approvals` 테이블에 남습니다. V2 학습은 이 기록과 실제 운동 기록을 함께 읽습니다.
-- `input_key`는 저장 버튼을 두 번 눌러도 기록이 하나만 생기게 막습니다. 제안을 저장하는 `workout_plans`는 지금 만들지 않고, 필요해지면 `002_...sql`로 추가합니다.
+- `input_key`는 저장 버튼을 두 번 눌러도 기록이 하나만 생기게 막습니다. 제안을 저장하는 `workout_plans`는 지금 만들지 않고, 필요해지면 새 `.sql` 파일로 추가합니다.
 - 체지방률과 골격근량은 인바디 결과입니다. 몇 주에 한 번만 재므로 둘 다 비워 둘 수 있습니다. 칸은 1단계의 `001_workout.sql`에서 만들고, 입력 화면과 리포트는 2단계에서 만듭니다. 발제 기간에는 예시 데이터를 씁니다.
 - 키는 설정이 아니라 `WORKOUT_BODY_METRICS`에 둡니다. 건강 정보를 설정 jsonb에 섞지 않기 위해서입니다.
 - 냉장고 지킴이에게는 읽기 전용 뷰(오늘 운동 부위, 몸무게 추세)만 공개합니다. 필드는 냉장고 담당과 합의합니다.
@@ -483,19 +494,29 @@ erDiagram
 
 LLM은 "이 기록에 어떤 운동을 몇 세트, 몇 회, 몇 kg 했는지"만 답합니다. 부위는 사용자가 누른 버튼이 기준이고, LLM은 정하지 않습니다. 모델은 `.env`의 `LLM_MODEL`을 씁니다.
 
-**입력:** 기록 원문, 기록 ID, 사용자가 고른 부위, 그 부위의 사전 항목(ID, 영어 이름, 한국어 별칭)
+기록 하나마다 LLM을 한 번 부릅니다.
+
+**입력:** 기록 원문, 사용자가 고른 부위, 그 부위의 사전 항목(ID, 영어 이름, 한국어 별칭)
 
 **출력 스키마**
 
 | 필드                  | 규칙                                                                    |
 | --------------------- | ----------------------------------------------------------------------- |
-| `log_id`              | 입력에 있던 기록 ID만 허용                                              |
 | `items[].exercise_id` | `WORKOUT_EXERCISES`에 있는 wger ID만 허용. 없는 운동을 만들어 내면 실패 |
 | `items[].sets`        | 1\~20 또는 없음                                                         |
 | `items[].reps`        | 1\~100 또는 없음                                                        |
 | `items[].weight_kg`   | 0\~500 또는 없음                                                        |
 | `items[].minutes`     | 1\~600 또는 없음 (유산소)                                               |
-| 항목마다              | `sets`·`reps`·`minutes` 중 하나는 있어야 함                             |
+| `items[].measure`     | `reps`(횟수) 또는 `time`(시간). 무엇을 물을지 코드가 정할 때 씀         |
+| `items[].uses_weight` | 무게를 정하고 하는 운동인지. 맨몸 운동이면 무게를 묻지 않음             |
+| `has_unknown`         | 사전에 없는 운동이 있었는지. 참이면 `needs_review`                      |
+
+**빠진 것 묻기** (`followup.py`, 규칙만 씀)
+
+- 횟수로 세는 운동은 세트·횟수·무게(맨몸이면 빼고), 시간으로 재는 운동은 시간이 비었을 때만 묻습니다.
+- 기록 하나에 한 번만, 최대 5칸을 묻습니다. 일부만 적거나 건너뛰어도 다시 묻지 않습니다.
+- 답하지 않은 질문은 물어본 다음 날까지만 보여 줍니다.
+- 세트·횟수·시간이 모두 없는 운동은 `workout_session_items`에 넣지 않고 기록 원문만 남깁니다.
 
 **실패 처리**
 
@@ -525,7 +546,7 @@ LLM은 "이 기록에 어떤 운동을 몇 세트, 몇 회, 몇 kg 했는지"만
 | ---- | ----------------------------------------------------------------------------------------------------------------- |
 | 부위 | 이번 주에 아직 안 한 부위 중 분할 목록 순서대로. 다 했으면 가장 오래 안 한 부위                                   |
 | 시간 | 오늘 남은 선호 시간대 → 내일 순서로, 기존 일정 앞뒤로 이동 시간 60분(`travel_minutes`)을 띄운 빈 칸. 운동은 선호 시간대 안에서 끝나야 함(평일 21:30까지). 자는 시간(`sleep_window`, 22:00\~06:30) 제외. 내일도 없으면 SKIPPED. 예: 18:00\~19:00이 바쁘면 20:00 |
-| 길이 | 근력 60분, 유산소 30분. "가볍게"는 절반                                                                           |
+| 길이 | 근력 60분, 유산소 30분. "오늘은 가볍게"는 절반                                                                           |
 | 날씨 | 그 시각의 시간별 예보로 장소·형태 결정 (아래 표)                                                                  |
 
 **날씨 → 장소·형태** (임계값은 `ctx.config`에서 읽음)
@@ -593,11 +614,11 @@ core는 쓰기 전에 **항상** `find_existing(표식)`을 먼저 부릅니다.
 | `title`         | 이번 주 N/목표회 · 마지막 운동 N일 전                                                                            |
 | `summary`       | "3일째 기록이 없어요" 또는 "목표까지 N번 남았어요", 이번 주 빠진 부위, 제안 시각 날씨와 장소 (예: 비 → 런닝머신) |
 | `planned`       | 캘린더 "[운동] 하체 60분" 19:00\~20:00, 디스코드 루틴 카드                                                              |
-| `approve_label` | 넣어 줘                                                                                                          |
-| `reject_label`  | 오늘은 쉴래                                                                                                      |
-| `choices`       | `["넣어 줘", "가볍게"]` → 승인할 때 고른 값이 `choice`로 돌아옴                                                  |
+| `approve_label` | 캘린더에 추가                                                                                                          |
+| `reject_label`  | 오늘은 패스                                                                                                      |
+| `choices`       | `["캘린더에 추가", "오늘은 가볍게"]` → 승인할 때 고른 값이 `choice`로 돌아옴                                                  |
 
-- "가볍게" 버튼에는 제안 길이의 절반을 표시합니다 (근력 30분, 유산소 15분).
+- "오늘은 가볍게" 버튼에는 제안 길이의 절반을 표시합니다 (근력 30분, 유산소 15분).
 - 거절 이유(피곤·바쁨·아픔)는 승인함 화면이 고르게 하고, core의 `decide(reason=...)`로 `approvals.reason`에 저장합니다. V2 학습에서 쓰려면 화면에서 정해진 값만 보내도록 합니다.
 
 **알림 문구** (⏳ core의 `ctx.notify`가 생기면 사용)
@@ -626,7 +647,7 @@ core는 쓰기 전에 **항상** `find_existing(표식)`을 먼저 부릅니다.
 | 1\~2일 쉼                  | 변화 없음                 | 평소대로          |
 | 3일째 공백부터             | 하루 −5                   | 시무룩, 날개 처짐 |
 | 7일 이상 공백              | 하루 −10                  | 구석에 앉아 졸음  |
-| "오늘은 쉴래 → 아픔"       | 그날은 안 떨어짐          | 걱정하는 표정     |
+| "오늘은 패스 → 아픔"       | 그날은 안 떨어짐          | 걱정하는 표정     |
 | 이번 주 목표를 이미 채움   | 안 떨어짐                 | 평소대로          |
 
 - 친밀도는 0 아래로 내려가지 않습니다.
@@ -703,7 +724,7 @@ sequenceDiagram
   WX-->>G: 맑음
   G-->>RUN: ctx.request_approval(card) → interrupt
   RUN->>RUN: PLANNED → WAITING_APPROVAL, 승인함 열기
-  ME->>RUN: decide(approved, by, choice="넣어 줘")
+  ME->>RUN: decide(approved, by, choice="캘린더에 추가")
   RUN->>RUN: 결정 저장, EXECUTING, 같은 thread 재개
   G->>RUN: ctx.execute([일정 Step, 카드 Step])
   RUN->>CAL: find_existing(표식) 없음 → create
@@ -735,10 +756,12 @@ src/globee/agents/workout/
 ├── rules.py           # decide, 부위·슬롯·날씨 규칙 (순수 함수)
 ├── graph.py           # build_graph(ctx)
 ├── cards.py           # 승인 카드, 루틴 카드, 알림 문구 템플릿
+├── followup.py        # 빠진 것 찾기, 답 채우기 (순수 함수)
 ├── models.py          # workout_* 테이블 (SQLAlchemy 모델, 탐지견과 같은 방식)
 ├── seed_exercises.py  # wger → workout_exercises
 └── sql/
-    └── 001_workout.sql
+    ├── 001_workout.sql
+    └── 002_workout_questions.sql
 src/globee/adapters/
 ├── google_calendar.py # 있음. busy(start, end)로 바쁜 시간 읽기
 ├── open_meteo.py      # 새로 만듦
@@ -746,7 +769,8 @@ src/globee/adapters/
 tests/agents/workout/
 ├── test_rules.py
 ├── test_weather_rules.py
-├── test_schema.py
+├── test_extract.py    # 나누기, 빠진 것 묻기
+├── test_seed_exercises.py
 ├── test_accept.py
 └── test_graph.py      # request_approval·execute를 바꿔 끼운 PlatformContext로 분기 시험
 tests/adapters/
@@ -767,9 +791,9 @@ tests/adapters/
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `test_rules.py`         | 오늘 이미 운동 → none · 어제 운동 → none · 3일 공백 → gap · 목표 달성 + 3일 공백 → none · 일요일 2/3회 → behind · 기록 없음 → 설치일 기준 · 빠진 부위 선택 · 다 했으면 가장 오래된 부위 · 빈 시간 없음 → 없음 · 자는 시간(22:00\~06:30) 제외 · 18:00\~19:00이 바쁨 → 20:00 · 평일 21:30을 넘기면 제외 · 오늘 자리 없음 → 내일 |
 | `test_weather_rules.py` | 맑음 + 유산소 → 야외 러닝 · 비 + 유산소 → 런닝머신 · 비 + 하체 → 헬스장 · 폭설 → 홈트 · 한파 → 홈트 · 예보 없음 + 유산소 → 런닝머신 · 예보 없음 + 하체 → 헬스장 · 임계값 경계값                                                                                         |
-| `test_schema.py`        | 사전에 없는 운동 ID → 실패 · 무게 600 → 실패 · 세트 0 → 실패 · 없는 log_id → 실패 · 세트·횟수·분 모두 없음 → 실패 · 정상 기록 통과                                                                          |
+| `test_extract.py`       | 정상 기록 저장 · 사전에 없는 운동 ID → 저장 안 함 · 빠진 칸만 묻기 · 답 채우기 · 건너뛰기 · 다시 묻지 않기 · 실패하면 한 번 더, 그래도 안 되면 `needs_review` · 원문이 상태와 감사로그에 안 남음 |
 | `test_accept.py`        | 분할에 없는 부위 → `InvalidInput` · 빈 글 → `InvalidInput` · 미래 날짜 → `InvalidInput` · 정상 → pending 저장 · 못 읽은 기록을 고침 → 같은 기록이 pending으로 바뀜                                                                                               |
-| `test_graph.py`         | 승인 → execute에 Step 2개 · 거절 → execute 없음 · none → 승인 요청 없이 종료 · 빈 시간 없음 → 승인 요청 없이 종료 · 날씨 읽기 실패 → 실내 운동으로 승인 요청 · "가볍게" → 분 절반                                                                      |
+| `test_graph.py`         | 승인 → execute에 Step 2개 · 거절 → execute 없음 · none → 승인 요청 없이 종료 · 빈 시간 없음 → 승인 요청 없이 종료 · 날씨 읽기 실패 → 실내 운동으로 승인 요청 · "오늘은 가볍게" → 분 절반                                                                      |
 
 **시나리오 시험 T1\~T8**
 
@@ -796,7 +820,7 @@ tests/adapters/
 | 단계                    | 내용                                                                                                                                                                             | 목적                             |
 | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
 | **1단계** (이번 주)     | `accept`, wger 사전 seed, LLM 추출·검증, 판단 규칙, Open-Meteo 날씨 규칙, 승인 → 캘린더 + 디스코드 카드, 기록 시 간식 +1                                                         | 발제 필수 충족                   |
-| **2단계** (여유 있으면) | 승인 `choices` "가볍게"와 거절 이유, 친밀도 감소·컴백 간식(플랫폼과 함께), 친밀도별 말투 템플릿, 몸 관리(아래 목록)                                                | 개인화 맛보기                    |
+| **2단계** (여유 있으면) | 승인 `choices` "오늘은 가볍게"와 거절 이유, 친밀도 감소·컴백 간식(플랫폼과 함께), 친밀도별 말투 템플릿, 몸 관리(아래 목록)                                                | 개인화 맛보기                    |
 | **V2** (발제 이후)      | 타이밍 학습 (요일×시간대별 승인·실제 운동 비율로 슬롯 점수), 실패 패턴 학습 (거절 이유가 몰리는 요일·시간 피하기), 주간·월간 어워즈 데이터, 냉장고 공유 뷰와 wger 영양 일기 연결 | 실제로 쓰면서 쌓인 데이터로 완성 |
 
 **2단계 몸 관리** (T1\~T8이 끝난 뒤, 발제 기간에는 예시 데이터)
@@ -818,7 +842,7 @@ tests/adapters/
 
 1. `rules.py` + 단위 테스트 (DB·외부 불필요)
 2. `config.py`, `accept` + `test_accept.py`, `sql/001_workout.sql`
-3. `seed_exercises.py`로 wger 사전 준비, `schema.py` + `prompts.py` + `test_schema.py` (LLM은 스텁부터)
+3. `seed_exercises.py`로 wger 사전 준비, `schema.py` + `prompts.py` + `test_extract.py` (LLM은 스텁부터)
 4. `open_meteo.py` 어댑터와 날씨 규칙
 5. `graph.py` + `test_graph.py` (`fake.py`처럼 바꿔 끼운 `PlatformContext`)
 6. `google_calendar.py`의 `busy`를 시간 고르기에 연결, `discord.py` 게시·삭제·조회를 테스트 계정으로 실제 호출

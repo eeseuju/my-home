@@ -1,0 +1,590 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>핏 글로비 운동 기록</title>
+<style>
+  :root { color-scheme: light; color: #172d44; background: #edf3f7; font: 16px/1.55 "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; }
+  * { box-sizing: border-box; }
+  main { max-width: 54rem; margin: auto; padding: clamp(1rem, 5vw, 4rem); }
+  header { border-top: .48rem solid #225399; padding: 1.5rem 0; }
+  h1 { margin: 0; font-size: clamp(2.2rem, 7vw, 3.8rem); letter-spacing: -.07em; }
+  h2 { margin: 0 0 .8rem; font-size: 1.2rem; }
+  section, #connect { background: #fff; padding: 1.3rem; margin-block: 1rem; border: 1px solid #c4d4df; }
+  label { display: grid; gap: .25rem; margin-block: .7rem; font-weight: 650; }
+  input, textarea, select, button { font: inherit; padding: .6rem .75rem; border: 1px solid #658098; border-radius: .32rem; }
+  input, textarea, select { background: #fff; color: inherit; width: 100%; }
+  textarea { min-height: 5.7rem; resize: vertical; }
+  fieldset { padding: 0; margin: 0 0 1rem; border: 0; min-width: 0; }
+  .exercise { padding: .5rem 0 1rem; border-bottom: 1px solid #c4d4df; }
+  #add-exercise { margin-top: .7rem; }
+  button { background: #225399; color: white; border-color: #225399; cursor: pointer; }
+  button.secondary { color: #225399; background: white; }
+  button[disabled] { opacity: .55; cursor: wait; }
+  :focus-visible { outline: 3px solid #a34917; outline-offset: 2px; }
+  .row { display: flex; gap: .65rem; flex-wrap: wrap; align-items: end; }
+  .row > label { flex: 1 1 10rem; }
+  #workout-navigation { margin-top: 1rem; }
+  #body-chart { width: 100%; max-width: 42rem; height: auto; }
+  .body-entry { display: grid; gap: .5rem; }
+  .body-entry p { margin: 0; }
+  article { padding-block: 1rem; border-top: 1px solid #c4d4df; }
+  #status { min-height: 1.5em; font-weight: 650; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>핏 글로비</h1><p>운동을 기록하고 다음 운동을 결정하세요.</p></header>
+  <form id="connect">
+    <label>API 접속 토큰 <input id="token" type="password" autocomplete="off" required></label>
+    <button>내 글로브 불러오기</button>
+  </form>
+  <div id="workspace-controls" hidden>
+    <div class="row"><label>글로브 <select id="workspace"></select></label><button id="refresh" class="secondary">새로고침</button></div>
+    <nav id="workout-navigation" class="row" aria-label="핏글로비 기록" hidden>
+      <button id="exercise-tab" aria-controls="exercise-panel" aria-pressed="true">운동 기록</button>
+      <button id="body-tab" class="secondary" aria-controls="body-panel" aria-pressed="false">몸 기록</button>
+    </nav>
+    <div id="exercise-panel">
+    <section id="records" hidden>
+      <h2>운동 기록</h2>
+      <form id="record">
+        <div class="row">
+          <label>부위 <select id="category" required></select></label>
+          <label>운동 날짜 <input id="day" type="date" required></label>
+        </div>
+        <label>기록 방법
+          <select id="mode">
+            <option value="selected">목록에서 운동 고르기</option>
+            <option value="text">글로 기록하기</option>
+          </select>
+        </label>
+        <fieldset id="selected-fields">
+          <div id="exercises"></div>
+          <p id="empty-catalog" hidden>이 부위의 운동 목록이 아직 없어요. ‘운동했어요’로 간편하게 기록할 수 있어요.</p>
+          <button type="button" id="add-exercise" class="secondary">운동 추가</button>
+        </fieldset>
+        <fieldset id="text-fields" hidden disabled>
+          <label>운동 내용 <textarea id="text" maxlength="200" placeholder="예: 벤치 5x5" required></textarea></label>
+        </fieldset>
+        <div class="row">
+          <button>운동 기록 저장</button>
+          <button id="day-only" class="secondary" formnovalidate aria-describedby="day-only-help">운동했어요</button>
+        </div>
+        <p id="day-only-help">운동한 날짜만 저장해요</p>
+      </form>
+    </section>
+    <section id="questions-section" hidden><h2>빠진 운동 정보</h2><div id="questions"></div></section>
+    <section id="approvals-section" hidden><h2>운동 제안</h2><div id="approvals"></div></section>
+    </div>
+    <div id="body-panel" hidden>
+      <section>
+        <h2>몸 기록</h2>
+        <form id="body-form">
+          <div class="row">
+            <label>측정일 <input id="body-day" type="date" required></label>
+            <label>몸무게 (kg) <input id="body-weight" type="number" min="0.01" step="any" required></label>
+            <label>키 (cm) <input id="body-height" type="number" min="1" step="1" required></label>
+            <label>체지방률 (%) <input id="body-fat" type="number" min="0" max="100" step="any"></label>
+            <label>골격근량 (kg) <input id="body-muscle" type="number" min="0.01" step="any"></label>
+          </div>
+          <button>몸 기록 저장</button>
+        </form>
+      </section>
+      <section>
+        <h2>몸 리포트</h2>
+        <div id="body-summary"></div>
+        <div class="row">
+          <label>조회 기간 <select id="body-period"><option value="30">최근 30일</option><option value="90">최근 90일</option></select></label>
+          <label>그래프 항목 <select id="body-series"></select></label>
+        </div>
+        <canvas id="body-chart" width="672" height="230" aria-label="몸 측정값 변화 그래프" role="img"></canvas>
+        <p id="body-chart-label"></p>
+        <div id="body-comparison"></div>
+        <div id="body-workouts"></div>
+      </section>
+      <section><h2>측정 기록</h2><div id="body-list"></div></section>
+    </div>
+  </div>
+  <p id="status" role="status" aria-live="polite"></p>
+</main>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+const node = (tag, text) => {
+  const item = document.createElement(tag);
+  if (text !== undefined) item.textContent = text;
+  return item;
+};
+let bearer = "";
+let draft = null;
+let busy = false;
+let catalog = [];
+let catalogKey = "";
+function seoulDate() {
+  const formatter = new Intl.DateTimeFormat("en", {
+    timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit"
+  });
+  const parts = Object.fromEntries(formatter.formatToParts(new Date()).map(({type, value}) => [type, value]));
+  return [parts.year, parts.month, parts.day].join("-");
+}
+const agentPath = ws => "/workspaces/" + encodeURIComponent(ws) + "/agents/workout";
+const report = text => { byId("status").textContent = text; };
+async function request(path, payload, method = payload === undefined ? "GET" : "POST") {
+  const headers = {Authorization: "Bearer " + bearer};
+  const options = {headers, method, cache: "no-store"};
+  if (payload !== undefined) {
+    headers["Content-Type"] = "application/json";
+    options.body = JSON.stringify(payload);
+  }
+  const response = await fetch(path, options);
+  if (response.status === 204) return null;
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.message || "요청을 처리하지 못했어요.");
+  return data;
+}
+async function perform(work) {
+  if (busy) return;
+  busy = true;
+  const controls = [...document.querySelectorAll("input, select, textarea, button")].filter(control => !control.disabled);
+  for (const control of controls) control.disabled = true;
+  report("");
+  try { await work(); }
+  catch (error) { report(error.message || "잠시 뒤 다시 시도해 주세요."); }
+  finally {
+    for (const control of controls) control.disabled = false;
+    busy = false;
+  }
+}
+function action(label, callback, secondary = false) {
+  const button = node("button", label);
+  button.type = "button";
+  if (secondary) button.className = "secondary";
+  button.addEventListener("click", () => perform(callback));
+  return button;
+}
+function label(text, control) {
+  const wrapper = node("label", text);
+  wrapper.append(control);
+  return wrapper;
+}
+function showQuestions(ws, questions) {
+  byId("questions").replaceChildren(...questions.map(question => {
+    const article = node("article");
+    article.append(node("strong", question.title), ...question.lines.map(line => node("p", line)));
+    const fields = Object.entries(question.fields).map(([key, title]) => {
+      const input = node("input");
+      input.maxLength = 50;
+      input.autocomplete = "off";
+      article.append(label(title, input));
+      return [key, input];
+    });
+    async function answer(answerName) {
+      const values = Object.fromEntries(fields.map(([key, input]) => [key, input.value]));
+      const payload = {question: question.id, answer: answerName};
+      if (answerName === "written") payload.fields = values;
+      await request(agentPath(ws) + "/trigger", payload);
+      await reload();
+      report(answerName === "skip" ? "질문을 건너뛰었어요." : "답을 운동 기록에 저장했어요.");
+    }
+    const row = node("div");
+    row.className = "row";
+    row.append(action("답변 저장", () => answer("written")), action("건너뛰기", () => answer("skip"), true));
+    article.append(row);
+    return article;
+  }));
+  byId("questions-section").hidden = !questions.length;
+}
+function showApprovals(cards) {
+  byId("approvals").replaceChildren(...cards.map(card => {
+    const article = node("article");
+    article.append(node("strong", card.title), ...card.summary.map(line => node("p", line)));
+    async function decide(payload) {
+      const result = await request("/approvals/" + encodeURIComponent(card.run_id) + "/decision", payload);
+      await reload();
+      const resultText = {
+        SUCCEEDED: "일정과 루틴 카드를 만들었어요.", REJECTED: "이번 제안을 거절했어요.",
+        MANUAL_REQUIRED: "결과를 직접 확인해 주세요.", COMPENSATED: "카드 게시에 실패해 일정을 되돌렸어요."
+      };
+      report(resultText[result.status] || "운동 제안 상태를 새로고침했어요.");
+    }
+    const row = node("div");
+    row.className = "row";
+    for (const choice of card.choices.length ? card.choices : [null]) {
+      row.append(action(choice || card.approve_label, () => decide({approved: true, choice})));
+    }
+    const reason = node("select");
+    for (const text of ["선택 안 함", "피곤", "바쁨", "아픔"]) {
+      const option = node("option", text);
+      option.value = text === "선택 안 함" ? "" : text;
+      reason.append(option);
+    }
+    article.append(row, label("거절 이유 (선택)", reason),
+      action(card.reject_label, () => decide({approved: false, reason: reason.value || null}), true));
+    return article;
+  }));
+  byId("approvals-section").hidden = !cards.length;
+}
+function option(value, text = value) {
+  const item = node("option", text);
+  item.value = value;
+  return item;
+}
+function numberOptions(title, max) {
+  const select = node("select");
+  select.required = true;
+  select.append(option("", title));
+  for (let value = 1; value <= max; value++) select.append(option(String(value)));
+  return select;
+}
+function addExercise() {
+  if (!catalog.length || byId("exercises").children.length >= 20) return;
+  const row = node("div");
+  row.className = "exercise";
+  const exercise = node("select");
+  exercise.name = "exercise";
+  exercise.required = true;
+  exercise.append(option("", "운동 선택"), ...catalog.map(item => option(item.id, item.name)));
+  row.append(label("운동", exercise));
+  const measures = node("div");
+  measures.className = "row";
+  if (byId("category").value === "유산소") {
+    const minutes = node("input");
+    minutes.type = "number";
+    minutes.name = "minutes";
+    minutes.min = "1";
+    minutes.max = "600";
+    minutes.required = true;
+    measures.append(label("시간 (분)", minutes));
+  } else {
+    const sets = numberOptions("세트 선택", 20);
+    const reps = numberOptions("횟수 선택", 100);
+    sets.name = "sets";
+    reps.name = "reps";
+    measures.append(label("세트 수", sets), label("한 세트 횟수", reps));
+  }
+  row.append(measures, action("이 운동 빼기", () => {
+    row.remove();
+    if (!byId("exercises").children.length) addExercise();
+  }, true));
+  byId("exercises").append(row);
+}
+function showEntryMode() {
+  const mode = byId("mode").value;
+  for (const id of ["selected", "text"]) {
+    const section = byId(id + "-fields");
+    section.hidden = mode !== id;
+    section.disabled = mode !== id;
+  }
+}
+async function loadCatalog(ws) {
+  const part = byId("category").value;
+  const key = ws + ":" + part;
+  if (!part || key === catalogKey) return;
+  catalogKey = "";
+  catalog = [];
+  byId("exercises").replaceChildren();
+  byId("add-exercise").hidden = true;
+  const data = await request(agentPath(ws) + "/view?category=" + encodeURIComponent(part));
+  catalog = data.exercises;
+  catalogKey = key;
+  byId("add-exercise").hidden = !catalog.length;
+  byId("empty-catalog").hidden = Boolean(catalog.length);
+  addExercise();
+}
+function collectExercises() {
+  return [...byId("exercises").children].map(row => {
+    const values = {exercise_id: Number(row.querySelector('[name="exercise"]').value)};
+    for (const input of row.querySelectorAll('[name="sets"], [name="reps"], [name="minutes"]')) {
+      values[input.name] = Number(input.value);
+    }
+    return values;
+  });
+}
+const bodyFields = {
+  weight_kg: ["몸무게", "kg"], body_fat_pct: ["체지방률", "%"],
+  skeletal_muscle_kg: ["골격근량", "kg"], bmi: ["BMI", ""]
+};
+const bodyInputs = {
+  weight_kg: "body-weight", height_cm: "body-height",
+  body_fat_pct: "body-fat", skeletal_muscle_kg: "body-muscle"
+};
+let bodyRows = [];
+let bodyReport = null;
+let bodySelected = false;
+function measureText(key, value, change = false) {
+  if (value == null) return "";
+  const rounded = Number(value.toFixed(1));
+  const prefix = change && rounded > 0 ? "+" : "";
+  const unit = change && key === "body_fat_pct" ? "%p" : bodyFields[key][1];
+  return prefix + rounded.toFixed(1) + unit;
+}
+function showBodyValues(target, values, change = false) {
+  const list = node("dl");
+  for (const [key, [label]] of Object.entries(bodyFields)) {
+    list.append(node("dt", label), node("dd", measureText(key, values[key], change)));
+  }
+  target.append(list);
+}
+function showComparison(target, comparison) {
+  if (!comparison) return;
+  target.append(node("p", comparison.from + " → " + comparison.to));
+  showBodyValues(target, comparison.changes, true);
+}
+function chartDate(date) {
+  return Date.parse(date + "T00:00:00Z");
+}
+function showBodyTrend() {
+  if (!bodyReport) return;
+  const period = bodyReport.periods[byId("body-period").value];
+  const key = byId("body-series").value;
+  const points = period.measurements.filter(row => row[key] != null);
+  const chart = byId("body-chart");
+  chart.hidden = points.length < 2;
+  const label = byId("body-chart-label");
+  label.hidden = !points.length;
+  label.textContent = points.map(row => row.measured_on + " " + measureText(key, row[key])).join(" · ");
+  if (!chart.hidden) {
+    const ctx = chart.getContext("2d");
+    const {width, height} = chart;
+    const [left, top, bottom] = [36, 16, height - 26];
+    const min = Math.min(...points.map(row => row[key]));
+    const max = Math.max(...points.map(row => row[key]));
+    const start = chartDate(period.from), end = chartDate(period.to);
+    const x = row => left + (chartDate(row.measured_on) - start) / (end - start) * (width - left - 24);
+    const y = row => max === min ? (top + bottom) / 2 : bottom - (row[key] - min) / (max - min) * (bottom - top);
+    ctx.clearRect(0, 0, width, height);
+    ctx.strokeStyle = "#658098";
+    ctx.beginPath();
+    ctx.moveTo(left, top);
+    ctx.lineTo(left, bottom);
+    ctx.lineTo(width - 24, bottom);
+    ctx.stroke();
+    ctx.strokeStyle = "#225399";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    let connected = false;
+    for (const row of period.measurements) {
+      if (row[key] == null) { connected = false; continue; }
+      if (connected) ctx.lineTo(x(row), y(row));
+      else ctx.moveTo(x(row), y(row));
+      connected = true;
+    }
+    ctx.stroke();
+    ctx.fillStyle = "#225399";
+    for (const row of points) {
+      ctx.beginPath();
+      ctx.arc(x(row), y(row), 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillText(period.from, left, height - 8);
+    ctx.textAlign = "right";
+    ctx.fillText(period.to, width - 24, height - 8);
+    ctx.textAlign = "left";
+  }
+  const comparison = byId("body-comparison");
+  comparison.replaceChildren();
+  showComparison(comparison, period.comparison);
+  const workouts = byId("body-workouts");
+  workouts.replaceChildren(node("p", "운동한 날 " + period.workout_days + "일"));
+  if (Object.keys(period.workouts_by_category).length) {
+    workouts.append(node("p", Object.entries(period.workouts_by_category)
+      .map(([part, count]) => part + " " + count + "건").join(" · ")));
+  }
+}
+function fillBodyForm(day) {
+  const recorded = bodyRows.find(row => row.measured_on === day);
+  byId("body-day").value = day;
+  for (const [key, id] of Object.entries(bodyInputs)) {
+    byId(id).value = recorded?.[key] ?? (key === "height_cm" ? bodyRows[0]?.height_cm ?? "" : "");
+  }
+}
+async function loadBody(ws, selectedDay = seoulDate()) {
+  const path = agentPath(ws);
+  [bodyRows, bodyReport] = await Promise.all([
+    request(path + "/body-metrics"), request(path + "/body-report")
+  ]);
+  fillBodyForm(selectedDay);
+  const summary = byId("body-summary");
+  summary.replaceChildren();
+  if (bodyReport.latest) {
+    summary.append(node("p", "최근 측정 · " + bodyReport.latest.measured_on));
+    showBodyValues(summary, bodyReport.latest);
+    if (bodyReport.previous_comparison) {
+      summary.append(node("h3", "이전 측정 대비"));
+      showComparison(summary, bodyReport.previous_comparison);
+    }
+  } else {
+    summary.append(node("p", "첫 측정값을 저장하면 여기에 표시돼요."));
+  }
+  const list = byId("body-list");
+  list.replaceChildren(...bodyRows.map(row => {
+    const item = node("article");
+    item.className = "body-entry";
+    const info = Object.keys(bodyFields).map(key => measureText(key, row[key])).filter(Boolean);
+    const controls = node("div");
+    controls.className = "row";
+    controls.append(
+      action("수정", () => fillBodyForm(row.measured_on), true),
+      action("삭제", async () => {
+        if (!confirm(row.measured_on + " 측정 기록을 삭제할까요?")) return;
+        await request(path + "/body-metrics/" + row.measured_on, undefined, "DELETE");
+        await loadBody(ws);
+        report("측정 기록을 삭제했어요.");
+      }, true)
+    );
+    item.append(node("strong", row.measured_on), node("p", info.join(" · ")), controls);
+    return item;
+  }));
+  showBodyTrend();
+}
+function selectBodyTab(selected) {
+  bodySelected = selected;
+  byId("exercise-panel").hidden = selected;
+  byId("body-panel").hidden = !selected;
+  for (const [id, active] of [["exercise-tab", !selected], ["body-tab", selected]]) {
+    byId(id).setAttribute("aria-pressed", String(active));
+    byId(id).classList.toggle("secondary", !active);
+  }
+}
+byId("body-day").max = seoulDate();
+byId("body-day").value = seoulDate();
+for (const [key, [label]] of Object.entries(bodyFields)) {
+  const option = node("option", label);
+  option.value = key;
+  byId("body-series").append(option);
+}
+byId("body-period").addEventListener("change", showBodyTrend);
+byId("body-series").addEventListener("change", showBodyTrend);
+byId("body-day").addEventListener("change", event => fillBodyForm(event.target.value));
+byId("exercise-tab").addEventListener("click", () => perform(async () => {
+  selectBodyTab(false);
+  await reload();
+}));
+byId("body-tab").addEventListener("click", () => perform(async () => {
+  await loadBody(byId("workspace").value);
+  selectBodyTab(true);
+}));
+byId("body-form").addEventListener("submit", event => {
+  event.preventDefault();
+  perform(async () => {
+    const ws = byId("workspace").value;
+    const day = byId("body-day").value;
+    const payload = Object.fromEntries(Object.entries(bodyInputs).map(([key, id]) => {
+      const value = byId(id).valueAsNumber;
+      return [key, Number.isFinite(value) ? value : null];
+    }));
+    await request(agentPath(ws) + "/body-metrics/" + day, payload, "PUT");
+    await loadBody(ws, day);
+    report("몸 기록을 저장했어요.");
+  });
+});
+function clearBody() {
+  bodyRows = [];
+  bodyReport = null;
+  for (const id of ["body-summary", "body-comparison", "body-workouts", "body-list", "body-chart-label"]) {
+    byId(id).replaceChildren();
+  }
+  const chart = byId("body-chart");
+  chart.getContext("2d").clearRect(0, 0, chart.width, chart.height);
+  fillBodyForm(seoulDate());
+}
+async function reload() {
+  const ws = byId("workspace").value;
+  byId("workout-navigation").hidden = true;
+  byId("body-panel").hidden = true;
+  clearBody();
+  byId("records").hidden = true;
+  showQuestions(ws, []);
+  showApprovals([]);
+  if (!ws) { report("운동을 기록할 글로브가 없어요."); return false; }
+  const agents = await request("/workspaces/" + encodeURIComponent(ws) + "/agents");
+  const workout = agents.find(agent => agent.name === "workout");
+  if (!workout) { report("이 글로브에 운동 에이전트를 설치해 주세요."); return false; }
+  byId("workout-navigation").hidden = false;
+  if (bodySelected) {
+    await loadBody(ws);
+    selectBodyTab(true);
+    return true;
+  }
+  selectBodyTab(false);
+  if (!workout.enabled) { report("운동을 기록하려면 에이전트를 켜 주세요."); return false; }
+  const category = byId("category");
+  const selected = category.value;
+  category.replaceChildren(...workout.config.split.map(part => node("option", part)));
+  if (workout.config.split.includes(selected)) category.value = selected;
+  byId("records").hidden = false;
+  await loadCatalog(ws);
+  const [questions, runs] = await Promise.all([
+    request(agentPath(ws) + "/questions"),
+    request("/workspaces/" + encodeURIComponent(ws) + "/runs?agent=workout&status=WAITING_APPROVAL")
+  ]);
+  showQuestions(ws, questions);
+  showApprovals(await Promise.all(runs.map(run => request("/approvals/" + encodeURIComponent(run.run_id)))));
+  return true;
+}
+byId("connect").addEventListener("submit", event => {
+  event.preventDefault();
+  perform(async () => {
+    const token = byId("token");
+    byId("workspace-controls").hidden = true;
+    clearBody();
+    bearer = token.value.trim();
+    const globes = await request("/workspaces");
+    token.value = "";
+    draft = null;
+    byId("workspace").replaceChildren(...globes.map(globe => {
+      const option = node("option", globe.name);
+      option.value = globe.id;
+      return option;
+    }));
+    byId("workspace-controls").hidden = false;
+    await reload();
+  });
+});
+byId("workspace").addEventListener("change", () => perform(async () => {
+  draft = null;
+  byId("text").value = "";
+  byId("day").value = seoulDate();
+  await reload();
+}));
+byId("refresh").addEventListener("click", () => perform(reload));
+byId("day").value = seoulDate();
+byId("mode").addEventListener("change", showEntryMode);
+byId("category").addEventListener("change", () => perform(() => loadCatalog(byId("workspace").value)));
+byId("add-exercise").addEventListener("click", addExercise);
+showEntryMode();
+byId("record").addEventListener("submit", event => {
+  event.preventDefault();
+  perform(async () => {
+    const ws = byId("workspace").value;
+    const mode = event.submitter?.id === "day-only" ? "day" : byId("mode").value;
+    const payload = {category: byId("category").value, done_on: byId("day").value, mode};
+    if (mode === "text") payload.text = byId("text").value;
+    if (mode === "selected") {
+      payload.items = collectExercises();
+      if (!payload.items.length) throw new Error("운동 목록이 없어요. 다른 기록 방법을 골라 주세요.");
+    }
+    const fingerprint = JSON.stringify([ws, payload]);
+    if (draft?.fingerprint !== fingerprint) draft = {fingerprint, key: crypto.randomUUID()};
+    const accepted = await request(agentPath(ws) + "/trigger", {...payload, input_key: draft.key});
+    draft = null;
+    byId("text").value = "";
+    byId("exercises").replaceChildren();
+    addExercise();
+    report("운동 기록을 저장했어요.");
+    try {
+      const record = await request(agentPath(ws) + "/view?log_id=" + encodeURIComponent(accepted.accepted_id));
+      await reload();
+      if (record.parse_status === "pending") report("운동 기록을 저장했어요. 기록을 나누는 중이에요.");
+      if (record.parse_status === "needs_review") report("운동 기록을 저장했어요. 일부 운동 정보는 확인이 필요해요.");
+    } catch {
+      report("운동 기록을 저장했어요. 질문이 보이지 않으면 새로고침해 주세요.");
+    }
+  });
+});
+</script>
+</body>
+</html>
