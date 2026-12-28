@@ -38,6 +38,8 @@ class AgentInstallation(Base):
     # 키나 토큰은 넣지 않는다
     config: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'"))
     enabled: Mapped[bool] = mapped_column(server_default=text("true"))
+    installed_at: Mapped[datetime] = mapped_column(server_default=NOW)
+    reenabled_at: Mapped[datetime | None]
 
 
 class Run(Base):
@@ -140,3 +142,20 @@ class Memo(Base):
     text: Mapped[str]  # 로그와 감사로그에 남기지 않는다
     color: Mapped[str]
     created_at: Mapped[datetime] = mapped_column(server_default=NOW)
+
+
+class AffinityEvent(Base):
+    """친밀도가 오른 일 하나."""
+
+    __tablename__ = "affinity_events"
+    __table_args__ = (
+        UniqueConstraint("installation_id", "dedup_key"),
+        CheckConstraint("points > 0"),
+    )
+
+    id: Mapped[int] = mapped_column(Identity(always=True), primary_key=True)
+    installation_id: Mapped[UUID] = mapped_column(ForeignKey("agent_installations.id"))
+    reason: Mapped[str]  # 코드에 적어 둔 짧은 이름
+    points: Mapped[int]
+    dedup_key: Mapped[str]
+    at: Mapped[datetime] = mapped_column(server_default=NOW)

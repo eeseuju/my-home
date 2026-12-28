@@ -599,3 +599,13 @@ def test_web_search_turns_on_only_the_search_tool():
     assert payload["tools"] == [{"type": "web_search"}]
     assert payload["store"] is False
     assert session.calls[0]["timeout"] >= 90
+
+
+def test_web_search_is_tried_only_twice():
+    session = FakeSession([make_response(500, {}), make_response(500, {})])
+    llm = OpenAILLM(session, SECRET_KEY, MODEL)
+
+    with pytest.raises(RetryableError):
+        llm.extract(INSTRUCTIONS, USER_TEXT, Listing, web_search=True)
+
+    assert len(session.calls) == 2

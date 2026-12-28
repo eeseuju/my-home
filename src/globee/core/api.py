@@ -4,10 +4,11 @@ import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
+from datetime import date
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import (
@@ -19,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
 from sqlalchemy.exc import DataError
 
 from globee.core import store
+from globee.core.affinity import MAX_SCORE
 from globee.core.auth import CheckToken, LoginUnavailable
 from globee.core.errors import InvalidInput
 from globee.core.models import AgentInstallation, Memo, Run
@@ -196,7 +198,53 @@ def create_app(
             "title": agent.title if agent else row.agent,
             "enabled": row.enabled,
             "config": config,
+            "affinity": runner.affinity(row),
         }
+
+    @app.get("/workspaces/{ws}/overview")
+    def home(ws: UUID, me: User) -> dict:
+        """화면 하나에 보여 줄 것: 내가 할 일, 요정별 상태, 간식, 최근 기록."""
+        with runner.db() as session:
+            check_globe(session, ws, me)
+            rows = store.list_installations(session, ws)
+            snacks_left = store.count_snacks(session, ws)
+        shown = [
+            {k: v for k, v in show_agent(row).items() if k != "config"} for row in rows
+        ]
+        return {**runner.home(ws), "agents": shown, "snacks": snacks_left}
+
+    @app.get("/workspaces/{ws}/agents/{name}/overview")
+    def agent_overview(ws: UUID, name: str, me: User) -> dict:
+        """Discord `/현황`과 같은 줄."""
+        installation = find_installation(ws, name, me)
+        try:
+            return {"lines": runner.overview(installation.id)}
+        except InvalidInput:  # 꺼진 요정
+            raise
+        except Exception as error:  # 외부 서비스. 문구에는 내용이 섞일 수 있다
+            log.error("현황 읽기 실패: %s (%s)", name, type(error).__name__)
+            raise ApiError(503, "VIEW_UNAVAILABLE", "지금은 볼 수 없어요") from None
+
+    @app.get("/workspaces/{ws}/snacks")
+    def snacks(ws: UUID, me: User) -> dict[str, int]:
+        with runner.db() as session:
+            check_globe(session, ws, me)
+            return {"snacks": store.count_snacks(session, ws)}
+
+    @app.post("/workspaces/{ws}/agents/{name}/snack")
+    def give_snack(ws: UUID, name: str, me: User) -> dict:
+        """간식 하나를 이 요정에게 준다. 오르는 점수는 서버가 정한다."""
+        installation = find_installation(ws, name, me)
+        with runner.db() as session:
+            # 잠근 뒤에 점수를 본다. 먼저 보면 동시에 눌러 가득 찬 곳에 또 쓴다
+            store.lock_globe(session, ws)
+            if runner.affinity(installation)["score"] >= MAX_SCORE:  # 헛되이 안 쓰게
+                raise ApiError(409, "AFFINITY_FULL", "친밀도가 가득 찼어요")
+            points = runner.affinity_rule(installation).affinity_points
+            if not store.give_snack(session, ws, installation.id, points):
+                raise ApiError(409, "NO_SNACK", "간식이 없어요. 할 일을 하면 생겨요")
+            left = store.count_snacks(session, ws)
+        return {"affinity": runner.affinity(installation), "snacks": left}
 
     @app.get("/workspaces/{ws}/agents")
     def agents(ws: UUID, me: User) -> list[dict]:
@@ -235,6 +283,43 @@ def create_app(
     def view(ws: UUID, name: str, me: User, request: Request) -> dict:
         installation = find_installation(ws, name, me)
         return runner.view(installation.id, dict(request.query_params))
+
+    def body_metrics(ws: UUID, me: str):
+        installation = find_installation(ws, "workout", me)
+        service = getattr(runner.agents.get("workout"), "body_metrics", None)
+        if service is None:
+            raise ApiError(404, "NOT_FOUND", "몸 기록을 지원하지 않아요")
+        return installation.id, service
+
+    @app.put("/workspaces/{ws}/agents/workout/body-metrics/{day}")
+    def save_body_metric(
+        ws: UUID, day: date, payload: dict, me: User, response: Response
+    ) -> dict:
+        installation, service = body_metrics(ws, me)
+        response.headers["Cache-Control"] = "no-store"
+        with runner.db() as session:
+            return service.save(session, installation, day, payload)
+
+    @app.get("/workspaces/{ws}/agents/workout/body-metrics")
+    def list_body_metrics(ws: UUID, me: User, response: Response) -> list[dict]:
+        installation, service = body_metrics(ws, me)
+        response.headers["Cache-Control"] = "no-store"
+        with runner.db() as session:
+            return service.list(session, installation)
+
+    @app.delete("/workspaces/{ws}/agents/workout/body-metrics/{day}", status_code=204)
+    def delete_body_metric(ws: UUID, day: date, me: User) -> Response:
+        installation, service = body_metrics(ws, me)
+        with runner.db() as session:
+            service.delete(session, installation, day)
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+    @app.get("/workspaces/{ws}/agents/workout/body-report")
+    def body_report(ws: UUID, me: User, response: Response) -> dict:
+        installation, service = body_metrics(ws, me)
+        response.headers["Cache-Control"] = "no-store"
+        with runner.db() as session:
+            return service.report(session, installation)
 
     @app.post("/workspaces/{ws}/agents/{name}/trigger", status_code=202)
     def trigger(ws: UUID, name: str, payload: dict, me: User) -> dict:

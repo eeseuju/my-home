@@ -1,4 +1,4 @@
-"""정리 요정. 10일 뒤를 미리 보고 약속, 선물, 빈 주말을 챙긴다.
+"""정리 요정. 앞으로 10일을 미리 보고 약속, 선물, 빈 주말을 챙긴다.
 
 캘린더에 직접 쓰지 않는다. 정해진 계획은 캘린더 요정에게 맡기고, 승인도 거기서 받는다.
 실행은 두 종류다.
@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 from globee.adapters.google_calendar import Event, GoogleCalendar, open_calendar
 from globee.adapters.google_sheets import GoogleSheet, open_sheet
 from globee.adapters.llm import OpenAILLM, open_llm
-from globee.agents.organizer import rules, store
+from globee.agents.organizer import places, rules, store
 from globee.agents.organizer.models import OrganizerPlan
 from globee.agents.organizer.rules import SEOUL
 from globee.agents.organizer.schema import (
@@ -54,6 +54,7 @@ log = logging.getLogger(__name__)
 REROLL = "다시 추천"
 DAYS = "월화수목금토일"
 MAX_ATTEMPTS = 3
+FOOD_DB = "서울 음식관광 DB"
 MAX_LISTED = 40  # LLM에 한 번에 보여 줄 관심 목록
 MAX_SEARCH_ROUND = 5  # 웹 검색은 다시 추천을 눌러도 이 회차까지만 한다
 WANT = {"meal": "식사 장소", "gift": "선물", "out": "외출", "home": "실내 활동"}
@@ -71,8 +72,7 @@ STOP = {"stop": "이번엔 그만할래요"}
 
 
 class OrganizerConfig(AgentConfig):
-    lead_days: int = Field(default=10, ge=1, le=60)  # 며칠 뒤를 미리 볼지
-    catch_up_days: int = Field(default=3, ge=0, le=7)  # 서버가 꺼졌던 날을 따라잡는다
+    lead_days: int = Field(default=10, ge=1, le=60)  # 며칠 뒤까지 볼지
     interest_tab: str = Field(default="", max_length=100)  # 비우면 .env의 탭 이름
 
 
@@ -90,6 +90,10 @@ class OrganizerAgent:
     title = "정리 요정"
     schedule: str | None = "0 9 * * *"
     run_on_accept = True
+    nothing_new = (
+        "새로 물어볼 일정이 없어요. 이미 물어본 일정과 약속이나 기념일이 아닌 일정은"
+        " 다시 묻지 않아요. 답하지 않은 카드가 있으면 위로 올려 확인해 주세요"
+    )
     config_model: type[BaseModel] = OrganizerConfig
 
     def __init__(
@@ -231,7 +235,7 @@ class OrganizerAgent:
 
     def _scan(self, ctx: PlatformContext, mine: UUID, today: date) -> list[dict]:
         config: OrganizerConfig = ctx.config
-        days = rules.days_to_scan(today, config.lead_days, config.catch_up_days)
+        days = rules.days_to_scan(today, config.lead_days)
         first = datetime.combine(days[0], time(), tzinfo=SEOUL)
         # 마지막 날이 토요일이면 일요일까지 봐야 빈 주말인지 안다
         last = datetime.combine(days[-1] + timedelta(days=2), time(), tzinfo=SEOUL)
@@ -306,6 +310,8 @@ class OrganizerAgent:
             titles = {c.title for c in before if c.round < round_}
             # 모임 식사와 빈 주말은 시트가 첫 필터다. 선물은 시트를 보지 않는다
             found = [] if plan.kind == "gift" else self._from_sheet(ctx, plan, titles)
+            if not found and plan.answer == "meal":  # 웹 검색 전에 음식관광 DB
+                found = self._nearby(plan, titles)
             if not found and round_ <= MAX_SEARCH_ROUND:
                 found = self._search(plan, titles)
             with self.db() as session:
@@ -415,13 +421,15 @@ class OrganizerAgent:
         ][:MAX_LISTED]
         return self._choose(plan, fresh) if fresh else []
 
-    def _choose(self, plan: OrganizerPlan, fresh: list) -> list[dict]:
+    def _choose(
+        self, plan: OrganizerPlan, fresh: list, where: str = "저장해 둔 목록"
+    ) -> list[dict]:
         listed = "\n".join(
             f"{n}. {i.title} | 종류 {i.kind} | 위치 {i.place or '모름'}"
             f" | 가격 {i.price_won or '모름'} | 정보 {i.note or '없음'}"
             for n, i in enumerate(fresh, start=1)
         )
-        wish = _wish(plan, WANT)
+        wish = f"{_wish(plan, WANT)}\n목록 설명: {where}"
 
         def check(answer: Picks) -> str | None:
             numbers = [p.number for p in answer.picks]
@@ -435,7 +443,7 @@ class OrganizerAgent:
         )
         return [
             {
-                "interest_id": fresh[p.number - 1].id,
+                "interest_id": getattr(fresh[p.number - 1], "id", None),
                 "title": fresh[p.number - 1].title,
                 "place": fresh[p.number - 1].place,
                 "url": fresh[p.number - 1].source_url,
@@ -443,6 +451,41 @@ class OrganizerAgent:
                 "reason": p.reason,
             }
             for p in answer.picks
+        ]
+
+    def _nearby(self, plan: OrganizerPlan, titles: set[str]) -> list[dict]:
+        """음식관광 DB에서 옮겨 둔 서울 식당 중에 고른다. 가격과 주소는 LLM이 적지 않는다."""
+        near: dict[str, rules.Interest] = {}
+        with self.db() as session:
+            for p in store.find_places(
+                session, places.area_terms(plan.area), plan.budget_won
+            ):
+                # 이름이 같은 체인점은 가장 가까운 곳만 둔다
+                if p.name in titles or p.name in near or len(near) == MAX_LISTED:
+                    continue
+                menu = places.menu_line(p.menus, plan.budget_won)
+                near[p.name] = rules.Interest(
+                    sheet_key="",
+                    kind="restaurant",
+                    title=p.name,
+                    place=p.address,
+                    price_won=p.price_won,
+                    source_url=places.map_link(p.name, p.address),
+                    note=" / ".join(part for part in (menu, p.hours) if part),
+                )
+        if not near:
+            return []
+        found = self._choose(
+            plan,
+            list(near.values()),
+            where="위 동네 안이거나 가까운 곳. 카페나 술집보다 밥집을 고른다",
+        )
+        return [
+            {
+                **c,
+                "reason": f"{c['reason']} [{near[c['title']].note}] ({FOOD_DB})",
+            }
+            for c in found
         ]
 
     def _search(self, plan: OrganizerPlan, titles: set[str]) -> list[dict]:
@@ -470,6 +513,8 @@ class OrganizerAgent:
             if not url and plan.kind == "gift":
                 url = rules.shop_link(title)
             price = f" · 약 {f.price_won:,}원" if f.price_won else ""
+            if plan.budget_won and f.price_won is None:  # 예산 안인지 모른다
+                price = " · 가격 미확인"
             found.append(
                 {
                     "interest_id": None,
@@ -500,6 +545,10 @@ class OrganizerAgent:
         for n, c in enumerate(found, start=1):
             where = f" ({c['place']})" if c["place"] else ""
             lines.append(f"{n}. {c['title']}{where} - {c['reason']} {c['url']}".strip())
+        if any(FOOD_DB in c["reason"] for c in found):
+            lines.append(
+                "가격과 영업 여부는 달라졌을 수 있어요. 가기 전에 확인해 주세요"
+            )
         return ApprovalCard(
             title=f"추천이에요 · {state['event_title'] or '빈 주말'}",
             summary=lines,

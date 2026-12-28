@@ -4,7 +4,7 @@ from datetime import date, datetime
 from uuid import UUID
 
 from sqlalchemy import CheckConstraint, ForeignKey, Text, UniqueConstraint, text
-from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from globee.core.db import Base
@@ -71,6 +71,21 @@ class WorkoutSessionItem(Base):
     reps: Mapped[int | None]
     weight_kg: Mapped[float | None]  # 맨몸 운동은 비운다
     minutes: Mapped[int | None]  # 유산소
+
+
+class WorkoutQuestion(Base):
+    """기록에서 빠진 것을 묻는 질문. 기록 하나에 한 번만 묻는다."""
+
+    __tablename__ = "workout_questions"
+    __table_args__ = (CheckConstraint("status in ('open', 'answered', 'skipped')"),)
+
+    log_id: Mapped[UUID] = mapped_column(
+        ForeignKey("workout_logs.id"), primary_key=True
+    )
+    installation_id: Mapped[UUID] = mapped_column(ForeignKey("agent_installations.id"))
+    items: Mapped[list[dict]] = mapped_column(JSONB)  # 나눈 운동 목록. 원문은 없다
+    asked_on: Mapped[date]  # 물어본 날 (서울 날짜)
+    status: Mapped[str] = mapped_column(server_default=text("'open'"))
 
 
 class WorkoutBodyMetric(Base):

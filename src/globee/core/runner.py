@@ -19,9 +19,11 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from sqlalchemy.orm import Session
 
 from globee.core import outbox, store
+from globee.core.affinity import SEOUL, score
 from globee.core.contract import (
     Action,
     Agent,
+    AgentConfig,
     ApprovalCard,
     Asks,
     Handoff,
@@ -40,7 +42,7 @@ from globee.core.errors import (
     ResultUnknownError,
 )
 from globee.core.log import current_run
-from globee.core.models import Run
+from globee.core.models import AgentInstallation, Run
 from globee.core.states import InvalidTransition, RunStatus, is_final
 from globee.core.toolcalls import (
     collect_calls,
@@ -204,6 +206,8 @@ class Runner:
                 if config:
                     row.config = checked
             if enabled is not None:
+                if enabled and not row.enabled:
+                    row.reenabled_at = datetime.now(SEOUL)
                 row.enabled = enabled
             session.flush()
 
@@ -303,12 +307,71 @@ class Runner:
         agent, ctx = self._load(installation_id)
         return agent.questions(ctx) if isinstance(agent, Asks) else []
 
+    def home(self, workspace_id: UUID) -> dict:
+        """글로브의 할 일과 최근 기록. 원문과 카드 내용은 넣지 않는다.
+
+        한 요정이 실패해도 나머지는 담고, 실패한 요정 이름은 unavailable에 적는다.
+        """
+        with self.db() as session:
+            rows = store.list_installations(session, workspace_id)
+            approvals = store.list_runs(session, workspace_id, S.WAITING_APPROVAL)
+            failed_runs = store.list_unresolved_runs(session, workspace_id)
+            # 기록 카드가 없는 요정은 실행 목록으로 보여 준다. 무엇을 했는지는 모른다
+            recent = [
+                {
+                    "agent": run["agent"],
+                    "at": run["created_at"],
+                    "what": None,
+                    "result": run["status"],
+                }
+                for row in rows
+                if not hasattr(self.agents.get(row.agent), "records")
+                for run in store.list_runs(session, workspace_id, agent=row.agent)
+            ]
+        records, unavailable = self.records(workspace_id)
+        recent += [
+            {
+                "agent": r["agent"],
+                "at": r["at"],
+                "what": r["title"],
+                "result": r["status"],
+            }
+            for r in records
+        ]
+        recent.sort(key=lambda one: one["at"], reverse=True)
+
+        questions = []
+        for row in rows:
+            if not row.enabled or row.agent not in self.agents:
+                continue
+            try:
+                questions += [
+                    {"agent": row.agent, "id": q.id, "title": q.title}
+                    for q in self.questions(row.id)
+                ]
+            except Exception as error:  # 질문 내용이 섞일 수 있어 종류만 남긴다
+                log.error("질문 읽기 실패: %s (%s)", row.agent, type(error).__name__)
+                unavailable.append(row.agent)
+        return {
+            "todo": {
+                "approvals": approvals,
+                "questions": questions,
+                "failed": failed_runs,
+            },
+            "recent": recent[:10],
+            "unavailable": sorted(set(unavailable)),
+        }
+
     def overview(self, installation_id: UUID) -> list[str]:
         agent, ctx = self._load(installation_id)
         return agent.overview(ctx) if isinstance(agent, Asks) else []
 
     def run_pending(
-        self, installation_id: UUID, failed: list | None = None
+        self,
+        installation_id: UUID,
+        failed: list | None = None,
+        *,
+        scheduled: bool = False,
     ) -> list[UUID]:
         """처리할 대상을 모아 하나씩 실행한다. 이미 처리한 일은 다시 하지 않는다.
 
@@ -316,7 +379,12 @@ class Runner:
         """
         agent, ctx = self._load(installation_id)
         started: list[UUID] = []
-        for item in agent.collect(ctx):
+        collect = (
+            getattr(agent, "collect_scheduled", agent.collect)
+            if scheduled
+            else agent.collect
+        )
+        for item in collect(ctx):
             try:
                 started.append(self._start(agent, ctx, item, failed))
             except Exception as error:
@@ -324,6 +392,31 @@ class Runner:
                     failed.append(item)
                 log.error("실행 시작 실패: %s (%s)", agent.name, type(error).__name__)
         return started
+
+    def run_requested(self, installation_id: UUID) -> tuple[S, bool]:
+        """사용자 요청으로 한 건을 실행한다. 이미 있으면 그 상태를 돌려준다."""
+        agent, ctx = self._load(installation_id)
+        collect = getattr(agent, "collect_requested", None)
+        if collect is None:
+            raise InvalidInput("바로 요청할 수 없는 에이전트예요")
+        item = collect(ctx)
+        with self.db() as session:
+            if store.waiting_runs(session, installation_id):
+                return S.WAITING_APPROVAL, True
+            latest = store.find_latest_run(
+                session, installation_id, agent.business_key(item)
+            )
+            if latest is not None:
+                if latest.status != S.SKIPPED or latest.attempt > 1:
+                    return S(latest.status), True
+                # 정기 실행에서 건너뛴 날에도 한 번은 수동으로 요청할 수 있다.
+                item = {**item, "attempt": latest.attempt + 1}
+        run_id = self._start(agent, ctx, item)
+        with self.db() as session:
+            run = store.get_run(session, run_id)
+            if run is None:
+                raise InvalidInput("운동 제안 실행을 찾지 못했어요")
+            return S(run.status), False
 
     def card(self, run_id: UUID) -> dict:
         """승인을 기다리는 실행의 승인 카드."""
@@ -368,9 +461,59 @@ class Runner:
             actor = "core" if decision == "expired" else by
             store.set_status(session, run_id, S.WAITING_APPROVAL, new, actor=actor)
 
+        if decision != "expired":  # 승인과 거절의 점수는 같다
+            self._earn_answer(run.installation_id, run_id)
         if new != S.EXECUTING:
             return new  # 그래프를 이어서 돌리지 않으므로 외부는 바뀌지 않는다
         return self._resume(agent, graph, config, run_id, choice, journal)
+
+    def _earn_answer(self, installation_id: UUID, run_id: UUID) -> None:
+        try:  # 결정은 이미 저장했다. 여기서 실패하면 실행이 EXECUTING에 멈춘다
+            with self.db() as session:
+                row = store.get_installation(session, installation_id)
+            if row and getattr(self.agents.get(row.agent), "earns_on_decision", False):
+                self._earn(installation_id, "answer", f"answer:{run_id}")
+        except Exception as error:
+            log.error("친밀도를 올리지 못했습니다 (%s)", type(error).__name__)
+
+    def affinity_rule(self, installation: AgentInstallation) -> AgentConfig:
+        """이 설치의 친밀도 설정. 저장한 설정이 틀리면 그 에이전트의 기본값."""
+        model = getattr(
+            self.agents.get(installation.agent), "config_model", AgentConfig
+        )
+        for values in (installation.config, {}):
+            try:
+                loaded = model(**values)
+            except Exception as error:
+                log.warning("설정을 읽지 못함 (%s)", type(error).__name__)
+                continue
+            if isinstance(loaded, AgentConfig):
+                return loaded
+        return AgentConfig()
+
+    def _earn(self, installation_id: UUID, reason: str, key: str) -> None:
+        try:
+            with self.db() as session:
+                row = store.get_installation(session, installation_id)
+                assert row is not None  # 접수하거나 실행 중인 설치다
+                points = self.affinity_rule(row).affinity_points
+                store.add_affinity(session, installation_id, reason, key, points)
+        except Exception as error:  # 점수 때문에 하던 일이 실패하면 안 된다
+            log.error("친밀도를 올리지 못했습니다 (%s)", type(error).__name__)
+
+    def affinity(self, installation: AgentInstallation) -> dict:
+        """지금 점수와 마지막 활동 시각."""
+        with self.db() as session:
+            events = store.list_affinity(session, installation.id)
+        rule = self.affinity_rule(installation)
+        decay = (
+            (rule.affinity_first_day, rule.affinity_first_loss),
+            (rule.affinity_second_day, rule.affinity_second_loss),
+        )
+        return {
+            "score": score(events, datetime.now(SEOUL), decay),
+            "last_active_at": events[-1][0] if events else None,
+        }
 
     def retry(self, run_id: UUID) -> UUID:
         """끝난 실행의 일을 다음 attempt로 다시 실행한다. 승인도 새로 받는다.
@@ -418,7 +561,7 @@ class Runner:
             installations = store.find_enabled_installations(session, name)
         for installation_id in installations:
             try:
-                self.run_pending(installation_id)
+                self.run_pending(installation_id, scheduled=True)
             except Exception as error:
                 log.error("정기 실행 실패: %s (%s)", name, type(error).__name__)
         cleanup = getattr(self.agents.get(name), "cleanup", None)
@@ -567,6 +710,7 @@ class Runner:
             send=lambda name, payload: self._send(row.workspace_id, name, payload),
             handoff_targets=partial(self._handoff_targets, installation_id),
             forget=partial(self._forget, installation_id),
+            earn=partial(self._earn, installation_id),
         )
         return agent, ctx
 

@@ -4,7 +4,7 @@
 
 ```text
 정리 요정 ──(확정된 계획을 맡김)──▶ 캘린더 요정 ──승인──▶ Google Calendar + Discord 카드
-   ▲ 추천: 모임 식사·빈 주말은 구글시트 먼저, 없으면 웹 검색 / 선물은 웹 검색만
+   ▲ 추천: 모임 식사·빈 주말은 구글시트 먼저(식사는 다음에 음식관광 DB), 없으면 웹 검색 / 선물은 웹 검색만
 냉장고 요정 ──승인──▶ 재고 DB, Discord 레시피 카드
    ▲ 영수증, 구글시트의 레시피
 
@@ -26,11 +26,13 @@
 
 | 파일 | 역할 | 들어 있는 것 |
 | --- | --- | --- |
-| `__init__.py` | 요정 본체 | 10일 뒤 확인, 질문과 답, 추천, 캘린더 요정에게 맡기기 |
+| `__init__.py` | 요정 본체 | 앞으로 10일 확인, 질문과 답, 추천, 캘린더 요정에게 맡기기 |
 | `rules.py` | 판단 규칙 | 시트 읽는 법, 종류·예산 맞추기, 금액과 시간 읽기, 확인할 날짜 |
 | `schema.py` | LLM 지시문과 답 형식 | 일정 분류, 목록에서 고르기, 집에서 할 활동 제안 |
 | `store.py` | DB 읽기·쓰기 | 관심 목록, 계획, 후보 |
-| `models.py`, `sql/001_organizer.sql`, `sql/002_interest_note.sql` | 테이블 | `organizer_interests`, `organizer_plans`, `organizer_candidates` |
+| `models.py`, `sql/001_organizer.sql`, `sql/002_interest_note.sql`, `sql/003_places.sql` | 테이블 | `organizer_interests`, `organizer_plans`, `organizer_candidates`, `organizer_places`, `organizer_landmarks` |
+| `places.py` | 음식관광 DB 식당을 고르는 규칙 | 받은 자료 정리, 동네 이름 풀기, 거리, 밥집 거르기 |
+| `__main__.py` | 식당 자료 새로 받기 | 전체를 받아 `organizer_places`에 저장 |
 
 ## 냉장고 요정 `src/globee/agents/fridge/`
 
