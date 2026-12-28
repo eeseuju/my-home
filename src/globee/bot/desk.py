@@ -279,6 +279,26 @@ class Desk:
                 return nothing
         return "접수했어요. 잠시 뒤 카드가 올라와요"
 
+    def recommend_workout(self) -> str:
+        installation = self.installations().get("workout")
+        if installation is None:
+            return "이 글로브에 핏 글로비를 먼저 설치하고 켜 주세요."
+        self.runner.expire_approvals()
+        status, existing = self.runner.run_requested(installation)
+        if status == RunStatus.WAITING_APPROVAL:
+            if existing:
+                return "이미 승인 대기 중인 운동 제안이 있어요. 채널의 카드를 확인해 주세요."
+            return "추천을 준비했어요. 채널에 승인 카드를 올릴게요."
+        if status == RunStatus.SKIPPED:
+            return "오늘이나 내일 운동할 수 있는 빈 시간을 찾지 못했어요."
+        if status in (RunStatus.SUCCEEDED, RunStatus.REJECTED, RunStatus.EXPIRED):
+            return "오늘의 운동 제안은 이미 처리했어요."
+        if status == RunStatus.MANUAL_REQUIRED:
+            return "이전 제안의 결과를 먼저 확인해 주세요."
+        if status == RunStatus.FAILED:
+            return "지금은 운동을 추천하지 못했어요."
+        return "운동 제안을 처리 중이에요. 잠시 뒤 다시 확인해 주세요."
+
     def _runs(self, installation: UUID) -> dict[UUID, tuple[str, list[str]]]:
         with self.db() as session:
             rows = session.execute(

@@ -335,6 +335,12 @@ def add_commands(bot: Bot) -> None:
         payload = {"kind": "text", "text": 내용}
         await run(interaction, bot.desk.submit, "calendar", payload)
 
+    @bot.tree.command(
+        name="루틴추천", description="핏 글로비에게 운동 루틴을 추천받아요"
+    )
+    async def recommend_workout(interaction: discord.Interaction) -> None:
+        await run(interaction, bot.desk.recommend_workout)
+
     @bot.tree.command(name="저녁", description="있는 재료로 저녁 메뉴를 정해요")
     async def cook(interaction: discord.Interaction) -> None:
         await run(interaction, bot.desk.submit, "fridge", {"cook": True})
