@@ -3,8 +3,15 @@
 from datetime import date, datetime
 from uuid import UUID
 
-from sqlalchemy import CheckConstraint, ForeignKey, Text, UniqueConstraint, text
-from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    ForeignKey,
+    Text,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from globee.core.db import Base
@@ -33,6 +40,33 @@ class OrganizerInterest(Base):
     source_url: Mapped[str] = mapped_column(server_default=EMPTY)
     synced_at: Mapped[datetime] = mapped_column(server_default=NOW)
     note: Mapped[str] = mapped_column(server_default=EMPTY)
+
+
+class OrganizerPlace(Base):
+    """음식관광 DB에서 옮겨 둔 서울 식당."""
+
+    __tablename__ = "organizer_places"
+    __table_args__ = (CheckConstraint("price_won > 0"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    name: Mapped[str]
+    address: Mapped[str]
+    lot_address: Mapped[str] = mapped_column(server_default=EMPTY)
+    lat: Mapped[float]
+    lon: Mapped[float]
+    category: Mapped[str] = mapped_column(server_default=EMPTY)
+    hours: Mapped[str] = mapped_column(server_default=EMPTY)
+    menus: Mapped[list[dict]] = mapped_column(JSONB)
+    price_won: Mapped[int]
+    fetched_at: Mapped[datetime] = mapped_column(server_default=NOW)
+
+
+class OrganizerLandmark(Base):
+    __tablename__ = "organizer_landmarks"
+
+    name: Mapped[str] = mapped_column(primary_key=True)
+    lat: Mapped[float]
+    lon: Mapped[float]
 
 
 class OrganizerPlan(Base):
