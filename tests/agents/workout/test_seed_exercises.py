@@ -1,9 +1,12 @@
 """wger 응답을 사전으로 옮기는지. 응답은 지어낸 것이고 wger를 부르지 않는다."""
 
+import json
+from contextlib import nullcontext
+
 from sqlalchemy import select
 
 from globee.agents.workout.models import WorkoutExercise
-from globee.agents.workout.seed_exercises import fetch, read_exercise, save
+from globee.agents.workout.seed_exercises import fetch, main, read_exercise, save
 
 
 def wger(number, name, category=11, language=2):
@@ -58,3 +61,35 @@ def test_saving_again_updates(session):
     )
     assert (row.name_en, row.category) == ("Squats", "하체")
     assert row.aliases_ko == ["스쿼트"]
+
+
+def test_offline_seed_command_can_initialize_all_parts_twice(
+    session, tmp_path, monkeypatch
+):
+    sample = tmp_path / "exerciseinfo.json"
+    sample.write_text(
+        json.dumps(
+            {
+                "results": [
+                    wger(1, "Bench Press"),
+                    wger(2, "Squats", category=9),
+                    wger(3, "Run - Treadmill", category=15),
+                    wger(4, "Plank", category=10),
+                ]
+            }
+        )
+    )
+    monkeypatch.setattr(
+        "globee.agents.workout.seed_exercises.transaction", lambda: nullcontext(session)
+    )
+
+    main(["--file", str(sample)])
+    main(["--file", str(sample)])
+
+    assert set(session.scalars(select(WorkoutExercise.category))) == {
+        "상체",
+        "하체",
+        "유산소",
+        "코어",
+    }
+    assert len(session.scalars(select(WorkoutExercise)).all()) == 4
