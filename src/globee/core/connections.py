@@ -18,7 +18,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from globee.core.errors import LookupUnavailable, RejectedError
+from globee.core.errors import InvalidInput, LookupUnavailable, RejectedError
 from globee.core.models import Connection, Workspace
 
 Database = Callable[[], AbstractContextManager[Session]]
@@ -80,6 +80,8 @@ def lookup(service: str) -> str | None:
 
 def save(session: Session, workspace_id: UUID, service: str, value: str) -> None:
     """연결을 암호화해 넣거나 바꾼다. 누구의 글로브인지는 부르는 쪽이 확인한다."""
+    if not value.strip():  # 빈 값은 adapters가 '연결 없음'으로 보고 주인의 .env를 쓴다
+        raise InvalidInput("연결할 값이 비어 있어요")
     secret = _fernet().encrypt(value.encode()).decode()
     session.execute(
         insert(Connection)

@@ -3,6 +3,7 @@
 from contextlib import nullcontext
 from datetime import datetime
 from threading import get_ident
+from uuid import uuid4
 
 import pytest
 from cryptography.fernet import Fernet
@@ -15,7 +16,7 @@ from globee.adapters.todoist import open_todoist
 from globee.core import connections, store
 from globee.core.connections import ConnectionMissing, in_globe, lookup
 from globee.core.contract import Step
-from globee.core.errors import RejectedError
+from globee.core.errors import InvalidInput, RejectedError
 from globee.core.models import AgentInstallation, Connection, Workspace
 from globee.core.outbox import SEOUL
 from globee.core.runner import Runner
@@ -251,3 +252,10 @@ def test_every_call_into_an_agent_knows_the_globe(session, db, owner, linked, ex
 
 def _waiting(session, installation):
     return store.waiting_runs(session, installation)[0]
+
+
+@pytest.mark.parametrize("value", ["", "  \n"])
+def test_blank_value_is_not_saved(session, value):
+    with pytest.raises(InvalidInput):
+        connections.save(session, uuid4(), "todoist", value)
+    assert session.scalar(select(Connection)) is None
