@@ -11,7 +11,7 @@ from globee.core.auth import fixed_token, keycloak
 from globee.core.db import open_checkpointer
 from globee.core.log import setup_logging
 from globee.core.runner import Runner
-from globee.install import OWNER, bot_agents, starter_agents
+from globee.install import FIRST_GLOBE, OWNER, bot_agents, starter_agents
 from globee.web.workout import router as workout_pages
 
 setup_logging()
@@ -45,6 +45,7 @@ app = create_app(
     login_url=issuer,
     starter=starter_agents(),
     auto_create=os.environ.get("AUTO_CREATE_GLOBE") == "1",
+    first=FIRST_GLOBE,
 )
 
 app.include_router(workout_pages)

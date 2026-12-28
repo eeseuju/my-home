@@ -228,3 +228,13 @@ def test_model_name_is_used(client, session, db, monkeypatch):
         llm.extract("지시", "글", Probe)
     assert sent == ["gpt-next"]
     assert change(client, llm_model="").json()["llm_model"]["value"] == "env-model"
+
+
+def test_first_agents_are_the_default_but_all_can_be_chosen(client):
+    boss = client("boss", first=("other",))
+    shown = boss.get("/admin/settings").json()["starter_agents"]
+    assert (shown["value"], shown["default"], shown["choices"]) == (
+        ["other"],
+        ["other"],
+        list(STARTER),
+    )
