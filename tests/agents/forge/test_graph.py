@@ -648,5 +648,8 @@ def test_affinity_once_per_submission_and_never_drops(session, db, install):
     events = session.query(AffinityEvent).filter_by(reason="write").all()
     assert len(events) == 2
     assert not any(RAW_MARKER in event.dedup_key for event in events)
-    config = agent.config_model()
-    assert (config.affinity_first_loss, config.affinity_second_loss) == (0, 0)
+    for config in (
+        agent.config_model(),
+        agent.config_model(affinity_first_loss=5, affinity_second_loss=10),  # 켜도 0
+    ):
+        assert (config.affinity_first_loss, config.affinity_second_loss) == (0, 0)

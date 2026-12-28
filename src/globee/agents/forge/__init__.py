@@ -28,7 +28,6 @@ from globee.core.contract import (
     Action,
     AgentConfig,
     ApprovalCard,
-    DayLoss,
     PlatformContext,
     Question,
     Record,
@@ -52,9 +51,11 @@ class ForgeConfig(AgentConfig):
     humor: Literal["gentle", "off"] = "gentle"
     report_days: int = Field(default=7, ge=1, le=30)
     todo_title_mode: Literal["action", "neutral"] = "action"
-    # 힘들지 않아 안 쓴 날에 벌을 주지 않는다
-    affinity_first_loss: DayLoss = 0
-    affinity_second_loss: DayLoss = 0
+
+    @field_validator("affinity_first_loss", "affinity_second_loss")
+    @classmethod
+    def _never_drops(cls, value: int) -> int:
+        return 0  # 안 쓴 날에 벌을 주지 않는다. 주인이나 관리자가 감점을 켜도 같다
 
     @field_validator("window")
     @classmethod
