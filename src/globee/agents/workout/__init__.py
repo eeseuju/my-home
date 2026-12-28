@@ -304,6 +304,9 @@ class WorkoutAgent:
     def collect_scheduled(self, ctx: PlatformContext) -> list[dict]:
         return [*self.collect(ctx), {"proposal_day": self.today().isoformat()}]
 
+    def collect_requested(self, ctx: PlatformContext) -> dict:
+        return {"proposal_day": self.today().isoformat(), "requested": True}
+
     def business_key(self, item: dict) -> str:
         if "proposal_day" in item:
             return f"proposal:{item['proposal_day']}"
@@ -317,7 +320,9 @@ class WorkoutAgent:
         def plan(state: WorkoutState) -> dict:
             return {
                 "plan": self._proposal(
-                    ctx, date.fromisoformat(state["item"]["proposal_day"])
+                    ctx,
+                    date.fromisoformat(state["item"]["proposal_day"]),
+                    requested=state["item"].get("requested", False),
                 )
             }
 
@@ -406,7 +411,9 @@ class WorkoutAgent:
                 )
             session.flush()
 
-    def _proposal(self, ctx: PlatformContext, day: date) -> dict | None:
+    def _proposal(
+        self, ctx: PlatformContext, day: date, *, requested: bool = False
+    ) -> dict | None:
         config: WorkoutConfig = ctx.config
         mine = UUID(ctx.installation_id)
         now = self.now().astimezone(SEOUL)
@@ -428,7 +435,7 @@ class WorkoutAgent:
                 config.weekly_goal,
                 started_on,
             )
-            if nudge == rules.Nudge.NONE:
+            if not requested and nudge == rules.Nudge.NONE:
                 return None
             part = rules.pick_part(
                 day, history, config.split, start=rules.week_start(day, started_on)
@@ -457,6 +464,9 @@ class WorkoutAgent:
             if nudge == rules.Nudge.GAP
             else "이번 주 운동 목표까지 남은 날이 얼마 없어요."
         )
+
+        if requested:
+            reason = "요청하신 운동 루틴이에요."
 
         def variation(length: int, finish: datetime) -> dict:
             title = f"[운동] {part} {length}분"
