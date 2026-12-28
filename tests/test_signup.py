@@ -6,6 +6,7 @@ from threading import Thread
 
 import pytest
 import requests
+from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -37,7 +38,7 @@ OWNER_ENV = {
     "GOOGLE_SHEET_ID": "owner-sheet",
     "TODOIST_TOKEN": "owner-todoist",
     "DISCORD_WEBHOOK_FRIDGE": "https://discord.com/api/webhooks/1/owner",
-    "FORGE_ENCRYPTION_KEY": "Zm9yZ2Uta2V5LWZvci10ZXN0cy1vbmx5LTMyYnl0ZXM=",
+    "FORGE_ENCRYPTION_KEY": Fernet.generate_key().decode(),
     "FORGE_HMAC_KEY": "h" * 32,
 }
 
