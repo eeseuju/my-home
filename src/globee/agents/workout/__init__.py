@@ -18,6 +18,7 @@ from globee.adapters.google_calendar import GoogleCalendar, open_calendar
 from globee.adapters.llm import OpenAILLM, open_llm
 from globee.adapters.open_meteo import OpenMeteo, open_meteo
 from globee.agents.workout import followup, proposal, rules
+from globee.agents.workout.body import BodyMetrics
 from globee.agents.workout.catalog import CURATED_EXERCISES
 from globee.agents.workout.config import WorkoutConfig
 from globee.agents.workout.models import (
@@ -54,6 +55,7 @@ def seoul_today() -> date:
 
 
 class WorkoutAgent:
+    body_metrics = BodyMetrics()
     name = "workout"
     title = "핏 글로비"
     schedule: str | None = "30 6 * * *"  # 매일 06:30
