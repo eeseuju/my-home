@@ -227,9 +227,9 @@ def test_command_choices_come_from_agents(prompt):
         }
 
     assert asyncio.run(go()) == {
-        "현황": {"calendar", "organizer", "fridge"},
+        "현황": {"calendar", "organizer", "fridge", "workout"},
         "쓰기": {"calendar", "fridge", "dog", "forge"},
-        "기록": {"calendar", "organizer", "fridge", "dog", "forge"},
+        "기록": {"calendar", "organizer", "fridge", "dog", "forge", "workout"},
     }
 
 
