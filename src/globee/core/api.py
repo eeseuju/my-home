@@ -4,10 +4,11 @@ import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
+from datetime import date
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import (
@@ -292,6 +293,43 @@ def create_app(
     def view(ws: UUID, name: str, me: User, request: Request) -> dict:
         installation = find_installation(ws, name, me)
         return runner.view(installation.id, dict(request.query_params))
+
+    def body_metrics(ws: UUID, me: str):
+        installation = find_installation(ws, "workout", me)
+        service = getattr(runner.agents.get("workout"), "body_metrics", None)
+        if service is None:
+            raise ApiError(404, "NOT_FOUND", "몸 기록을 지원하지 않아요")
+        return installation.id, service
+
+    @app.put("/workspaces/{ws}/agents/workout/body-metrics/{day}")
+    def save_body_metric(
+        ws: UUID, day: date, payload: dict, me: User, response: Response
+    ) -> dict:
+        installation, service = body_metrics(ws, me)
+        response.headers["Cache-Control"] = "no-store"
+        with runner.db() as session:
+            return service.save(session, installation, day, payload)
+
+    @app.get("/workspaces/{ws}/agents/workout/body-metrics")
+    def list_body_metrics(ws: UUID, me: User, response: Response) -> list[dict]:
+        installation, service = body_metrics(ws, me)
+        response.headers["Cache-Control"] = "no-store"
+        with runner.db() as session:
+            return service.list(session, installation)
+
+    @app.delete("/workspaces/{ws}/agents/workout/body-metrics/{day}", status_code=204)
+    def delete_body_metric(ws: UUID, day: date, me: User) -> Response:
+        installation, service = body_metrics(ws, me)
+        with runner.db() as session:
+            service.delete(session, installation, day)
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+    @app.get("/workspaces/{ws}/agents/workout/body-report")
+    def body_report(ws: UUID, me: User, response: Response) -> dict:
+        installation, service = body_metrics(ws, me)
+        response.headers["Cache-Control"] = "no-store"
+        with runner.db() as session:
+            return service.report(session, installation)
 
     @app.post("/workspaces/{ws}/agents/{name}/trigger", status_code=202)
     def trigger(ws: UUID, name: str, payload: dict, me: User) -> dict:

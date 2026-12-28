@@ -9,6 +9,7 @@ from sqlalchemy import select
 from globee.adapters.open_meteo import SlotForecast
 from globee.agents.workout import WorkoutAgent
 from globee.agents.workout.models import WorkoutExercise, WorkoutLog, WorkoutSessionItem
+from globee.bot.desk import Desk
 from globee.core.errors import LookupUnavailable, RejectedError, ResultUnknownError
 from globee.core.models import AgentInstallation, Approval, Outbox, Run
 from globee.core.runner import Runner
@@ -317,3 +318,37 @@ def test_pending_legacy_light_choice_can_still_be_approved(
     assert runner.decide(run_id, True, "user-1", choice="가볍게") == S.SUCCEEDED
     [event] = calendar.made.values()
     assert event["title"] == "[운동] 상체 30분"
+
+
+@pytest.mark.parametrize(("button", "written"), [(0, 1), (1, 1), (2, 0)])
+def test_discord_manual_proposal_reuses_approval_flow(
+    workout, session, button, written
+):
+    runner, installation, calendar, discord = workout
+    row = session.get(AgentInstallation, installation)
+    row.installed_at = NOW
+    session.flush()
+    desk = Desk(runner, row.workspace_id, db=runner.db)
+
+    runner.run_scheduled("workout")
+    assert session.scalar(select(Run.status)) == S.SKIPPED
+    assert desk.recommend_workout() == "추천을 준비했어요. 채널에 승인 카드를 올릴게요."
+    assert "이미 승인 대기 중" in desk.recommend_workout()
+    [card] = desk.pending()
+    assert [choice["label"] for choice in card.buttons] == [
+        "캘린더에 추가",
+        "오늘은 가볍게",
+        "오늘은 패스",
+    ]
+    assert "요청하신 운동 루틴이에요." in card.lines
+    assert calendar.made == {}
+    assert discord.tries == 0
+
+    desk.mark_posted(card.id)
+    desk.answer(card.id, button, "discord:1")
+    desk.answer(card.id, button, "discord:1")
+    assert len(calendar.made) == len(discord.posts) == written
+    assert "이미 처리했어요" in desk.recommend_workout()
+    if written:
+        [event] = calendar.made.values()
+        assert ("30분" if button == 1 else "60분") in event["title"]
