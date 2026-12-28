@@ -110,3 +110,10 @@ def test_open_without_key(monkeypatch):
     monkeypatch.delenv("FOOD_RECIPE_KEY", raising=False)
     with pytest.raises(LookupUnavailable):
         open_food_recipes()
+
+
+@pytest.mark.parametrize("code", [None, 500])
+def test_code_that_is_not_text_is_rejected(code):
+    session = FakeSession((200, body(code)))
+    with pytest.raises(RejectedError, match="응답 형식"):
+        FoodRecipes(session, KEY).search("두부")

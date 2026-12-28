@@ -66,6 +66,8 @@ class FoodRecipes:
         try:
             body = response.json()[SERVICE]
             code = body["RESULT"]["CODE"]
+            if not isinstance(code, str):
+                raise TypeError
         except (ValueError, KeyError, TypeError):
             raise RejectedError("레시피 DB 응답 형식이 다릅니다") from None
         if code == NO_DATA:
