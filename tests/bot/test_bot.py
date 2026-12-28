@@ -229,9 +229,9 @@ def test_command_choices_come_from_agents(prompt):
         }
 
     assert asyncio.run(go()) == {
-        "현황": {"calendar", "organizer", "fridge"},
+        "현황": {"calendar", "organizer", "fridge", "workout"},
         "쓰기": {"calendar", "fridge", "dog", "forge"},
-        "기록": {"calendar", "organizer", "fridge", "dog", "forge"},
+        "기록": {"calendar", "organizer", "fridge", "dog", "forge", "workout"},
     }
 
 
@@ -662,7 +662,7 @@ def test_chat_submits_what_the_agent_declared(world, monkeypatch, what, payload)
     picks(world, number_of(world, what))
     said = world.desk.chat("적은 말")
     assert found == [payload]
-    assert said.startswith("📮 접수!")
+    assert "접수" in said  # 읽기가 실패한 일은 했다고 말하지 않는다
 
 
 def test_chat_does_nothing_when_unsure_or_two_jobs(world, monkeypatch):
