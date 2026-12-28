@@ -4,6 +4,7 @@ import logging
 import os
 
 from globee.adapters.discord import open_discord
+from globee.adapters.llm import open_llm
 from globee.adapters.tracing import start_tracing
 from globee.agents import AGENTS
 from globee.core.api import create_app
@@ -37,4 +38,4 @@ if issuer := os.environ.get("KEYCLOAK_ISSUER"):
 else:  # 로그인 서버 없이 개발할 때
     check_token = fixed_token(os.environ["API_TEST_TOKEN"], user=OWNER)
     log.info("로그인 방식: 시험용 토큰")
-app = create_app(runner, check_token, login_url=issuer)
+app = create_app(runner, check_token, login_url=issuer, llm=open_llm)

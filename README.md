@@ -99,7 +99,7 @@
 
 | 단계 | 에이전트 | 코드 이름 | 담당 | 실행 시점 | 외부 도구 |
 | --- | --- | --- | --- | --- | --- |
-| 1 | 전세사기탐지 | `dog` | 이승주 | 매물 접수 후 5분 스케줄 | 공공데이터(읽기), Google Calendar, Todoist |
+| 1 | 전세사기탐지 | `dog` | 이승주 | 매물 접수 즉시(남은 것은 5분 스케줄) | 공공데이터(읽기), Google Calendar, Todoist |
 | 1 | [운동 에이전트](src/globee/agents/workout/README.md) | `workout` | 이명지 | 매일 06:30 | Open-Meteo(읽기), Google Calendar, 메신저(시험: Discord) |
 | 1 | 냉장고지킴이 | `fridge` | 원정린 | 18:00쯤 레시피 제안, 유통기한 임박 | 미정 |
 | 2 | 모임코스매니저 | 미정 | 원정린 | 미정 | 미정 |
@@ -307,6 +307,8 @@ uv run --env-file .env python -m globee.demo "매물 글"
 
 같은 글을 다시 넣으면 이미 처리한 업무라서 새 실행을 만들지 않습니다. 실패(`FAILED`)로 끝난 글만 다시 실행합니다.
 
+같은 글을 다시 넣으면 응답의 `existing`에 그때의 검사(`run_id`, `status`, `checked_at`, `result`)를 알려 주고 새로 검사하지 않습니다(실패·만료는 새로 검사). 성공한 매물을 다시 검사하면 승인 카드 없이 새 결과만 남기고(`status`는 `SKIPPED`) 일정·할 일은 만들지 않습니다. 거절한 매물은 승인 카드가 다시 나옵니다. 성공·거절한 매물은 같은 주소에 `{"listing": "<매물 번호>", "action": "recheck"}`를 보내 다시 검사합니다.
+
 넣은 글은 API의 `POST /workspaces/{ws}/agents/dog/trigger`에 `{"listing": "<매물 번호>", "action": "delete"}`를 보내 지웁니다. 매물 번호는 글을 넣을 때의 응답(`accepted_id`)이나 기록 카드의 `id`입니다. 접수한 글, 질문, 검사 결과가 함께 지워집니다. 승인 카드, 캘린더 일정, Todoist 할 일은 남습니다. 끝난 실행의 멈춘 지점 자료(checkpoint)도 바로 지웁니다. 사람이 확인해야 하는 `MANUAL_REQUIRED` 실행의 자료는 남고, 실행 기록과 감사로그도 남습니다. 지우지 않은 글의 자료는 실행이 끝나고 7일 뒤에 지웁니다.
 
 ### 동네 시세 보기
@@ -392,12 +394,22 @@ uv run --env-file .env uvicorn globee.main:app
 | `GET /workspaces/{ws}/overview` | 내가 할 일(승인, 질문, 실패), 요정 상태, 간식, 최근 기록 10개 |
 | `GET /workspaces/{ws}/agents/{name}/overview` | 그 요정의 현황 글(Discord `/현황`과 같음) |
 | `GET /workspaces/{ws}/records` | 에이전트들의 기록 카드, 최신순 |
+| `POST /workspaces/{ws}/chat` | 말로 시키기(`text` 4000자). 아래 참고 |
 | `GET /runs/{run_id}` | 실행 상세와 감사로그 |
 | `POST /runs/{run_id}/retry` | 실패·되돌림·만료로 끝난 실행을 다시 실행 (승인도 새로) |
 | `GET /approvals/{run_id}` | 승인 카드 |
 | `POST /approvals/{run_id}/decision` | 승인·거절, 선택값(`choice`) |
 
 토큰이 없거나 틀리면 401, 내 글로브가 아니면 403, 이미 결정된 승인은 409를 돌려줍니다.
+
+말로 시키기는 적은 글이 어느 요정의 일인지 LLM이 고릅니다.
+
+```json
+POST /workspaces/{ws}/chat   {"text": "저녁 뭐 먹지"}
+{"status": "accepted", "agent": "fridge", "job": "저녁 메뉴 정하기", "accepted_id": "…"}
+```
+
+`status`는 `accepted`(접수함), `sleeping`(그 요정이 꺼져 있어 접수하지 않음. `PATCH`로 켠 뒤 다시 보냅니다), `none`(시킨 말이 아니거나 애매함), `several`(두 가지 이상)입니다. `none`과 `several`은 `agent`, `job`, `accepted_id`가 `null`입니다. `accepted`인데 같은 매물 글이면 `trigger`처럼 `existing`도 함께 옵니다. LLM을 부를 수 없으면 503(`CHAT_UNAVAILABLE`), 요정이 글을 거절하면 422입니다.
 
 ### 웹 화면
 

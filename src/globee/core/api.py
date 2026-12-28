@@ -4,7 +4,7 @@ import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Request
@@ -21,6 +21,7 @@ from sqlalchemy.exc import DataError
 from globee.core import store
 from globee.core.affinity import MAX_SCORE
 from globee.core.auth import CheckToken, LoginUnavailable
+from globee.core.chat import MAX_CHAT, SEVERAL, Choice, choose
 from globee.core.errors import InvalidInput
 from globee.core.models import AgentInstallation, Memo, Run
 from globee.core.runner import (
@@ -83,6 +84,15 @@ class NewMemo(BaseModel):
     scope: Scope = "team"
 
 
+class ChatText(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_CHAT),
+    ]
+
+
 def _show_memo(memo: Memo) -> dict:
     """화면이 쓰는 모양. at은 밀리초다."""
     at = int(memo.created_at.timestamp() * 1000)
@@ -109,9 +119,15 @@ def _sent_token(login_url: str | None) -> Callable[..., object]:
 
 
 def create_app(
-    runner: Runner, check_token: CheckToken, login_url: str | None = None
+    runner: Runner,
+    check_token: CheckToken,
+    login_url: str | None = None,
+    llm: Callable[[], Any] | None = None,
 ) -> FastAPI:
-    """login_url은 Keycloak realm 주소. /docs의 로그인 화면에만 쓴다."""
+    """login_url은 Keycloak realm 주소. /docs의 로그인 화면에만 쓴다.
+
+    llm은 말로 시키기에 쓸 LLM을 여는 함수. 없으면 그 주소는 503이다.
+    """
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -285,8 +301,47 @@ def create_app(
 
     @app.post("/workspaces/{ws}/agents/{name}/trigger", status_code=202)
     def trigger(ws: UUID, name: str, payload: dict, me: User) -> dict:
-        accepted_id = runner.submit(find_installation(ws, name, me).id, payload)
-        return {"accepted_id": accepted_id}
+        installation = find_installation(ws, name, me).id
+        existing = runner.existing(installation, payload)
+        accepted_id = runner.submit(installation, payload)
+        found = {"existing": existing} if existing else {}
+        return {"accepted_id": accepted_id} | found
+
+    @app.post("/workspaces/{ws}/chat")
+    def chat(ws: UUID, body: ChatText, me: User) -> dict:
+        with runner.db() as session:
+            check_globe(session, ws, me)
+            # 자는 요정도 후보다. 그래야 깨우라고 알려 줄 수 있다
+            rows = {
+                row.agent: row
+                for row in store.list_installations(session, ws)
+                if row.agent in runner.agents
+            }
+        unavailable = ApiError(
+            503,
+            "CHAT_UNAVAILABLE",
+            "지금은 말을 알아듣지 못해요. 잠시 뒤 다시 해 주세요",
+        )
+        if llm is None:
+            raise unavailable
+        try:
+            choice = choose(runner.agents, rows, body.text, llm)
+        except Exception as error:  # 오류 문구에는 적은 말이 섞일 수 있어 종류만 남긴다
+            log.error("말 알아듣기 실패 (%s)", type(error).__name__)
+            raise unavailable from None
+        answer = {"status": "none", "agent": None, "job": None, "accepted_id": None}
+        if choice == SEVERAL:
+            return answer | {"status": "several"}
+        if not isinstance(choice, Choice):
+            return answer
+        answer |= {"agent": choice.agent, "job": choice.job}
+        row = rows[choice.agent]
+        if not row.enabled:
+            return answer | {"status": "sleeping"}
+        existing = runner.existing(row.id, choice.payload)  # trigger와 같다
+        accepted_id = runner.submit(row.id, choice.payload)
+        found = {"existing": existing} if existing else {}
+        return answer | {"status": "accepted", "accepted_id": accepted_id} | found
 
     @app.get("/workspaces/{ws}/runs")
     def runs(

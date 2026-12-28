@@ -189,8 +189,22 @@ class Runner:
         ctx = replace(ctx, handoff=partial(self._handoff, installation_id))
         accepted_id = agent.accept(ctx, payload)
         if agent.run_on_accept:
-            self.run_pending(installation_id)
+            try:
+                self.run_pending(installation_id)
+            except Exception as error:  # 접수는 됐다. 스케줄이 다시 집는다
+                log.error(
+                    "접수한 일 실행 실패: %s (%s)", agent.name, type(error).__name__
+                )
         return accepted_id
+
+    def existing(self, installation_id: UUID, payload: dict) -> dict | None:
+        """같은 것을 이미 받았으면 그 기록. 알려 주지 않는 에이전트면 None.
+
+        접수하기 전에 불러야 이번에 만든 실행과 섞이지 않는다.
+        """
+        agent, ctx = self._load(installation_id)
+        find = getattr(agent, "existing", None)
+        return find(ctx, payload) if find else None
 
     def configure(
         self, installation_id: UUID, config: dict, enabled: bool | None = None
