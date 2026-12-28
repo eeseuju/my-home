@@ -144,16 +144,11 @@ class WorkoutAgent:
             )
             if log_id is None:
                 log_id = session.scalar(select(WorkoutLog.id).filter_by(**key))
-            else:
-                if items:
-                    _save_items(session, log_id, items)
-                core_store.add_affinity(
-                    session,
-                    installation_id,
-                    "workout_log",
-                    f"workout_log:{log_id}",
-                    config.affinity_points,
-                )
+            elif items:
+                _save_items(session, log_id, items)
+
+        # 보상은 저장이 끝난 뒤 따로 시도한다. 재요청에도 같은 키를 써서 보상을 한 번만 지급한다.
+        ctx.earn("workout_log", f"workout_log:{log_id}")
         return str(log_id)
 
     # ---------- 빠진 것 묻기 ----------
