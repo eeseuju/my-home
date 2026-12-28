@@ -1,6 +1,6 @@
 """판단 규칙. DB, LangGraph, 외부 도구를 모르는 계산만 둔다."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import date, timedelta
 from enum import StrEnum
 
@@ -59,7 +59,7 @@ def pick_part(
     sessions: Iterable[  # (날짜, 부위) 묶음. ex) [(MON, "상체"), (WED, "하체")]
         tuple[date, str]
     ],
-    split: list[str],  # 분할 순서. ex) ["상체", "하체", "유산소"]
+    split: Sequence[str],  # 분할 순서. ex) ["상체", "하체", "유산소"]
 ) -> str:
     """오늘 제안할 부위 골라주는 함수"""
     # 1. 이번 주 월요일
