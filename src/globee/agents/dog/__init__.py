@@ -60,6 +60,7 @@ from globee.core.contract import (
     PlatformContext,
     Question,
     Record,
+    RestDay,
     Step,
 )
 from globee.core.db import transaction
@@ -82,6 +83,7 @@ INSTRUCTIONS = """전세 매물 글에서 값을 읽는다. 위험한지는 판�
 """
 
 _NOT_ASKED = "지금 묻는 질문이 아니에요"
+_TIME_KEPT = "📌 이미 받은 매물이라 방문 시각은 그대로예요"
 _BAD_REQUEST = "올바른 요청이 아니에요"
 _NOT_FOUND = "매물을 찾을 수 없어요"  # 없는 것과 다른 글로브의 것을 가리지 않는다
 # ASCII까지만 링크로 본다. 뒤에 붙은 한글은 매물 글일 수 있다
@@ -125,6 +127,9 @@ class DogConfig(AgentConfig):
     danger_ratio_pct: int = Field(default=80, ge=60, le=80)  # 더 엄격하게만
     caution_ratio_pct: int = Field(default=70, ge=50, le=70)
     visit_minutes: int = Field(default=60, ge=30, le=180)
+    # 집은 매일 보지 않아 친밀도가 느리게 떨어진다
+    affinity_first_day: RestDay = 7
+    affinity_second_day: RestDay = 14
 
     @model_validator(mode="after")
     def _caution_comes_first(self) -> "DogConfig":
@@ -137,6 +142,7 @@ class DogState(TypedDict, total=False):
     item: dict  # collect가 돌려준 매물 하나. 원문은 넣지 않는다
     info: dict  # 글에서 읽은 값 (ListingInfo)
     skip_reason: str | None  # 있으면 검사하지 않고 끝낸다
+    again: bool
     grade: str
     ratio: float | None
     # 시세 근거. 못 구했으면 reason만 있다. 이 칸이 생기기 전 실행에는 없다
@@ -166,6 +172,7 @@ class DogAgent:
     chat_jobs = {"붙여 넣은 전월세 매물 글 검사하기": {"text": None}}
     typed_answers = True  # 질문의 답은 고르지 않고 적어도 된다
     has_overview = False  # 현황 글이 없어 `/현황`에 넣지 않는다
+    earns_on_decision = True  # 친밀도: 승인 카드에 답하면 오른다
     config_model: type[BaseModel] = DogConfig
 
     def __init__(
@@ -214,6 +221,23 @@ class DogAgent:
             # 가장 최근 실행이 실패했을 때만 다시 실행한다. 거절이나 성공은 그대로 둔다.
             # 지웠다가 다시 넣은 글은 옛 실행과 번호가 겹치지 않게 그 다음부터 센다
             latest = _latest_run(session, key)
+            # 답을 기다리는 매물의 방문 시각은 바꾸지 않는다. 말없이 무시하지 않고 알린다
+            if (
+                visit_at
+                and not new
+                and (
+                    (latest and latest.status == RunStatus.WAITING_APPROVAL)
+                    or session.scalar(
+                        select(DogAsk.step)
+                        .filter_by(listing_id=listing_id)
+                        .where(DogAsk.field.is_not(None))
+                    )
+                    is not None
+                )
+                and visit_at
+                != session.scalar(select(DogListing.visit_at).filter_by(id=listing_id))
+            ):
+                raise InvalidInput(_TIME_KEPT)
             if latest and (new or latest.status == RunStatus.FAILED):
                 _next_attempt(session, key, latest.attempt, visit_at=visit_at)
             # 보증금을 모른다고 해서 닫은 질문은 같은 글을 다시 넣으면 다시 묻는다
@@ -232,6 +256,7 @@ class DogAgent:
                     .values(visit_at=visit_at)
                     .execution_options(synchronize_session=False)
                 )
+        ctx.earn("listing", listing_key(text))  # 같은 글은 한 번만 오른다
         return str(listing_id)
 
     def _delete(self, ctx: PlatformContext, payload: dict) -> str:
@@ -468,6 +493,19 @@ class DogAgent:
             "scope": scope,
         }
 
+    def _approved_before(self, ctx: PlatformContext, business_key: str) -> bool:
+        with self.db() as session:
+            found = session.scalar(
+                select(Run.id)
+                .filter_by(
+                    installation_id=UUID(ctx.installation_id),
+                    business_key=business_key,
+                    status=RunStatus.SUCCEEDED,
+                )
+                .limit(1)
+            )
+        return found is not None
+
     def _save_check(self, ctx: PlatformContext, item: dict, **result: Any) -> None:
         """이번 실행의 검사 결과를 남긴다. 노드가 다시 돌면 같은 줄을 고쳐 쓴다."""
         with self.db() as session:
@@ -579,6 +617,7 @@ class DogAgent:
                 verdict=verdict,
             )
             return {
+                "again": self._approved_before(ctx, state["item"]["business_key"]),
                 "grade": grade,
                 "ratio": ratio,
                 "verdict": verdict,
@@ -636,6 +675,10 @@ class DogAgent:
     def approval_card(self, state: DogState) -> ApprovalCard:
         start = datetime.fromisoformat(state["start"])
         planned = [f"캘린더 집보기 일정: {start:%Y-%m-%d %H:%M}"]
+        if state.get("again"):  # 매물을 지워도 그때 만든 일정과 할 일은 남는다
+            planned.append(
+                "⚠️ 전에 승인한 적이 있는 매물이에요. 승인하면 또 만들어질 수 있어요"
+            )
         if state.get("overlap"):
             planned.append("⚠️ 이 시간에 다른 일정이 있어요. 승인하면 겹쳐서 넣어요")
         elif state.get("overlap") is None:
