@@ -60,6 +60,8 @@ def clean_quip(result: Extraction) -> str:
     quip = result.quip.strip()
     if "excuse" not in kinds or "hardship" in kinds or len(quip) > 80:
         return ""
+    if "네요" in quip:  # 쓰지 않기로 한 말투
+        return ""
     return "" if _BANNED.search(quip) or is_risky(quip) else quip
 
 
