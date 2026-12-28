@@ -287,6 +287,34 @@ def test_log_waits_until_the_dictionary_is_filled(empty_gym):
     assert empty_gym.status(log_id) == "pending"
 
 
+def test_missing_category_waits_without_blocking_ready_records(empty_gym, session):
+    gym = empty_gym
+    cardio_id = gym.write(category="유산소", text="러닝머신 뛰었음", input_key="cardio")
+    strength_id = gym.write(text="벤치 5x5")
+    session.add(
+        WorkoutExercise(exercise_id=BENCH, name_en="Bench Press", category="상체")
+    )
+    session.flush()
+
+    gym.runner.run_pending(gym.id)
+
+    assert gym.status(strength_id) == "ok"
+    assert gym.status(cardio_id) == "pending"
+    assert len(gym.llm.asked) == 1
+    assert store.latest_runs(session, gym.id, [f"log:{cardio_id}"]) == {}
+
+    session.add(
+        WorkoutExercise(exercise_id=RUN, name_en="Treadmill", category="유산소")
+    )
+    session.flush()
+    gym.answer(item(RUN, measure="time", minutes=20))
+    gym.runner.run_pending(gym.id)
+
+    assert gym.status(cardio_id) == "ok"
+    assert len(gym.llm.asked) == 2
+    assert (RUN, None, None, None, 20) in gym.items()
+
+
 def test_raw_text_stays_out_of_records(gym, session):
     gym.answer(item(sets=5, reps=5))
     log_id = gym.write(text="비밀 벤치")
