@@ -37,7 +37,7 @@ from globee.agents.translator import (
     rules,
     short_id,
     store,
-    word_file,
+    subtitles,
 )
 from globee.agents.translator.local import base_folder
 from globee.agents.translator.models import TranslatorJob
@@ -257,10 +257,9 @@ class Worker:
             _write(saved, transcript.model_dump_json(indent=1))
             wav.unlink()
         transcript = Transcript.model_validate_json(saved.read_text(encoding="utf-8"))
-        document = folder / f"{_label(path)}_원문.docx"
+        document = folder / f"{_label(path)}_원문.txt"
         if not document.exists():
-            main, _ = rules.languages(transcript)
-            word_file.write(document, path.name, transcript.segments, main)
+            subtitles.write(document, transcript.segments)
         return transcript
 
     # ---------- 번역 ----------
@@ -282,13 +281,12 @@ class Worker:
             translated = self._sentences(transcript.segments, target, saved)
             notes += sum(1 for one in translated.values() if one.note)
             tail = f"_{LANGUAGE_NAME[target]}" if len(targets) > 1 else ""
-            word_file.write(
-                folder / f"{_label(path)}_번역{tail}.docx",
-                path.name,
-                transcript.segments,
-                target,
-                translated,
-            )
+            name = f"{_label(path)}_번역{tail}"
+            subtitles.write(folder / f"{name}.txt", transcript.segments, translated)
+            # 자막에 섞이지 않게 따로 둔다
+            memo = _memo(transcript.segments, translated)
+            if memo:
+                subtitles.save(folder / WORK / f"{name}_확인할 곳.txt", memo)
         return notes
 
     def _sentences(
@@ -311,7 +309,9 @@ class Worker:
                 by_id[i] for i in range(sent[0].id - CONTEXT, sent[0].id) if i in by_id
             ]
             got = llm.extract(
-                TRANSLATE.format(target=LANGUAGE_NAME[target]),
+                TRANSLATE.format(
+                    target=LANGUAGE_NAME[target], limit=rules.LINE[target] * 2
+                ),
                 json.dumps(
                     {
                         "before": [_line(s) for s in before],
@@ -341,6 +341,19 @@ class Worker:
 
 def _line(segment: Segment) -> dict:
     return {"id": segment.id, "speaker": segment.speaker, "text": segment.text}
+
+
+def _memo(segments: list[Segment], translated: dict[int, TranslatedSegment]) -> str:
+    lines = []
+    for segment in segments:
+        done = translated.get(segment.id)
+        if done and done.note:
+            when = subtitles.timecode(segment.start)
+            lines.append(
+                f"{segment.id}번 {when}\n원문: {segment.text}\n번역: {done.text}"
+                f"\n확인: {done.note}\n"
+            )
+    return "\n".join(lines)
 
 
 def _empty_in(folder: Path) -> list[Path]:
@@ -387,7 +400,7 @@ def _summary(transcripts: list[Transcript], notes: int) -> list[str]:
     who = f"화자 {voices}명" if voices else "화자 구분 없음"
     lines = [f"파일 {len(transcripts)}개 · {length} · {who}"]
     if notes:
-        lines.append(f"확인할 메모 {notes}개 (번역 Word의 메모를 봐 주세요)")
+        lines.append(f"확인할 메모 {notes}개 ({WORK} 폴더의 확인할 곳.txt)")
     return lines
 
 
@@ -404,7 +417,7 @@ def _reason(error: Exception) -> str:
     if isinstance(error, SpeechUnavailable):
         return str(error)
     if isinstance(error, PermissionError):
-        return "Word 파일이 열려 있어요. 닫고 다시 시도해 주세요"
+        return "결과 파일이 다른 프로그램에 열려 있어요. 닫고 다시 시도해 주세요"
     if isinstance(error, (LookupUnavailable, RetryableError)):
         return "외부 서비스에 잠깐 연결하지 못했어요"
     if isinstance(error, RejectedError):

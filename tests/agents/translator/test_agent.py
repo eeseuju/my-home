@@ -1,11 +1,10 @@
-"""메일 찾기부터 Word 파일까지. Gmail, 음성 인식, LLM만 가짜다."""
+"""메일 찾기부터 자막 txt까지. Gmail, 음성 인식, LLM만 가짜다."""
 
 from contextlib import contextmanager
 from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
-from docx import Document
 from sqlalchemy import select
 
 from globee.adapters.gmail import Attachment, Mail
@@ -150,11 +149,11 @@ def world(session, install, tmp_path, monkeypatch):
     return w
 
 
-def lines(path):
-    return [p.text for p in Document(str(path)).paragraphs]
+def text(path):
+    return path.read_text(encoding="utf-8-sig")
 
 
-def test_from_mail_to_word_files(world):
+def test_from_mail_to_subtitle_files(world):
     assert world.agent.collect(world.ctx) == []
     assert not world.worker.run_one()  # 승인 전에는 아무것도 받지 않는다
     assert "첨부 1개" in "".join(world.answer("start").lines)
@@ -163,13 +162,11 @@ def test_from_mail_to_word_files(world):
     job = world.job()
     assert job.status == "done", job.error
     folder = world.where()
-    assert lines(folder / "회의_원문.docx") == [
-        "회의.mp4",
-        "[00:00:00] 화자 1: 안녕하세요 반갑습니다",
-    ]
-    done = folder / "회의_번역.docx"
-    assert lines(done)[1] == "[00:00:00] Speaker 1: 옮김1"
-    assert [c.text for c in Document(str(done)).comments] == ["이름 확인"]
+    when = "1\n00:00:00,000 --> 00:00:04,000\n"
+    assert {p.name for p in folder.glob("*.*")} == {"회의_원문.txt", "회의_번역.txt"}
+    assert text(folder / "회의_원문.txt") == when + "안녕하세요 반갑습니다\n"
+    assert text(folder / "회의_번역.txt") == when + "옮김1\n"  # 메모는 섞이지 않는다
+    assert "이름 확인" in text(folder / "작업자료" / "회의_번역_확인할 곳.txt")
 
     [card] = world.agent.questions(world.ctx)
     assert "확인할 메모 1개" in "".join(card.lines)
@@ -300,8 +297,8 @@ def test_reply_with_the_old_link_is_not_asked_again(world):
 @pytest.mark.parametrize(
     ("choice", "files"),
     [
-        ("ko", ["회의_번역.docx"]),
-        ("ko,en", ["회의_번역_영어.docx", "회의_번역_한국어.docx"]),
+        ("ko", ["회의_번역.txt"]),
+        ("ko,en", ["회의_번역_영어.txt", "회의_번역_한국어.txt"]),
     ],
 )
 def test_mixed_languages_ask_first(world, choice, files):
@@ -320,9 +317,10 @@ def test_mixed_languages_ask_first(world, choice, files):
     assert world.speech.calls == 1  # 받아쓰기를 다시 하지 않는다
     folder = world.where()
     assert sorted(p.name for p in folder.glob("*번역*")) == files
-    korean = lines(folder / files[-1])
-    assert korean[1].endswith("안녕하세요 반갑습니다")  # 이미 한국어인 말은 그대로
-    assert korean[2] == "[00:00:06] 화자 2: 옮김2"
+    assert text(folder / files[-1]) == (
+        "1\n00:00:00,000 --> 00:00:04,000\n안녕하세요 반갑습니다\n"  # 이미 한국어인 말
+        "\n2\n00:00:06,000 --> 00:00:09,000\n옮김2\n"
+    )
 
 
 def test_failure_can_be_retried_without_starting_over(world):
@@ -390,10 +388,8 @@ def test_same_name_different_type_get_their_own_documents(world):
     world.agent.collect(world.ctx)
     world.answer("start")
     world.worker.run_one()
-    names = {p.name for p in (world.where()).glob("*.docx")}
-    assert names == {
-        f"a_{e}_{k}.docx" for e in ("mp3", "mp4") for k in ("원문", "번역")
-    }
+    names = {p.name for p in (world.where()).glob("*.txt")}
+    assert names == {f"a_{e}_{k}.txt" for e in ("mp3", "mp4") for k in ("원문", "번역")}
 
 
 def test_old_and_wrong_answers_are_refused(world):

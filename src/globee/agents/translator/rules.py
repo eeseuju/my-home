@@ -17,13 +17,23 @@ MEDIA = frozenset(
     ".mp3 .wav .m4a .aac .flac .ogg .opus .wma .amr .aiff .aif"
     " .mp4 .mov .mkv .avi .webm .wmv .m4v .mpg .mpeg .mts .3gp".split()
 )
-PAUSE = 1.2  # 초. 이보다 오래 쉬면 구간을 나눈다
-LONG = 25.0  # 초. 이보다 길면 문장이 끝나는 곳에서 나눈다
+PAUSE = 0.7  # 초. 이보다 오래 쉬면 자막을 나눈다
+SHORT = 1.0  # 초. 이보다 짧은 문장은 다음 문장과 한 장에 둔다
+LONG = 6.0  # 초. 자막 한 장의 가장 긴 시간
+LINE: dict[Language, int] = {"ko": 20, "en": 42}  # 한 줄의 글자 수. 한 장은 두 줄까지
 MIXED = 0.2  # 적게 쓴 말이 이만큼이면 어느 말로 번역할지 묻는다
 BATCH_CHARS = 3000
-BATCH_SEGMENTS = 30
+BATCH_SEGMENTS = 60
+BATCH_ENOUGH = 40  # 이만큼 모이면 문장이 끝나는 곳에서 끊어 보낸다
 _URL = re.compile(r"https://[^\s\"'<>()\[\]]+")
 _SENTENCE_END = (".", "?", "!", "。", "…")
+_NOT_END = frozenset(("mr.", "mrs.", "ms.", "dr.", "vs.", "st.", "no."))
+# 긴 문장은 이 말의 앞(영어)이나 뒤(한국어)에서 나누면 읽기 좋다
+_CLAUSE = frozenset(
+    "and but or so because that which who when where while if how what".split()
+)
+_PHRASE = frozenset("to from for with as than into about".split())
+_AFTER = ("고", "며", "서", "면", "는데", "은데", "지만", "니까", "도록", "려고")
 
 
 def is_media(name: str) -> bool:
@@ -65,33 +75,87 @@ def _speaker_at(word: Word, turns: list[Turn]) -> int | None:
 
 
 def make_segments(words: list[Word], turns: list[Turn]) -> list[Segment]:
-    """화자가 바뀌거나 오래 쉬면 나눈다. 단어는 하나도 빼거나 고치지 않는다."""
+    """자막 한 장씩 나눈다. 단어는 하나도 빼거나 고치지 않는다."""
     groups: list[tuple[int | None, list[Word]]] = []
     for word in words:
         speaker = _speaker_at(word, turns)
         if groups:
             last, group = groups[-1]
             before = group[-1]
-            long = word.end - group[0].start > LONG
+            ended = _ends(before) and before.end - group[0].start >= SHORT
             if (
                 (speaker or last) == last
                 and word.start - before.end < PAUSE
-                and not (long and before.text.endswith(_SENTENCE_END))
+                and not ended
             ):
                 group.append(word)
                 continue
         groups.append((speaker, [word]))
-    return [
-        Segment(
-            id=n,
-            start=group[0].start,
-            end=group[-1].end,
-            speaker=speaker,
-            text=" ".join(w.text for w in group),
-            words=group,
-        )
-        for n, (speaker, group) in enumerate(groups, 1)
+    found: list[Segment] = []
+    for speaker, group in groups:
+        for part in _cut(group):
+            start = part[0].start
+            if found:  # 자막끼리 겹치지 않게
+                start = max(start, found[-1].end)
+            found.append(
+                Segment(
+                    id=len(found) + 1,
+                    start=start,
+                    end=max(part[-1].end, start + 0.1),
+                    speaker=speaker,
+                    text=_text(part),
+                    words=part,
+                )
+            )
+    return found
+
+
+def _text(words: list[Word]) -> str:
+    return " ".join(w.text for w in words)
+
+
+def _ends(word: Word) -> bool:
+    return word.text.endswith(_SENTENCE_END) and word.text.lower() not in _NOT_END
+
+
+def _cut(words: list[Word]) -> list[list[Word]]:
+    """한 장에 안 들어가면 가장 읽기 좋은 곳에서 둘로 나눈다."""
+    if len(words) == 1 or (
+        words[-1].end - words[0].start <= LONG and _fits(_text(words))
+    ):
+        return [words]
+    whole = len(_text(words))
+
+    def cost(at: int) -> float:
+        before, after = words[at - 1], words[at]
+        uneven = abs(whole - 2 * len(_text(words[:at]))) / whole
+        good = min(max(after.start - before.end, 0), 0.5)
+        if before.text.endswith((*_SENTENCE_END, ",", ";", ":")):
+            good += 0.8
+        elif after.text.lower() in _CLAUSE or before.text.endswith(_AFTER):
+            good += 0.5
+        elif after.text.lower() in _PHRASE:
+            good += 0.2
+        return uneven - good
+
+    at = min(range(1, len(words)), key=cost)
+    return [*_cut(words[:at]), *_cut(words[at:])]
+
+
+def _fits(text: str) -> bool:
+    return max(map(len, wrap(text))) <= LINE[language_of(text) or "en"]
+
+
+def wrap(text: str) -> list[str]:
+    """한 줄, 또는 길이가 비슷한 두 줄."""
+    words = text.split()
+    text = " ".join(words)
+    if len(text) <= LINE[language_of(text) or "en"] or len(words) < 2:
+        return [text]
+    pairs = [
+        (" ".join(words[:at]), " ".join(words[at:])) for at in range(1, len(words))
     ]
+    return list(min(pairs, key=lambda pair: max(map(len, pair))))
 
 
 def language_of(text: str) -> Language | None:
@@ -132,6 +196,8 @@ def batches(segments: list[Segment]) -> Iterator[list[Segment]]:
     size = 0
     for segment in segments:
         full = size + len(segment.text) > BATCH_CHARS or len(batch) >= BATCH_SEGMENTS
+        if len(batch) >= BATCH_ENOUGH and batch[-1].text.endswith(_SENTENCE_END):
+            full = True
         if batch and full:
             yield batch
             batch, size = [], 0
@@ -148,11 +214,6 @@ def check_batch(sent: list[Segment], got: TranslationBatch) -> str | None:
     if any(not one.text.strip() for one in got.segments):
         return "번역이 빈 구간이 있습니다."
     return None
-
-
-def clock(seconds: float) -> str:
-    whole = int(seconds)
-    return f"{whole // 3600:02}:{whole // 60 % 60:02}:{whole % 60:02}"
 
 
 def spoken(seconds: float) -> str:

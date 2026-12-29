@@ -85,4 +85,5 @@ uv run --env-file .env --group speech python -m globee.agents.translator
 - 소리는 밖으로 나가지 않는다. 받아쓴 글은 번역할 때 OpenAI로 간다.
 - 고객 주소, 메일 제목, 파일 이름은 DB에 남기지 않는다. 노트북의 `의뢰정보` 폴더에만 두고, 봇이 카드를 올릴 때 읽어 붙인다.
 - 링크가 막혔으면 파일을 모두 직접 받아 작업 폴더의 `원본`에 넣고 카드의 "다시 시도"를 누른다.
+- 결과는 `…_원문.txt`와 `…_번역.txt`다. 안은 SRT와 같아서 자막 프로그램에서 열 수 있고, 두 파일의 번호와 시간이 같다. 확인할 점은 `작업자료` 폴더에 따로 둔다.
 - 화자 구분은 [pyannote community-1](https://huggingface.co/pyannote/speaker-diarization-community-1)(CC-BY-4.0)을 쓴다.

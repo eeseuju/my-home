@@ -1,5 +1,5 @@
 from globee.adapters.speech import RATE, SEARCH, WINDOW, Turn, Word, windows
-from globee.agents.translator import find_links, rules
+from globee.agents.translator import find_links, rules, subtitles
 from globee.agents.translator.schema import (
     Segment,
     Transcript,
@@ -40,6 +40,54 @@ def test_segments_split_on_speaker_and_pause_and_keep_every_word():
 def test_segments_without_speakers():
     found = rules.make_segments([word("a", 0, 1), word("b", 1, 2)], [])
     assert [(s.speaker, s.text) for s in found] == [(None, "a b")]
+
+
+def spoken(text, each=0.3):
+    return [
+        word(w, round(n * each, 2), round((n + 1) * each, 2))
+        for n, w in enumerate(text.split())
+    ]
+
+
+def test_long_talk_is_cut_into_subtitles():
+    english = (
+        "And today I'll show you exactly how it works, how easily you can go from an"
+        " idea to a finished textured 3D model that's ready to go. Short one here."
+    )
+    korean = (
+        "오늘은 아이디어에서 완성된 모델까지 얼마나 쉽게 만드는지 보여드리고"
+        " 마지막에는 할인 코드도 알려드릴 테니까 끝까지 봐 주세요."
+    )
+    for said in (english, korean):
+        words = spoken(said)
+        found = rules.make_segments(words, [])
+        assert [w for s in found for w in s.words] == words
+        assert [s.id for s in found] == list(range(1, len(found) + 1))
+        for one in found:
+            lines = rules.wrap(one.text)
+            limit = rules.LINE[rules.language_of(one.text)]
+            assert len(lines) <= 2 and max(map(len, lines)) <= limit
+            assert one.end - one.start <= rules.LONG
+        assert all(a.end <= b.start for a, b in zip(found, found[1:], strict=False))
+    first, *_, last = rules.make_segments(spoken(english), [])
+    assert first.text.endswith("works,") and last.text == "Short one here."
+
+
+def test_a_very_short_sentence_stays_with_the_next():
+    found = rules.make_segments(spoken("네. 맞아요. 시작할게요 여러분."), [])
+    assert [s.text for s in found] == ["네. 맞아요. 시작할게요 여러분."]
+
+
+def test_subtitle_file_is_srt_inside(tmp_path):
+    path = tmp_path / "a.txt"
+    sent = [segment(1, "Hello there", 0.65, 1.68), segment(2, "10", 3723.9, 3725)]
+    done = {1: TranslatedSegment(id=1, text="안녕\n\n하세요", note="확인")}
+    subtitles.write(path, sent, done)
+    assert path.read_bytes().startswith(b"\xef\xbb\xbf1\r\n")
+    assert path.read_text(encoding="utf-8-sig") == (
+        "1\n00:00:00,650 --> 00:00:01,680\n안녕 하세요\n"
+        "\n2\n01:02:03,900 --> 01:02:05,000\n10\n"
+    )
 
 
 def test_language_of():
@@ -96,8 +144,7 @@ def test_links_only_from_drive_and_dropbox():
     assert hosts == ["drive.google.com", "www.dropbox.com"]
 
 
-def test_clock_and_length():
-    assert rules.clock(3723.9) == "01:02:03"
+def test_length():
     assert rules.spoken(20) == "1분"
     assert rules.spoken(3900) == "1시간 5분"
     assert rules.spoken(3600) == "1시간"
