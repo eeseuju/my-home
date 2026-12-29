@@ -6,8 +6,9 @@ Discord 라이브러리를 모른다. 그래서 봇 없이도 시험할 수 있�
 import logging
 from collections.abc import Callable
 from contextlib import AbstractContextManager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import time
+from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel
@@ -55,6 +56,8 @@ class Prompt:
     fields: dict[str, str] = field(default_factory=dict)  # 누르면 뜨는 입력 칸
     picks: list[str] = field(default_factory=list)  # 여러 개 고르기
     message: int | None = None  # 새로 올리지 않고 고칠 Discord 글
+    agent: str = ""  # 올릴 채널을 고른다
+    channel: int | None = None  # message가 있는 채널. 없으면 공용 채널
 
 
 class Desk:
@@ -117,7 +120,7 @@ class Desk:
                 .order_by(BotPrompt.created_at)
             )
             return [
-                _prompt(row)
+                replace(_prompt(row), agent=name)
                 for row, name, config in rows
                 if now is None
                 or "message" in row.payload
@@ -125,13 +128,17 @@ class Desk:
                 or not is_quiet(self.runner.agents[name], config, now)
             ]
 
-    def mark_posted(self, prompt_id: UUID, message: int | None = None) -> None:
+    def mark_posted(
+        self, prompt_id: UUID, message: int | None = None, channel: int | None = None
+    ) -> None:
         with self.db() as session:
             row = session.get(BotPrompt, prompt_id)
             assert row is not None
             row.posted = True
             if message is not None:
-                row.payload = {**row.payload, "message": message}
+                # 채널 설정을 바꿔도 이 글을 찾아 고칠 수 있게 채널도 적는다
+                where = {"channel": channel} if channel else {}
+                row.payload = {**row.payload, "message": message, **where}
 
     def _gather(self, installation: UUID, agent: Agent) -> None:
         with self.db() as session:
@@ -204,6 +211,8 @@ class Desk:
                         kept = row.payload["lines"]
                         result["lines"] += [x for x in kept if not x.startswith("▶")]
                         result["message"] = card
+                        if "channel" in row.payload:
+                            result["channel"] = row.payload["channel"]
                     _insert(session, installation, f"result:{run.id}", result)
 
     # ---------- 답 받기 ----------
@@ -315,19 +324,8 @@ class Desk:
             return "이 글로브에 핏 글로비를 먼저 설치하고 켜 주세요."
         self.runner.expire_approvals()
         status, existing = self.runner.run_requested(installation)
-        if status == RunStatus.WAITING_APPROVAL:
-            if existing:
-                return "이미 승인 대기 중인 운동 제안이 있어요. 채널의 카드를 확인해 주세요."
-            return "추천을 준비했어요. 채널에 승인 카드를 올릴게요."
-        if status == RunStatus.SKIPPED:
-            return "오늘이나 내일 운동할 수 있는 빈 시간을 찾지 못했어요."
-        if status in (RunStatus.SUCCEEDED, RunStatus.REJECTED, RunStatus.EXPIRED):
-            return "오늘의 운동 제안은 이미 처리했어요."
-        if status == RunStatus.MANUAL_REQUIRED:
-            return "이전 제안의 결과를 먼저 확인해 주세요."
-        if status == RunStatus.FAILED:
-            return "지금은 운동을 추천하지 못했어요."
-        return "운동 제안을 처리 중이에요. 잠시 뒤 다시 확인해 주세요."
+        workout: Any = self.runner.agents["workout"]
+        return workout.requested_says(status, existing)
 
     def _runs(self, installation: UUID) -> dict[UUID, tuple[str, list[str]]]:
         with self.db() as session:
@@ -478,4 +476,5 @@ def _prompt(row: BotPrompt) -> Prompt:
         p.get("fields", {}),
         p.get("picks", []),
         p.get("message"),
+        channel=p.get("channel"),
     )

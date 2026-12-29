@@ -11,7 +11,7 @@ from uuid import UUID
 import pytest
 from cryptography.fernet import Fernet
 from langgraph.checkpoint.memory import InMemorySaver
-from sqlalchemy import func, select, update
+from sqlalchemy import event, func, select, update
 
 from globee.agents.forge import ForgeAgent, ForgeConfig
 from globee.agents.forge.models import ForgeReport, ForgeSubmission
@@ -648,3 +648,55 @@ def test_affinity_once_a_day_and_never_drops(session, db, install):
     assert event.reason == "write" and RAW_MARKER not in event.dedup_key
     config = agent.config_model()
     assert (config.affinity_first_loss, config.affinity_second_loss) == (0, 0)
+
+
+@pytest.mark.parametrize("mode", ["action", "neutral"])
+def test_rejected_bill_stays_viewable_and_encrypted(session, db, install, mode):
+    runner, _, saver, _ = make_runner(db)
+    inst_id = install(agent="forge")
+    runner.configure(inst_id, {"todo_title_mode": mode})
+    runner.submit(inst_id, {"text": TEXT})
+    run = session.scalars(select(Run).filter_by(installation_id=inst_id)).one()
+    titles = [
+        line.removeprefix("할 일: ")
+        for line in runner.card(run.id)["planned"]
+        if line.startswith("할 일: ")
+    ]
+    runner.decide(run.id, False, "user-1")
+
+    report = session.scalars(select(ForgeReport)).one()
+    found = runner.view(inst_id, {"report_id": str(report.id)})
+
+    assert found["run_status"] == "REJECTED"
+    assert found["bill"] == {"titles": titles, "blocks": len(titles)}
+    assert titles == (["제련 1/1"] if mode == "neutral" else ["목차 세 줄 적기"])
+    assert "목차".encode() not in report.body_enc
+    state = str(list(saver.list({"configurable": {"thread_id": f"forge:{run.id}"}})))
+    assert RAW_MARKER not in state and REPORT_MARKER not in state
+    assert "'bill'" not in state
+
+
+def test_view_list_has_run_status_in_one_query(session, db, install):
+    runner, _, _, _ = make_runner(db)
+    inst_id = install(agent="forge")
+    runner.submit(inst_id, {"text": TEXT})
+    first = session.scalars(select(Run).filter_by(installation_id=inst_id)).one()
+    runner.decide(first.id, False, "user-1")
+    runner.submit(inst_id, {"text": TEXT.replace("어제", "그제")})
+
+    queries = []
+
+    def count(conn, cursor, statement, *args):
+        if "forge_reports" in statement:
+            queries.append(statement)
+
+    event.listen(session.get_bind(), "before_cursor_execute", count)
+    listing = runner.view(inst_id, {})
+    event.remove(session.get_bind(), "before_cursor_execute", count)
+
+    assert [r["run_status"] for r in listing["reports"]].count("REJECTED") == 1
+    assert {r["run_status"] for r in listing["reports"]} == {
+        "REJECTED",
+        "WAITING_APPROVAL",
+    }
+    assert len(queries) == 1
