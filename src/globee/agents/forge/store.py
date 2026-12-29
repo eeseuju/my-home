@@ -277,6 +277,45 @@ def load_report(
     return report, _body(report, keys)
 
 
+def save_bill(
+    installation_id: str,
+    report_id: str,
+    titles: list[str],
+    blocks: int,
+    db: DB = transaction,
+) -> None:
+    """고지서에 올린 할 일을 정리 본문에 함께 잠가 둔다. 거절해도 다시 볼 수 있다."""
+    keys = Keys()
+    with db() as session:
+        report = session.scalars(
+            select(ForgeReport)
+            .filter_by(
+                id=UUID(report_id),
+                installation_id=UUID(installation_id),
+                key_id=keys.key_id,
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).one_or_none()
+        body = None if report is None else _body(report, keys)
+        if report is None or body is None:  # 그사이 삭제됐다
+            raise RejectedError("정리 결과가 없습니다")
+        body["bill"] = {"titles": titles, "blocks": blocks}
+        report.body_enc = keys.encrypt(json.dumps(body))
+
+
+def run_status(
+    installation_id: str, submission_id: UUID, db: DB = transaction
+) -> str | None:
+    """이 정리의 가장 최근 실행 상태."""
+    with db() as session:
+        input_key = session.scalars(
+            select(ForgeSubmission.input_key).filter_by(id=submission_id)
+        ).one()
+        latest = _latest_run(session, UUID(installation_id), input_key)
+    return str(latest.status) if latest else None
+
+
 def questions(ctx: PlatformContext, db: DB = transaction) -> list[Question]:
     """넘길지 묻는 것. 결과를 모르는 것은 같은 곳이나 여기서 계속만 고른다."""
     with db() as session:

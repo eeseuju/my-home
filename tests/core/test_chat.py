@@ -5,6 +5,7 @@ from contextlib import nullcontext
 import pytest
 from fastapi.testclient import TestClient
 
+from globee.core import quota, settings
 from globee.core.api import create_app
 from globee.core.auth import fixed_token
 from globee.core.chat import Pick
@@ -94,3 +95,16 @@ def test_llm_failure_hides_text(send, agent, llm, caplog):
     response = send(llm, SECRET)
     assert response.status_code == 503 and agent.inbox == []
     assert SECRET not in response.text + caplog.text
+
+
+def test_web_chat_counts_against_the_daily_limit(send, agent, session):
+    class Charged(Llm):
+        def extract(self, *args, **kwargs):
+            quota.charge()  # 진짜 adapter가 부르기 직전에 하는 일
+            return super().extract(*args, **kwargs)
+
+    settings.change(session, settings.DAILY_LLM_LIMIT, 1, "admin")
+    assert send(Charged()).json()["status"] == "accepted"
+    response = send(Charged(), "한 번 더")
+    assert (response.status_code, response.json()["code"]) == (422, "INVALID_INPUT")
+    assert "횟수" in response.json()["message"] and len(agent.inbox) == 1

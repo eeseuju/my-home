@@ -1,8 +1,9 @@
 """봇이 누른 사람과 장소를 확인하는지. Discord에는 접속하지 않는다."""
 
 import asyncio
+import threading
 from contextlib import nullcontext
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
@@ -16,6 +17,7 @@ from globee.agents.dog.models import DogListing
 from globee.bot import app
 from globee.bot.app import Bot, make_modal, make_text, make_view, read_fields
 from globee.bot.desk import Desk, Prompt
+from globee.core import store, words
 from globee.core.contract import Record
 from globee.core.errors import RejectedError
 from globee.core.models import AgentInstallation, Outbox, Workspace
@@ -34,7 +36,7 @@ class FakeDesk:
 
     def answer(self, *args):
         self.answers.append(args)
-        return "답을 받았어요"
+        return "💌 답 받았어요!"
 
     def pending(self):
         return []
@@ -105,7 +107,7 @@ def send(prompt, *clicks):
 def test_t5b_stranger_cannot_answer(prompt, who):
     one = click(f"globee:b:{prompt.id}:1", **who)
     assert send(prompt, one).answers == []
-    assert one.response.sent == ["이 카드에 답할 권한이 없어요"]
+    assert one.response.sent == ["🔐 이 카드에 답할 권한이 없어요"]
 
 
 def test_button_modal_and_picks(prompt):
@@ -160,7 +162,7 @@ def test_receipt_defers_once_before_download():
 def test_receipt_download_error_is_told():
     replies, _, submitted = upload(broken=True)
     assert submitted == []
-    assert replies.sent == ["사진을 읽지 못했어요. 다시 올려 주세요"]
+    assert replies.sent == ["🖼️ 사진을 읽지 못했어요. 다시 올려 주세요"]
 
 
 @pytest.mark.parametrize("who", [{"user": 8}, {"size": 9 * 1024 * 1024}])
@@ -315,6 +317,8 @@ def webhook(world, bots):
     world.runner.send = lambda agent, text: sent.append(text)
     world.runner.bot_agents = bots
     world.runner.bot_owner = "user-1"
+    if bots:
+        world.desk.beat()
     return sent
 
 
@@ -335,10 +339,72 @@ def test_webhook_skips_what_the_bot_shows(world):
     assert world.session.query(Outbox).count() == 0
 
 
+def test_silent_bot_falls_back_to_webhook(world, monkeypatch):
+    sent = webhook(world, FAIRIES)
+    monkeypatch.setattr(store, "BOT_SILENCE", timedelta())
+    world.desk.submit("fridge", {"cook": True})
+    world.card()
+    world.runner.send_notifications(NOON)
+    [text] = sent
+    assert "이대로 해도 될까요" in text and text.endswith(
+        "(😴 봇이 꺼져 있어 여기로 알려요)"
+    )
+
+
+def test_card_is_held_at_night_unless_asked(world):
+    world.desk.submit("fridge", {"cook": True})
+    assert world.desk.pending(NIGHT.time()) == []
+    assert world.desk.pending(NOON.time()) == world.desk.pending()
+    assert world.desk.pending() != []
+
+
+def test_result_edits_the_card_even_at_night(world):
+    world.desk.submit("fridge", {"cook": True})
+    card = world.card()
+    world.desk.mark_posted(card.id, 555)
+    world.press(card, "오늘은 요리 안 할래요")
+    [result] = world.desk.pending(NIGHT.time())
+    assert result.message == 555 and result.title == card.title
+    assert result.lines[0] == "🙅 하지 않았어요. 아무것도 바뀌지 않았어요"
+    assert not any(line.startswith("▶") for line in result.lines)
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_bot_edits_or_posts_again(prompt, gone):
+    prompt.message = 555
+    edits, sends, posted = [], [], []
+
+    async def edit(**more):
+        if gone:
+            response = SimpleNamespace(status=404, reason="Not Found")
+            raise discord.NotFound(response, "gone")
+        edits.append(more["view"])
+
+    async def send(text, **more):
+        sends.append(text)
+        return SimpleNamespace(id=777)
+
+    channel = SimpleNamespace(
+        send=send, get_partial_message=lambda i: SimpleNamespace(edit=edit)
+    )
+
+    async def go():
+        desk = FakeDesk(prompt)
+        desk.pending = lambda: [prompt]
+        desk.mark_posted = lambda *args: posted.append(args)
+        bot = Bot(desk, 1, 2, 7)
+        bot.get_partial_messageable = lambda *a, **k: channel
+        await bot.post_now()
+
+    asyncio.run(go())
+    assert (len(edits), len(sends)) == ((0, 1) if gone else (1, 0))
+    assert posted == [(prompt.id, 777 if gone else 555, 2)]
+
+
 def test_webhook_sends_all_without_bot(world):
     sent = approve_dinner(world, webhook(world, ()), NOON)
     # 마지막은 이어지는 레시피 카드의 승인 요청이다
-    assert [("승인을 기다려요" in text) for text in sent] == [True, False, True]
+    assert [("이대로 해도 될까요" in text) for text in sent] == [True, False, True]
 
 
 def test_failure_before_the_card_goes_to_webhook(world):
@@ -347,7 +413,7 @@ def test_failure_before_the_card_goes_to_webhook(world):
     world.desk.submit("fridge", {"text": "계란"})
     world.session.flush()
     world.runner.send_notifications(NOON)
-    assert sent == ["[냉장고 요정] 처리하지 못했어요."]
+    assert sent == ["[냉장고 요정] 🥲 하지 못했어요. 아무것도 바뀌지 않았어요"]
 
 
 @pytest.mark.parametrize("name", FAIRIES)
@@ -373,7 +439,7 @@ def test_turned_off_fairy_expiry_goes_to_webhook(world, bots):
     assert len(world.runner.expire_approvals()) == 1
     world.session.flush()
     world.runner.send_notifications(NOON)
-    assert sent == ["[냉장고 요정] 승인 시간이 지나 진행하지 않았어요."]
+    assert sent == ["[냉장고 요정] ⌛ 하루가 지나서 닫았어요. 아무것도 바뀌지 않았어요"]
 
 
 def test_turned_off_card_is_not_posted(world):
@@ -393,7 +459,9 @@ def test_saved_result_is_posted_even_if_turned_off(world):
     world.press(card, "오늘은 요리 안 할래요")
     world.desk.pending()  # 결과를 적었지만 아직 올리지 않았다
     turn(world, False)
-    assert [p.lines for p in world.cards()] == [["🙅 하지 않았어요. 바뀐 것은 없어요"]]
+    assert [p.lines for p in world.cards()] == [
+        ["🙅 하지 않았어요. 아무것도 바뀌지 않았어요"]
+    ]
 
 
 # 글로브 ID는 무작위라, 새로 만든 글로브가 원래 것보다 앞설 수 있다
@@ -420,7 +488,7 @@ def test_fairy_in_another_globe_goes_to_webhook(world):
     world.session.flush()
     world.runner.submit(other.id, {"cook": True})
     world.runner.send_notifications(NOON)
-    assert sent == ["[냉장고 요정] 승인을 기다려요. 24시간 안에 결정해 주세요."]
+    assert sent == ["[냉장고 요정] 🕯️ 이대로 해도 될까요? 하루 동안 기다릴게요"]
 
 
 def add_fake(world, workspace_id):
@@ -445,7 +513,7 @@ def test_any_agent_in_the_bot_globe_is_shown_once(world):
     world.session.flush()
     world.runner.send_notifications(NOON)
     assert sent == []
-    assert [p.lines for p in world.cards()] == [["✅ 끝났어요"]]
+    assert [p.lines for p in world.cards()] == [["✨ 다 했어요!"]]
 
 
 def test_any_agent_in_another_globe_goes_to_webhook(world):
@@ -456,13 +524,13 @@ def test_any_agent_in_another_globe_goes_to_webhook(world):
     world.runner.submit(other, {"text": "메모"})
     assert world.cards() == []
     world.runner.send_notifications(NOON)
-    assert sent == ["[연습용] 승인을 기다려요. 24시간 안에 결정해 주세요."]
+    assert sent == ["[연습용] 🕯️ 이대로 해도 될까요? 하루 동안 기다릴게요"]
 
 
 def test_records_and_empty_overview(world):
     add_fake(world, world.globe)
-    assert world.desk.records() == ["아직 기록이 없어요"]
-    assert world.desk.overview("fake") == ["보여 줄 것이 없어요"]
+    assert world.desk.records() == ["📭 아직 기록이 없어요"]
+    assert world.desk.overview("fake") == ["🫧 지금은 보여 줄 것이 없어요"]
     record = Record("1", "제목", "요약", "끝", NOON)
     world.runner.agents["fake"].records = lambda ctx: [record]
     assert world.desk.records("fake") == ["[끝] 제목 — 요약"]
@@ -529,14 +597,14 @@ def test_chat_ignores_others_without_asking_llm(other):
     "long", [{"text": "가" * 4001}, {"text": "", "files": ("message.txt",)}]
 )
 def test_chat_too_long_goes_to_write(long):
-    assert chat(said_in_channel(**long)) == ([], [app.TOO_LONG])
+    assert chat(said_in_channel(**long)) == ([], [words.TOO_LONG])
 
 
 def test_chat_replies_only_when_there_is_something_to_say(caplog):
     assert chat(said_in_channel()) == (["저녁 뭐 먹지"], ["맡겼어요"])
     assert chat(said_in_channel(), answer=None) == (["저녁 뭐 먹지"], [])
     _, replies = chat(said_in_channel("비밀 내용"), answer=OSError("비밀 내용"))
-    assert replies == ["지금은 할 수 없어요. 잠시 뒤 다시 해 주세요"]
+    assert replies == ["⏳ 지금은 할 수 없어요. 잠시 뒤 다시 해 주세요"]
     assert "OSError" in caplog.text and "비밀 내용" not in caplog.text
 
 
@@ -589,12 +657,35 @@ def submitted(world, monkeypatch):
 )
 def test_chat_submits_what_the_agent_declared(world, monkeypatch, what, payload):
     found = submitted(world, monkeypatch)
-    # 접수한 뒤의 실행이 읽을 답. 여기서는 접수한 모양만 본다
-    world.llm.answers |= {"Receipt": RejectedError, "Event": RejectedError}
+    # 접수한 뒤의 실행이 읽을 답. 카드까지 올라가야 성공 문구가 나온다
+    tomorrow = (
+        (datetime.now(ZoneInfo("Asia/Seoul")) + timedelta(days=1)).date().isoformat()
+    )
+    world.llm.answers |= {
+        "TextEvent": {
+            "is_event": True,
+            "title": "점심 약속",
+            "date": tomorrow,
+            "start_time": "12:00",
+            "minutes": 60,
+        },
+        "Receipt": {
+            "items": [
+                {
+                    "name": "계란",
+                    "kind": "ingredient",
+                    "category": "기타",
+                    "tracking": "count",
+                    "quantity": 1,
+                    "unit": "개",
+                }
+            ]
+        },
+    }
     picks(world, number_of(world, what))
     said = world.desk.chat("적은 말")
     assert found == [payload]
-    assert said.startswith(f"'{what}'(으)로 접수했어요")
+    assert words.ACCEPTED in said
 
 
 def test_chat_does_nothing_when_unsure_or_two_jobs(world, monkeypatch):
@@ -602,7 +693,7 @@ def test_chat_does_nothing_when_unsure_or_two_jobs(world, monkeypatch):
     picks(world, 0)
     assert world.desk.chat("오늘 날씨 좋다") is None
     picks(world, 1, several=True)
-    assert world.desk.chat("일정 넣고 저녁도") == "한 번에 하나만 말해 주세요"
+    assert world.desk.chat("일정 넣고 저녁도") == "☝️ 한 번에 하나만 말해 주세요"
     picks(world, 99)
     with pytest.raises(RejectedError):
         world.desk.chat("아무 말")
@@ -636,7 +727,7 @@ def test_chat_takes_a_listing(session):
     )
     desk = Desk(Runner([DogAgent(db=db)], db=db), globe.id, db=db, llm=lambda: llm)
     said = desk.chat("망원동 12-3 전세 2억")
-    assert said.startswith("'붙여 넣은 전월세 매물 글 검사하기'(으)로 접수했어요")
+    assert said.startswith("📮 접수!")
     assert session.query(DogListing).count() == 1
 
 
@@ -651,7 +742,7 @@ def test_two_posts_at_once_send_a_card_once(prompt):
     async def go():
         desk = FakeDesk(prompt)
         desk.pending = lambda: [] if posted else [prompt]
-        desk.mark_posted = posted.append
+        desk.mark_posted = lambda prompt_id, *args: posted.append(prompt_id)
         bot = Bot(desk, 1, 2, 7)
         bot.get_partial_messageable = lambda *a, **k: SimpleNamespace(send=send)
         await asyncio.wait_for(asyncio.gather(bot.post_now(), bot.post_now()), 5)
@@ -713,3 +804,108 @@ def test_only_listed_people_can_answer_and_chat(prompt, user, allowed):
         [f"discord:{user}"] if allowed else []
     )
     assert message.replies == (["맡겼어요"] if allowed else [])
+
+
+def test_heartbeat_goes_on_while_posting_is_stuck(prompt):
+    beats, stuck = [], threading.Event()
+
+    async def nothing(*args, **more):
+        return None
+
+    async def go():
+        desk = FakeDesk(prompt)
+        desk.beat = lambda: beats.append(1)
+        desk.pending = lambda *args: stuck.wait(5) and []
+        bot = Bot(desk, 1, 2, 7)
+        bot.wait_until_ready = bot.tree.sync = nothing
+        bot.is_ready = lambda: True
+        bot.heartbeat.change_interval(seconds=0.01)
+        await bot.setup_hook()
+        for _ in range(200):
+            if len(beats) >= 3:
+                break
+            await asyncio.sleep(0.01)
+        seen = len(beats)
+        stuck.set()
+        bot.post_cards.cancel()
+        bot.heartbeat.cancel()
+        return seen
+
+    assert asyncio.run(go()) >= 3
+
+
+def test_heartbeat_only_while_connected(prompt):
+    beats = []
+
+    async def go():
+        desk = FakeDesk(prompt)
+        desk.beat = lambda: beats.append(1)
+        bot = Bot(desk, 1, 2, 7)
+        await bot.heartbeat()  # 아직 접속 전
+        bot.is_ready = lambda: True
+        await bot.on_disconnect()
+        await bot.heartbeat()
+        await bot.on_resumed()
+        bot.is_closed = lambda: True
+        await bot.heartbeat()
+        assert beats == []
+        bot.is_closed = lambda: False
+        await bot.heartbeat()
+
+    asyncio.run(go())
+    assert beats == [1]
+
+
+FRIDGE = 33
+
+
+@pytest.mark.parametrize(("channel", "heard"), [(2, True), (FRIDGE, True), (9, False)])
+def test_every_configured_channel_is_heard(channel, heard):
+    async def main():
+        bot = Bot(FakeDesk(None), 1, 2, 7, channels={"fridge": FRIDGE})
+        assert bot.allowed(click("x", channel=channel)) is heard
+        assert bot.listens(channel) is heard
+
+    asyncio.run(main())
+
+
+def test_card_goes_to_the_agent_channel_and_is_edited_where_it_was_posted():
+    used = []
+
+    def channel(channel_id, **kwargs):
+        async def send(*args, **kwargs):
+            used.append(("send", channel_id))
+            return SimpleNamespace(id=100)
+
+        async def edit(**kwargs):
+            used.append(("edit", channel_id))
+
+        return SimpleNamespace(
+            send=send,
+            get_partial_message=lambda message: SimpleNamespace(edit=edit),
+        )
+
+    async def main():
+        bot = Bot(FakeDesk(None), 1, 2, 7, channels={"fridge": FRIDGE})
+        bot.get_partial_messageable = channel
+        new = Prompt(uuid4(), "제목", [], agent="fridge")
+        assert await bot.put(new) == (100, FRIDGE)
+        assert await bot.put(Prompt(uuid4(), "제목", [], agent="dog")) == (100, 2)
+        moved = Prompt(uuid4(), "제목", [], message=5, agent="fridge", channel=44)
+        assert await bot.put(moved) == (5, 44)
+        old = Prompt(uuid4(), "제목", [], message=5, agent="fridge")
+        assert await bot.put(old) == (5, 2)  # 채널을 적기 전의 글은 공용 채널에 있다
+        assert bot.allowed(click("x", channel=44), posted=44)
+
+    asyncio.run(main())
+    assert used == [("send", FRIDGE), ("send", 2), ("edit", 44), ("edit", 2)]
+
+
+def test_posted_channel_follows_the_result(world):
+    world.desk.submit("fridge", {"cook": True})
+    cards = world.desk.pending()
+    assert [c.agent for c in cards] == ["fridge"]
+    world.desk.mark_posted(cards[0].id, 555, FRIDGE)
+    world.press(cards[0], cards[0].buttons[-1]["label"])
+    [result] = world.desk.pending()
+    assert (result.message, result.channel) == (555, FRIDGE)
