@@ -35,7 +35,7 @@
 
 | phase | agent | code name | owner | trigger | integrations |
 | --- | --- | --- | --- | --- | --- |
-| 1 | 전세사기탐지 | `dog` | 이승주 | 매물 접수 후 5분 스케줄 | 공공데이터(읽기), Calendar, Todoist |
+| 1 | 전세사기탐지 | `dog` | 이승주 | 매물 접수 즉시(남은 것은 5분 스케줄) | 공공데이터(읽기), Calendar, Todoist |
 | 1 | 운동에이전트 | `workout` | 이명지 | 매일 06:30 | Open-Meteo(읽기), Calendar, 메신저 |
 | 1 | 냉장고지킴이 | `fridge` | 원정린 | 18:00쯤 레시피 제안, 유통기한 임박 | |
 | 2 | 모임코스매니저 | | 원정린 | | |
@@ -191,7 +191,7 @@ class Agent(Protocol):
     title: str  # "전세사기탐지"
     schedule: str | None  # cron 또는 None
     run_on_accept: (
-        bool  # 접수하면 바로 실행할지. 탐지견은 False(5분 스케줄), 제련소는 True
+        bool  # 접수하면 바로 실행할지. 탐지견·제련소는 True
     )
     config_model: type[BaseModel]  # 글로브마다 다르게 줄 설정과 허용 범위
 

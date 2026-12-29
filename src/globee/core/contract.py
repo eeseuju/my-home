@@ -116,6 +116,7 @@ class Record:
     at: AwareDatetime  # 시간대가 있는 datetime
     items: list[str] = field(default_factory=list)  # 자세한 줄
     link: str | None = None  # http나 https 주소만
+    recheck: str | None = None  # 다시 검사를 권하는 안내. 있으면 화면이 버튼을 둔다
 
 
 @dataclass

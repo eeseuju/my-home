@@ -143,6 +143,7 @@ def runner(session, calendar, todo, openai, public, monkeypatch):
         public=public.data,
         todoist=lambda: todo,
     )
+    agent.run_on_accept = False  # 시험이 run_pending으로 직접 돌린다
     return Runner([agent], db=db)
 
 
@@ -306,7 +307,7 @@ def test_failed_listing_runs_again_when_sent_again(
     assert runner.run_pending(installation) == []  # 성공한 뒤에는 다시 하지 않는다
 
 
-@pytest.mark.parametrize("status", [s for s in S if s != S.FAILED])
+@pytest.mark.parametrize("status", [s for s in S if s not in (S.FAILED, S.EXPIRED)])
 def test_only_failed_listing_runs_again(session, runner, installation, status):
     runner.submit(installation, {"text": TEXT})
     [run_id] = runner.run_pending(installation)

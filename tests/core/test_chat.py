@@ -97,6 +97,13 @@ def test_llm_failure_hides_text(send, agent, llm, caplog):
     assert SECRET not in response.text + caplog.text
 
 
+def test_known_record_comes_with_the_answer(send, agent):
+    record = {"run_id": "r", "status": "REJECTED"}
+    agent.existing = lambda ctx, payload: record if payload["text"] == "본 글" else None
+    assert send(Llm(), "본 글").json()["existing"] == record
+    assert "existing" not in send(Llm(), "새 글").json()
+
+
 def test_web_chat_counts_against_the_daily_limit(send, agent, session):
     class Charged(Llm):
         def extract(self, *args, **kwargs):

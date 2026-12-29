@@ -7,9 +7,10 @@ import logging
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field, replace
-from datetime import time
+from datetime import datetime, time
 from typing import Any
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import or_, select
 from sqlalchemy.dialects.postgresql import insert
@@ -32,6 +33,7 @@ from globee.core.runner import (
 from globee.core.states import RunStatus, is_final
 
 log = logging.getLogger(__name__)
+SEOUL = ZoneInfo("Asia/Seoul")
 
 
 @dataclass
@@ -288,9 +290,12 @@ class Desk:
         try:
             # API 서버를 켜지 않아도 지난 카드가 닫혀야 다시 물을 수 있다
             self.runner.expire_approvals()
+            existing = self.runner.existing(installation, payload)
             self.runner.submit(installation, payload)
         except InvalidInput as error:
             return f"⚠️ {error}"
+        if existing:
+            return _again(existing)
         # 카드가 올라오지 않을 요청이면 기다리게 하지 않고 이유를 알린다
         new = [
             run for id_, run in self._runs(installation).items() if id_ not in before
@@ -384,7 +389,9 @@ class Desk:
         if not isinstance(choice, Choice):
             return None
         said = self.submit(choice.agent, choice.payload)
-        if said.startswith("⚠️"):
+        if said.startswith(
+            ("⚠️", "📂")
+        ):  # 거절과 지난 기록에는 작업 이름을 붙이지 않는다
             return said
         return f"{said} ({choice.job})"
 
@@ -404,6 +411,21 @@ class Desk:
             self.runner.run_pending(installation)
         except Exception as error:
             log.error("이어서 실행하지 못했습니다 (%s)", type(error).__name__)
+
+
+def _again(existing: dict) -> str:
+    """이미 받은 매물을 다시 넣었을 때 하는 말."""
+    day = datetime.fromisoformat(existing["checked_at"]).astimezone(SEOUL)
+    said = f"📂 {day:%m/%d}에 받은 매물이에요."
+    if existing["status"] == "ASKING":
+        return f"{said} 아직 질문의 답을 기다려요"
+    if not existing["can_recheck"]:
+        return f"{said} 카드를 확인해 주세요"
+    result = f" 결과는 {existing['result']}." if existing["result"] else ""
+    said = f"{said}{result}\n{existing['notice']} 웹에서 '다시 검사하기'를 눌러 주세요"
+    if existing["status"] == "REJECTED":
+        return said
+    return f"{said} (일정·할 일은 새로 만들지 않아요)"
 
 
 def _insert(session: Session, installation: UUID, key: str, payload: dict) -> None:

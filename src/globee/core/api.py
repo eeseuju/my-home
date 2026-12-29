@@ -516,8 +516,11 @@ def create_app(
 
     @app.post("/workspaces/{ws}/agents/{name}/trigger", status_code=202)
     def trigger(ws: UUID, name: str, payload: dict, me: User) -> dict:
-        accepted_id = runner.submit(find_installation(ws, name, me).id, payload)
-        return {"accepted_id": accepted_id}
+        installation = find_installation(ws, name, me).id
+        existing = runner.existing(installation, payload)
+        accepted_id = runner.submit(installation, payload)
+        found = {"existing": existing} if existing else {}
+        return {"accepted_id": accepted_id} | found
 
     @app.post("/workspaces/{ws}/chat")
     def chat(ws: UUID, body: ChatText, me: User) -> dict:
@@ -554,8 +557,10 @@ def create_app(
         row = rows[choice.agent]
         if not row.enabled:
             return answer | {"status": "sleeping"}
+        existing = runner.existing(row.id, choice.payload)  # trigger와 같다
         accepted_id = runner.submit(row.id, choice.payload)
-        return answer | {"status": "accepted", "accepted_id": accepted_id}
+        found = {"existing": existing} if existing else {}
+        return answer | {"status": "accepted", "accepted_id": accepted_id} | found
 
     @app.post("/workspaces/{ws}/agents/workout/recommend")
     def recommend_workout(ws: UUID, me: User) -> dict:
