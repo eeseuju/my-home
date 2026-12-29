@@ -553,3 +553,15 @@ def test_old_record_without_place_goes_to_the_webhook(places, marker):
     assert places.opened("42").exists("msg1")
     with pytest.raises(LookupUnavailable):
         places.opened("42", webhook=False).exists("msg1")
+
+
+def test_each_agent_can_have_its_own_channel(monkeypatch):
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", "abc.def")
+    monkeypatch.setenv("DISCORD_CHANNEL_ID", "11")
+    monkeypatch.setenv("DISCORD_CHANNEL_ID_FRIDGE", "22")
+    monkeypatch.setenv("DISCORD_CHANNEL_ID_DOG", "틀린 값")
+    monkeypatch.setenv("DISCORD_CHANNEL_ID_CALENDAR", "33")
+    monkeypatch.setenv("DISCORD_CHANNEL_ID_FORGE", "44")  # 보지 않는다
+    names = ("fridge", "dog", "forge", "calendar", "organizer")
+    places = [open_discord(n).place for n in names]
+    assert places == ["ch22", "ch11", "ch11", "ch33", "ch33"]

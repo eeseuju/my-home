@@ -398,7 +398,7 @@ def test_bot_edits_or_posts_again(prompt, gone):
 
     asyncio.run(go())
     assert (len(edits), len(sends)) == ((0, 1) if gone else (1, 0))
-    assert posted == [(prompt.id, 777 if gone else 555)]
+    assert posted == [(prompt.id, 777 if gone else 555, 2)]
 
 
 def test_webhook_sends_all_without_bot(world):
@@ -742,7 +742,7 @@ def test_two_posts_at_once_send_a_card_once(prompt):
     async def go():
         desk = FakeDesk(prompt)
         desk.pending = lambda: [] if posted else [prompt]
-        desk.mark_posted = lambda prompt_id, message: posted.append(prompt_id)
+        desk.mark_posted = lambda prompt_id, *args: posted.append(prompt_id)
         bot = Bot(desk, 1, 2, 7)
         bot.get_partial_messageable = lambda *a, **k: SimpleNamespace(send=send)
         await asyncio.wait_for(asyncio.gather(bot.post_now(), bot.post_now()), 5)
@@ -854,3 +854,58 @@ def test_heartbeat_only_while_connected(prompt):
 
     asyncio.run(go())
     assert beats == [1]
+
+
+FRIDGE = 33
+
+
+@pytest.mark.parametrize(("channel", "heard"), [(2, True), (FRIDGE, True), (9, False)])
+def test_every_configured_channel_is_heard(channel, heard):
+    async def main():
+        bot = Bot(FakeDesk(None), 1, 2, 7, channels={"fridge": FRIDGE})
+        assert bot.allowed(click("x", channel=channel)) is heard
+        assert bot.listens(channel) is heard
+
+    asyncio.run(main())
+
+
+def test_card_goes_to_the_agent_channel_and_is_edited_where_it_was_posted():
+    used = []
+
+    def channel(channel_id, **kwargs):
+        async def send(*args, **kwargs):
+            used.append(("send", channel_id))
+            return SimpleNamespace(id=100)
+
+        async def edit(**kwargs):
+            used.append(("edit", channel_id))
+
+        return SimpleNamespace(
+            send=send,
+            get_partial_message=lambda message: SimpleNamespace(edit=edit),
+        )
+
+    async def main():
+        bot = Bot(FakeDesk(None), 1, 2, 7, channels={"fridge": FRIDGE})
+        bot.get_partial_messageable = channel
+        new = Prompt(uuid4(), "제목", [], agent="fridge")
+        assert await bot.put(new) == (100, FRIDGE)
+        assert await bot.put(Prompt(uuid4(), "제목", [], agent="dog")) == (100, 2)
+        moved = Prompt(uuid4(), "제목", [], message=5, agent="fridge", channel=44)
+        assert await bot.put(moved) == (5, 44)
+        old = Prompt(uuid4(), "제목", [], message=5, agent="fridge")
+        assert await bot.put(old) == (5, 2)  # 채널을 적기 전의 글은 공용 채널에 있다
+        assert bot.allowed(click("x", channel=44), posted=44)
+
+    asyncio.run(main())
+    assert used == [("send", FRIDGE), ("send", 2), ("edit", 44), ("edit", 2)]
+
+
+def test_posted_channel_follows_the_result(world):
+    world.desk.submit("fridge", {"cook": True})
+    cards = world.desk.pending()
+    assert [c.agent for c in cards] == ["fridge"]
+    world.desk.mark_posted(cards[0].id, 555, FRIDGE)
+    world.press(cards[0], cards[0].buttons[-1]["label"])
+    [result] = world.desk.pending()
+    assert (result.message, result.channel) == (555, FRIDGE)

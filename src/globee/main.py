@@ -4,7 +4,7 @@ import logging
 import os
 
 from globee.adapters.discord import open_discord
-from globee.adapters.tracing import start_tracing
+from globee.adapters.tracing import decision_feedback, start_tracing
 from globee.agents import AGENTS
 from globee.core.api import create_app
 from globee.core.auth import fixed_token, keycloak
@@ -28,6 +28,7 @@ runner = Runner(
     AGENTS,
     checkpointer=open_checkpointer(),
     send=notify,
+    feedback=decision_feedback(),
     bot_agents=bot_agents(),
     bot_owner=OWNER,
     approval_base_url=os.environ.get("APPROVAL_BASE_URL", ""),
