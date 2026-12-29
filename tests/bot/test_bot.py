@@ -229,9 +229,17 @@ def test_command_choices_come_from_agents(prompt):
         }
 
     assert asyncio.run(go()) == {
-        "현황": {"calendar", "organizer", "fridge", "workout"},
+        "현황": {"calendar", "organizer", "fridge", "workout", "translator"},
         "쓰기": {"calendar", "fridge", "dog", "forge"},
-        "기록": {"calendar", "organizer", "fridge", "dog", "forge", "workout"},
+        "기록": {
+            "calendar",
+            "organizer",
+            "fridge",
+            "dog",
+            "forge",
+            "workout",
+            "translator",
+        },
     }
 
 
@@ -275,6 +283,12 @@ def test_lost_reply_still_removes_buttons_and_posts(prompt, caplog):
     assert len(asyncio.run(go()).answers) == 1
     assert edits == [{"view": None}] and posted == [1]
     assert "OSError" in caplog.text and "비밀 내용" not in caplog.text
+
+
+@pytest.fixture(autouse=True)
+def no_google_login(monkeypatch):
+    """이 노트북에 구글 로그인이 있어도 결과가 같게 한다."""
+    monkeypatch.setattr("globee.install.logged_in", lambda: False)
 
 
 def test_install_twice_makes_one(session):
