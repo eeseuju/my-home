@@ -14,6 +14,7 @@ from google.auth.transport.requests import AuthorizedSession
 from google.oauth2.service_account import Credentials
 from requests import RequestException, Response, Session
 
+from globee.core import connections
 from globee.core.contract import Action
 from globee.core.errors import (
     LookupUnavailable,
@@ -481,6 +482,7 @@ def open_calendar() -> GoogleCalendar:
     credentials = Credentials.from_service_account_file(
         os.environ["GOOGLE_SERVICE_ACCOUNT_FILE"], scopes=SCOPES
     )
+    calendar_id = connections.lookup("google_calendar")
     return GoogleCalendar(
-        AuthorizedSession(credentials), os.environ["GOOGLE_CALENDAR_ID"]
+        AuthorizedSession(credentials), calendar_id or os.environ["GOOGLE_CALENDAR_ID"]
     )

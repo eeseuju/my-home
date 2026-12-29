@@ -126,6 +126,24 @@ class BotPrompt(Base):
     created_at: Mapped[datetime] = mapped_column(server_default=NOW)
 
 
+class Connection(Base):
+    """글로브마다 연결한 외부 서비스."""
+
+    __tablename__ = "connections"
+    __table_args__ = (
+        CheckConstraint(
+            "service in ('google_calendar', 'google_sheet', 'todoist', 'discord')"
+        ),
+    )
+
+    workspace_id: Mapped[UUID] = mapped_column(
+        ForeignKey("workspaces.id"), primary_key=True
+    )
+    service: Mapped[str] = mapped_column(primary_key=True)
+    secret: Mapped[str]  # 암호화한 값. 로그와 응답에 남기지 않는다
+    created_at: Mapped[datetime] = mapped_column(server_default=NOW)
+
+
 class Memo(Base):
     """웹 화면의 메모판."""
 

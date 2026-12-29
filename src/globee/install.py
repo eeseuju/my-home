@@ -9,10 +9,11 @@ from uuid import UUID
 from sqlalchemy.dialects.postgresql import insert
 
 from globee.core import store
+from globee.core.connections import LOCAL_OWNER
 from globee.core.db import transaction
 from globee.core.models import AgentInstallation, Workspace
 
-OWNER = "demo-user"  # 로그인 전까지 시연에 쓰는 주인
+OWNER = LOCAL_OWNER
 FAIRIES = ("calendar", "organizer", "fridge")
 
 

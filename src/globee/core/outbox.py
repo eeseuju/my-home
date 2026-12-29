@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy.orm import Session
 
 from globee.core import store, words
+from globee.core.connections import in_globe
 from globee.core.contract import ASKING, Agent, AgentConfig
 from globee.core.errors import RetryableError
 from globee.core.states import RunStatus as S
@@ -129,7 +130,8 @@ def _send_one(
             text += f"\n{base_url.rstrip('/')}/approvals/{notice.run_id}"
 
         try:
-            send(name, text)
+            with in_globe(db, globe):
+                send(name, text)
         except (
             RetryableError
         ):  # 몰려서 안 받은 것은 실패로 세지 않고 다음 회차에 보낸다
