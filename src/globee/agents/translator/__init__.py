@@ -119,7 +119,7 @@ class TranslatorAgent:
         mail = gmail.read(mail_id)
         with self.db() as session:
             asked = store.asked_links(session, mine)
-        names = [a.name for a in mail.attachments if rules.is_media(a.name)]
+        names = [a.name for a in mail.attachments if rules.is_wanted(a.name)]
         files = [f"첨부 {len(names)}개"] if names else []
         links = []
         for key, link in find_links(mail.text).items():
@@ -164,7 +164,7 @@ class TranslatorAgent:
             names = self.shared().names(link)
         if names is None:  # 공유를 빠뜨린 의뢰일 수 있어서 버리지 않고 묻는다
             return f"{where} 링크 (안의 파일은 아직 몰라요)", []
-        media = [n for n in names if rules.is_media(n) or n.lower().endswith(".zip")]
+        media = [n for n in names if rules.is_wanted(n)]
         return (f"{where} {len(media)}개", media) if media else ("", [])
 
     def business_key(self, item: dict) -> str:

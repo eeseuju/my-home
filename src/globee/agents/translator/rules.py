@@ -40,6 +40,11 @@ def is_media(name: str) -> bool:
     return PurePath(name).suffix.lower() in MEDIA
 
 
+def is_wanted(name: str) -> bool:
+    """받을 파일. zip은 풀어 봐야 음성이나 영상이 있는지 안다."""
+    return is_media(name) or name.lower().endswith(".zip")
+
+
 def find_urls(text: str) -> list[str]:
     """본문의 https 주소. 글과 HTML에 같은 주소가 두 번 있어도 하나로 본다."""
     found = (url.rstrip(".,;") for url in _URL.findall(html.unescape(text)))

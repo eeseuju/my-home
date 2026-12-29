@@ -224,16 +224,13 @@ class Worker:
         gmail = self.gmail()
         mail = gmail.read(job.mail_id)
 
-        def wanted(name: str) -> bool:
-            return rules.is_media(name) or name.lower().endswith(".zip")
-
         for attachment in mail.attachments:
-            if wanted(attachment.name):
+            if rules.is_wanted(attachment.name):
                 path = free_path(source, attachment.name)
                 gmail.download(mail.id, attachment, path)
         for key, link in find_links(mail.text).items():
             if key in job.links:  # 카드로 물은 링크만 연다
-                self.shared().download(link, source, wanted)
+                self.shared().download(link, source, rules.is_wanted)
         for path in list(source.glob("*.[zZ][iI][pP]")):
             _unzip(path, source)
             path.unlink()

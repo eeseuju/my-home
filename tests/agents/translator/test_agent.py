@@ -1,5 +1,6 @@
 """메일 찾기부터 자막 txt까지. Gmail, 음성 인식, LLM만 가짜다."""
 
+import zipfile
 from contextlib import contextmanager
 from datetime import datetime
 from types import SimpleNamespace
@@ -367,6 +368,21 @@ def test_file_put_in_by_hand_is_used(world):
     world.answer("retry")
     world.worker.run_one()
     assert world.job().status == "done"
+
+
+def test_zip_attachment_is_asked_and_opened(world):
+    def zipped(mail_id, attachment, to):
+        with zipfile.ZipFile(to, "w") as archive:
+            archive.writestr("폴더/인터뷰.mp4", b"media")
+            archive.writestr("견적.pdf", b"no")
+
+    world.gmail = FakeGmail(mail(files=("자료.ZIP", "안내.pdf")))
+    world.gmail.download = zipped
+    world.agent.collect(world.ctx)
+    assert "첨부 1개" in "".join(world.answer("start").lines)
+    world.worker.run_one()
+    assert world.job().status == "done", world.job().error
+    assert [p.name for p in (world.where() / "원본").iterdir()] == ["인터뷰.mp4"]
 
 
 def test_empty_file_is_explained_and_received_again(world):
