@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import (
     ScalarSelect,
     case,
+    delete,
     exists,
     func,
     or_,
@@ -23,6 +24,8 @@ from globee.core.models import (
     Approval,
     Audit,
     BotPrompt,
+    GlobeVisit,
+    GuestEntry,
     Memo,
     Outbox,
     Run,
@@ -587,6 +590,72 @@ def delete_memo(session: Session, workspace_id: UUID, memo_id: UUID) -> bool:
     session.delete(memo)
     session.flush()
     return True
+
+
+def is_visitable(session: Session, workspace_id: UUID) -> bool:
+    return session.get(GlobeVisit, workspace_id, populate_existing=True) is not None
+
+
+def set_visitable(session: Session, workspace_id: UUID, visitable: bool) -> None:
+    if visitable:
+        session.execute(
+            insert(GlobeVisit)
+            .values(workspace_id=workspace_id)
+            .on_conflict_do_nothing()
+        )
+    else:
+        session.execute(delete(GlobeVisit).filter_by(workspace_id=workspace_id))
+
+
+def add_guest_entry(
+    session: Session,
+    workspace_id: UUID,
+    author: str,
+    text: str,
+    total_limit: int,
+    author_limit: int,
+) -> UUID | None:
+    """글로브 전체나 한 사람의 상한에 닿았으면 None."""
+    # 동시에 남겨도 상한을 넘지 않게 글로브 줄을 잠그고 센다
+    session.execute(
+        select(Workspace.id).where(Workspace.id == workspace_id).with_for_update()
+    )
+    total, mine = session.execute(
+        select(func.count(), func.count().filter(GuestEntry.author == author)).where(
+            GuestEntry.workspace_id == workspace_id
+        )
+    ).one()
+    if total >= total_limit or mine >= author_limit:
+        return None
+    entry = GuestEntry(workspace_id=workspace_id, author=author, text=text)
+    session.add(entry)
+    session.flush()
+    return entry.id
+
+
+def list_guest_entries(session: Session, workspace_id: UUID) -> list[dict]:
+    """최신순."""
+    rows = session.execute(
+        select(
+            GuestEntry.id,
+            GuestEntry.author,
+            GuestEntry.text,
+            GuestEntry.created_at.label("at"),
+        )
+        .where(GuestEntry.workspace_id == workspace_id)
+        .order_by(GuestEntry.created_at.desc(), GuestEntry.id)
+    )
+    return [dict(row) for row in rows.mappings()]
+
+
+def delete_guest_entry(session: Session, workspace_id: UUID, entry_id: UUID) -> bool:
+    """이 글로브의 글만 지운다."""
+    found = session.scalar(
+        delete(GuestEntry)
+        .filter_by(id=entry_id, workspace_id=workspace_id)
+        .returning(GuestEntry.id)
+    )
+    return found is not None
 
 
 def get_globe(session: Session, workspace_id: UUID) -> Workspace | None:

@@ -127,6 +127,29 @@ class BotPrompt(Base):
     created_at: Mapped[datetime] = mapped_column(server_default=NOW)
 
 
+class GlobeVisit(Base):
+    """줄이 있으면 방문을 허용한 글로브."""
+
+    __tablename__ = "globe_visits"
+
+    workspace_id: Mapped[UUID] = mapped_column(
+        ForeignKey("workspaces.id"), primary_key=True
+    )
+
+
+class GuestEntry(Base):
+    """방명록 한 줄."""
+
+    __tablename__ = "guestbook"
+    __table_args__ = (Index(None, "workspace_id", "created_at"),)
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=NEW_ID)
+    workspace_id: Mapped[UUID] = mapped_column(ForeignKey("workspaces.id"))
+    author: Mapped[str]
+    text: Mapped[str]  # 로그와 감사로그에 남기지 않는다
+    created_at: Mapped[datetime] = mapped_column(server_default=NOW)
+
+
 class Connection(Base):
     """글로브마다 연결한 외부 서비스."""
 
