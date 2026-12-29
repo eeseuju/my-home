@@ -173,12 +173,15 @@ class Runner:
         approval_base_url: str = "",
         bot_agents: tuple[str, ...] = (),
         bot_owner: str = "",
+        feedback: Callable[[str, bool], object] | None = None,
     ) -> None:
         self.agents = {agent.name: agent for agent in agents}
         self.db = db
         # 안 주면 메모리에 둔다. 그러면 서버를 껐다 켠 뒤에는 이어 갈 수 없다
         self.checkpointer = checkpointer or InMemorySaver()
         self.send = send  # 없으면 알림은 outbox에 쌓이기만 한다
+        # ("dog:<실행 번호>", 승인했는지). 사람의 결정을 LLM 기록에 표시한다
+        self.feedback = feedback
         self.approval_base_url = approval_base_url
         self.bot_agents = bot_agents  # 봇 글로브를 고르는 기준. 비면 봇을 안 쓴다
         self.bot_owner = bot_owner  # 봇이 맡는 글로브의 주인
@@ -403,6 +406,31 @@ class Runner:
                     )
         return started
 
+    def run_requested(self, installation_id: UUID) -> tuple[S, bool]:
+        """사용자 요청으로 한 건을 실행한다. 이미 있으면 그 상태를 돌려준다."""
+        agent, ctx = self._load(installation_id)
+        collect = getattr(agent, "collect_requested", None)
+        if collect is None:
+            raise InvalidInput("바로 요청할 수 없는 에이전트예요")
+        item = collect(ctx)
+        with self.db() as session:
+            if store.waiting_runs(session, installation_id):
+                return S.WAITING_APPROVAL, True
+            latest = store.find_latest_run(
+                session, installation_id, agent.business_key(item)
+            )
+            if latest is not None:
+                if latest.status != S.SKIPPED or latest.attempt > 1:
+                    return S(latest.status), True
+                # 정기 실행에서 건너뛴 날에도 한 번은 수동으로 요청할 수 있다.
+                item = {**item, "attempt": latest.attempt + 1}
+        run_id = self._start(agent, ctx, item)
+        with self.db() as session:
+            run = store.get_run(session, run_id)
+            if run is None:
+                raise InvalidInput("운동 제안 실행을 찾지 못했어요")
+            return S(run.status), False
+
     def card(self, run_id: UUID) -> dict:
         """승인을 기다리는 실행의 승인 카드."""
         run = self._waiting_run(run_id)
@@ -448,12 +476,26 @@ class Runner:
             actor = "core" if decision == "expired" else by
             store.set_status(session, run_id, S.WAITING_APPROVAL, new, actor=actor)
 
+        if new != S.EXPIRED:  # 만료는 사람의 판단이 아니다
+            self._mark(run, approved)
+
         if decision != "expired":  # 승인과 거절의 점수는 같다
             self._earn_answer(run.installation_id, run_id)
         if new != S.EXECUTING:
             return new  # 그래프를 이어서 돌리지 않으므로 외부는 바뀌지 않는다
         with self._as_globe(ctx):
             return self._resume(agent, graph, config, run_id, choice, journal)
+
+    def _mark(self, run: Run, approved: bool) -> None:
+        if self.feedback is None:
+            return
+        try:
+            with self.db() as session:
+                row = store.get_installation(session, run.installation_id)
+            if row is not None:
+                self.feedback(f"{row.agent}:{run.id}", approved)
+        except Exception as error:  # 결정은 이미 저장했다
+            log.warning("결정 표시 실패 (%s)", type(error).__name__)
 
     def _earn_answer(self, installation_id: UUID, run_id: UUID) -> None:
         try:  # 결정은 이미 저장했다. 여기서 실패하면 실행이 EXECUTING에 멈춘다

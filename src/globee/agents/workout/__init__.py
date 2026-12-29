@@ -18,6 +18,7 @@ from globee.adapters.google_calendar import GoogleCalendar, open_calendar
 from globee.adapters.llm import OpenAILLM, open_llm
 from globee.adapters.open_meteo import OpenMeteo, open_meteo
 from globee.agents.workout import followup, proposal, rules
+from globee.agents.workout.body import BodyMetrics
 from globee.agents.workout.catalog import CURATED_EXERCISES
 from globee.agents.workout.config import WorkoutConfig
 from globee.agents.workout.models import (
@@ -54,6 +55,7 @@ def seoul_today() -> date:
 
 
 class WorkoutAgent:
+    body_metrics = BodyMetrics()
     name = "workout"
     title = "핏 글로비"
     schedule: str | None = "30 6 * * *"  # 매일 06:30
@@ -304,6 +306,30 @@ class WorkoutAgent:
     def collect_scheduled(self, ctx: PlatformContext) -> list[dict]:
         return [*self.collect(ctx), {"proposal_day": self.today().isoformat()}]
 
+    def collect_requested(self, ctx: PlatformContext) -> dict:
+        return {"proposal_day": self.today().isoformat(), "requested": True}
+
+    def requested_says(
+        self, status: RunStatus, existing: bool, *, web: bool = False
+    ) -> str:
+        """바로 추천을 요청한 사람에게 할 말. Discord와 웹이 같이 쓴다."""
+        if status == RunStatus.WAITING_APPROVAL:
+            if existing:
+                card = "승인 카드를" if web else "채널의 카드를"
+                return f"이미 승인 대기 중인 운동 제안이 있어요. {card} 확인해 주세요."
+            if web:
+                return "추천을 준비했어요. 승인 카드를 확인해 주세요."
+            return "추천을 준비했어요. 채널에 승인 카드를 올릴게요."
+        if status == RunStatus.SKIPPED:
+            return "오늘이나 내일 운동할 수 있는 빈 시간을 찾지 못했어요."
+        if status in (RunStatus.SUCCEEDED, RunStatus.REJECTED, RunStatus.EXPIRED):
+            return "오늘의 운동 제안은 이미 처리했어요."
+        if status == RunStatus.MANUAL_REQUIRED:
+            return "이전 제안의 결과를 먼저 확인해 주세요."
+        if status == RunStatus.FAILED:
+            return "지금은 운동을 추천하지 못했어요."
+        return "운동 제안을 처리 중이에요. 잠시 뒤 다시 확인해 주세요."
+
     def business_key(self, item: dict) -> str:
         if "proposal_day" in item:
             return f"proposal:{item['proposal_day']}"
@@ -317,7 +343,9 @@ class WorkoutAgent:
         def plan(state: WorkoutState) -> dict:
             return {
                 "plan": self._proposal(
-                    ctx, date.fromisoformat(state["item"]["proposal_day"])
+                    ctx,
+                    date.fromisoformat(state["item"]["proposal_day"]),
+                    requested=state["item"].get("requested", False),
                 )
             }
 
@@ -406,7 +434,9 @@ class WorkoutAgent:
                 )
             session.flush()
 
-    def _proposal(self, ctx: PlatformContext, day: date) -> dict | None:
+    def _proposal(
+        self, ctx: PlatformContext, day: date, *, requested: bool = False
+    ) -> dict | None:
         config: WorkoutConfig = ctx.config
         mine = UUID(ctx.installation_id)
         now = self.now().astimezone(SEOUL)
@@ -428,7 +458,7 @@ class WorkoutAgent:
                 config.weekly_goal,
                 started_on,
             )
-            if nudge == rules.Nudge.NONE:
+            if not requested and nudge == rules.Nudge.NONE:
                 return None
             part = rules.pick_part(
                 day, history, config.split, start=rules.week_start(day, started_on)
@@ -457,6 +487,9 @@ class WorkoutAgent:
             if nudge == rules.Nudge.GAP
             else "이번 주 운동 목표까지 남은 날이 얼마 없어요."
         )
+
+        if requested:
+            reason = "요청하신 운동 루틴이에요."
 
         def variation(length: int, finish: datetime) -> dict:
             title = f"[운동] {part} {length}분"
