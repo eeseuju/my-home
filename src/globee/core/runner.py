@@ -168,6 +168,7 @@ def _request_approval(card: ApprovalCard) -> str | None:
 
 # 승인 카드의 '할 일' 중 Discord에 올리는 줄. 요정의 문구는 이 말로 시작해야 한다
 _DISCORD_LINE = re.compile(r"(discord|디스코드)\b", re.IGNORECASE)
+_CALENDAR_LINE = re.compile(r"(Google Calendar|구글 캘린더|캘린더)(?=\b)")
 
 
 class Runner:
@@ -275,6 +276,20 @@ class Runner:
             finished = [status for status in S if is_final(status)]
             found = store.find_old_checkpoints(session, finished, None, installation_id)
         self._delete_checkpoints(found)
+
+    def saved_in_app(self, run_id: UUID) -> bool:
+        """일정을 구글이 아니라 앱에 넣은 실행인지."""
+        with self.db() as session:
+            run = store.get_run(session, run_id)
+            if run is None or not any(
+                key.startswith("calendar.") for key in run.external_ids
+            ):
+                return False
+            installation = store.get_installation(session, run.installation_id)
+        if installation is None:
+            return False
+        with in_globe(self.db, installation.workspace_id):
+            return not_linked("google_calendar")
 
     def view(self, installation_id: UUID, query: dict[str, str]) -> dict:
         """에이전트가 열어 주는 읽기 전용 화면. 꺼진 설치도 볼 수 있다."""
@@ -518,8 +533,14 @@ class Runner:
             if any(x.startswith("할 일:") for x in card["planned"]) and not_linked(
                 "todoist"
             ):
-                note = "Todoist 연결이 없어 할 일은 만들지 않아요. 직접 챙겨 주세요"
+                note = "Todoist 연결이 없어 할 일은 앱에 저장해요"
                 card = {**card, "summary": [*card["summary"], note]}
+            if any(_CALENDAR_LINE.match(x) for x in card["planned"]) and not_linked(
+                "google_calendar"
+            ):
+                planned = [_CALENDAR_LINE.sub("앱 달력", x) for x in card["planned"]]
+                summary = [*card["summary"], "캘린더 연결이 없어 앱에 저장해요"]
+                card = {**card, "planned": planned, "summary": summary}
         return card
 
     def decide(

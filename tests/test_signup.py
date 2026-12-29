@@ -14,6 +14,7 @@ from globee.adapters import google_calendar, google_sheets
 from globee.adapters.discord import open_discord
 from globee.adapters.google_calendar import open_calendar
 from globee.adapters.google_sheets import open_sheet
+from globee.adapters.local_calendar import LocalCalendar
 from globee.adapters.todoist import open_todoist
 from globee.agents.calendar import CalendarAgent
 from globee.agents.dog import DogAgent
@@ -128,9 +129,11 @@ def test_concurrent_first_logins_make_one_globe(engine):  # noqa: F811
 def test_newcomer_cannot_open_owner_tools(session, db):
     _, _, ws = signed_up(session, db)
     with in_globe(db, ws):
-        for opener in [open_calendar, open_sheet, open_todoist]:
+        for opener in [open_sheet, open_todoist]:
             with pytest.raises(ConnectionMissing):
                 opener()
+        # 캘린더는 앱 달력이 열린다. 주인의 캘린더가 아니다
+        assert isinstance(open_calendar(), LocalCalendar)
         # Discord는 글 올리기를 건너뛰는 빈 것을 받는다. 주인의 웹훅은 들어 있지 않다
         discord = open_discord("fridge")
         assert not hasattr(discord, "url") and not hasattr(discord, "session")
@@ -157,8 +160,8 @@ def test_scheduled_runs_spend_no_ai_and_reach_nothing(session, db, monkeypatch):
     assert sent == []
     runs = [(row.status, row.errors) for row in session.query(Run)]
     notices = [row.status for row in session.query(Outbox)]
-    print("RUNS", runs, "NOTICES", notices)
-    assert runs == [("WAITING_APPROVAL", [])]  # 저녁을 묻는 카드 하나뿐
+    # 저녁 카드 하나, 앱 달력이 비어 있어 주말을 묻는 카드 둘
+    assert runs == [("WAITING_APPROVAL", [])] * 3
     assert notices == []  # 주인의 웹훅으로 가지 않는다. 받을 곳이 없어 조용히 버린다
 
 

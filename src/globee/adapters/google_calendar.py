@@ -6,6 +6,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime
+from typing import cast
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
@@ -479,11 +480,18 @@ def _event(item: dict) -> Event:
 
 
 def open_calendar() -> GoogleCalendar:
+    """연결하지 않은 남의 글로브는 우리 DB에 적는 캘린더를 연다(LocalCalendar)."""
     # shortcut: 캘린더가 하나다. 글로브를 하나 더 만들 때 설치마다 정해진 캘린더를 고르게 한다
+    try:
+        calendar_id = connections.lookup("google_calendar")
+    except connections.NotLinked:
+        from globee.adapters.local_calendar import LocalCalendar  # 서로 가져다 쓴다
+
+        db, workspace_id = cast(tuple, connections.current())  # 글로브 안에서만 난다
+        return cast(GoogleCalendar, LocalCalendar(db, workspace_id))
     credentials = Credentials.from_service_account_file(
         os.environ["GOOGLE_SERVICE_ACCOUNT_FILE"], scopes=SCOPES
     )
-    calendar_id = connections.lookup("google_calendar")
     return GoogleCalendar(
         AuthorizedSession(credentials), calendar_id or os.environ["GOOGLE_CALENDAR_ID"]
     )

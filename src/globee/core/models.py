@@ -224,3 +224,22 @@ class AffinityEvent(Base):
     points: Mapped[int]
     dedup_key: Mapped[str]
     at: Mapped[datetime] = mapped_column(server_default=NOW)
+
+
+class LocalEvent(Base):
+    """캘린더를 연결하지 않은 글로브의 일정."""
+
+    __tablename__ = "local_events"
+
+    workspace_id: Mapped[UUID] = mapped_column(
+        ForeignKey("workspaces.id"), primary_key=True
+    )
+    id: Mapped[str] = mapped_column(primary_key=True)
+    title: Mapped[str]
+    description: Mapped[str] = mapped_column(server_default=text("''"))
+    starts_at: Mapped[datetime]
+    ends_at: Mapped[datetime]
+    all_day: Mapped[bool] = mapped_column(server_default=text("false"))
+    updated_by: Mapped[str | None]
+    previous: Mapped[dict | None] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(server_default=NOW)

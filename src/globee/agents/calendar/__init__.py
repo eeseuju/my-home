@@ -38,6 +38,7 @@ from globee.core.contract import (
 )
 from globee.core.db import transaction
 from globee.core.errors import InvalidInput, LookupUnavailable, RejectedError
+from globee.core.models import LocalEvent
 from globee.core.states import RunStatus
 
 FROM = {"user": "직접 요청", "organizer": "정리 요정", "fridge": "냉장고 요정"}
@@ -134,11 +135,17 @@ class CalendarAgent:
         return str(found)
 
     def erase(self, ctx: PlatformContext) -> None:
-        """이 설치의 일정 요청을 지운다. 구글 캘린더의 일정은 남는다."""
+        """이 설치의 일정 요청과 앱에 저장한 일정을 지운다. 구글 캘린더의 일정은 남는다."""
         mine = UUID(ctx.installation_id)
         with self.db() as session:
             session.execute(
                 delete(CalendarRequest).where(CalendarRequest.installation_id == mine)
+            )
+            # 앱 달력은 글로브에 하나라 다른 요정이 넣은 일정도 같이 지운다
+            session.execute(
+                delete(LocalEvent).where(
+                    LocalEvent.workspace_id == UUID(ctx.workspace_id)
+                )
             )
 
     def collect(self, ctx: PlatformContext) -> list[dict]:

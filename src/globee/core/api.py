@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import date
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Query, Request, Response
@@ -94,6 +94,12 @@ class Connect(BaseModel):
 
     value: SecretStr  # 웹훅 주소, 토큰, 캘린더 ID. 응답과 로그에 남기지 않는다
     project_id: str | None = None  # todoist만. 비우면 관리함(Inbox)
+
+
+class TodoCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    done: StrictBool
 
 
 class AgentChange(BaseModel):
@@ -739,6 +745,26 @@ def create_app(
             check_globe(session, ws, me)
             connections.remove(session, ws, service)
 
+    def forge_todos(ws: UUID, me: str):
+        installation = find_installation(ws, "forge", me)
+        agent = runner.agents.get("forge")
+        if agent is None or not hasattr(agent, "todos"):
+            raise ApiError(404, "NOT_FOUND", "할 일 목록이 없어요")
+        # 꺼 둔 요정의 할 일도 보고 체크할 수 있다
+        return cast(Any, runner._load(installation.id, enabled_only=False))
+
+    @app.get("/workspaces/{ws}/agents/forge/todos")
+    def list_todos(ws: UUID, me: User) -> list[dict]:
+        """Todoist 대신 앱에 저장한 제련소 할 일."""
+        agent, ctx = forge_todos(ws, me)
+        return agent.todos(ctx)
+
+    @app.patch("/workspaces/{ws}/agents/forge/todos/{todo_id}", status_code=204)
+    def check_todo(ws: UUID, todo_id: UUID, body: TodoCheck, me: User) -> None:
+        agent, ctx = forge_todos(ws, me)
+        if not agent.check_todo(ctx, todo_id, body.done):
+            raise ApiError(404, "NOT_FOUND", "없는 할 일이에요")
+
     @app.get("/workspaces/{ws}/guestbook")
     def guestbook(ws: UUID, me: User) -> list[dict]:
         with runner.db() as session:
@@ -819,7 +845,10 @@ def create_app(
     def decide(run_id: UUID, body: Decision, me: User) -> dict:
         check_run(run_id, me)
         status = runner.decide(run_id, body.approved, me, body.choice, body.reason)
-        return {"run_id": run_id, "status": status}
+        done = {"run_id": run_id, "status": status}
+        if status == RunStatus.SUCCEEDED and runner.saved_in_app(run_id):
+            done["message"] = "앱에 저장했어요"
+        return done
 
     return app
 

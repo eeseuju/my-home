@@ -15,6 +15,7 @@ from globee.adapters.todoist import Todoist, open_todoist
 from globee.agents.calendar import CalendarAgent
 from globee.agents.calendar.schema import SEOUL
 from globee.agents.forge import ForgeAgent
+from globee.agents.forge.models import ForgeTodo
 from globee.core import connections
 from globee.core.api import create_app
 from globee.core.auth import fixed_token
@@ -154,7 +155,7 @@ def _forge_run(db):
         llm=FakeLLM(),
         db=db,
     )
-    return agent, {"text": TEXT}, [todo, calendar]
+    return agent, {"text": TEXT}, [todo]
 
 
 @pytest.mark.parametrize("make", [_calendar_run, _forge_run])
@@ -240,7 +241,7 @@ def test_card_hides_the_post_that_would_be_skipped(session, db, install, linked,
     card = runner.card(session.scalars(select(Run)).one().id)
 
     assert any("Discord" in line for line in card["planned"]) == shown
-    assert any("Calendar" in line for line in card["planned"])
+    assert any("앱 달력" in line for line in card["planned"])  # 캘린더 연결 없음
 
 
 @pytest.mark.parametrize("broken", [False, True])
@@ -405,7 +406,9 @@ def test_forge_uses_the_linked_todoist_or_skips_the_tasks(
     assert runner.decide(run.id, approved=True, by="user-1") == S.SUCCEEDED
     session.refresh(run)
     assert made == ([f"Bearer {SECRET}"] * len(made) if linked else [])
-    assert bool(made) == linked and calendar.created
+    assert bool(made) == linked and not calendar.created
+    local = session.scalars(select(ForgeTodo)).all()
+    assert bool(local) != linked and all(row.due_at for row in local)
 
 
 class Answer:

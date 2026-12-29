@@ -17,7 +17,7 @@ from globee.adapters.google_calendar import GoogleCalendar, open_calendar
 from globee.adapters.llm import OpenAILLM, open_llm
 from globee.adapters.todoist import Todoist, open_todoist
 from globee.agents.forge import store
-from globee.agents.forge.models import ForgeReport, ForgeSubmission
+from globee.agents.forge.models import ForgeReport, ForgeSubmission, ForgeTodo
 from globee.agents.forge.rules import (
     HELP_MESSAGE,
     find_slot,
@@ -33,7 +33,6 @@ from globee.core.contract import (
     Question,
     Record,
     Step,
-    skipped_action,
 )
 from globee.core.db import transaction
 from globee.core.errors import InvalidInput, RejectedError
@@ -43,9 +42,7 @@ from globee.core.states import RunStatus
 _HHMM = r"([01]\d|2[0-3]):[0-5]\d"
 _OPEN = time(8, 0)
 _CLOSE = time(23, 0)
-_NOTICE_INPUT = (
-    "글은 LLM 회사(OpenAI)에 전달되고, 할 일 제목은 Todoist 서버에 저장돼요."
-)
+_NOTICE_INPUT = "글은 LLM 회사(OpenAI)에 전달되고, 할 일 제목은 Todoist(연결이 없으면 앱)에 저장돼요."
 
 
 class ForgeConfig(AgentConfig):
@@ -75,6 +72,11 @@ class ForgeConfig(AgentConfig):
         return value
 
 
+def _due(start: datetime, number: int) -> datetime:
+    """number번째(1부터) 10분 할 일의 마감. 찾은 빈 시간부터 이어 붙인다."""
+    return start + timedelta(minutes=10 * number)
+
+
 class ForgeState(TypedDict, total=False):
     # 원문, 문장 분류, KPT, 한마디는 넣지 않는다. 상태는 Checkpointer에 저장된다
     item: dict  # collect가 돌려준 대상 (business_key, attempt, submission_id)
@@ -83,7 +85,6 @@ class ForgeState(TypedDict, total=False):
     blocks: int
     excuse_pct: int
     start: str
-    end: str
     titles: list[str]  # 승인에 꼭 필요한 할 일 제목만 예외로 둔다
     todo_title_mode: str
     humor: str
@@ -149,10 +150,18 @@ class ForgeAgent:
         """기한 지난 원문과 정리를 지운다. 꺼 두어도 24시간 약속은 지킨다."""
         store.purge(ctx.installation_id, db=self.db)
 
+    def todos(self, ctx: PlatformContext) -> list[dict]:
+        """앱에 저장한 할 일."""
+        return store.list_todos(ctx.installation_id, db=self.db)
+
+    def check_todo(self, ctx: PlatformContext, todo_id: UUID, done: bool) -> bool:
+        return store.check_todo(ctx.installation_id, todo_id, done, db=self.db)
+
     def erase(self, ctx: PlatformContext) -> None:
         """이 설치의 접수와 정리(일기 포함)를 모두 지운다."""
         mine = UUID(ctx.installation_id)
         with self.db() as session:
+            session.execute(delete(ForgeTodo).where(ForgeTodo.installation_id == mine))
             session.execute(
                 delete(ForgeReport).where(ForgeReport.installation_id == mine)
             )
@@ -227,7 +236,6 @@ class ForgeAgent:
                 "blocks": actual,
                 "excuse_pct": excuse_pct,
                 "start": slot.isoformat(),
-                "end": (slot + timedelta(minutes=actual * 10)).isoformat(),
                 "titles": titles,
                 "todo_title_mode": config.todo_title_mode,
                 "humor": config.humor,
@@ -242,31 +250,27 @@ class ForgeAgent:
             if start <= datetime.now(store.SEOUL):
                 raise RejectedError("시간이 지났어요. 다시 실행해 주세요")
             steps: list[Step] = [
-                Step("todo.create_task", {"title": title}, item=str(i))
+                Step(
+                    "todo.create_task",
+                    {"title": title, "due": _due(start, i).isoformat()},
+                    item=str(i),
+                )
                 for i, title in enumerate(state["titles"], 1)
             ]
-            steps.append(
-                Step(
-                    "calendar.create_event",
-                    {
-                        "title": "제련 실행",
-                        "start": state["start"],
-                        "end": state["end"],
-                        "description": "",
-                    },
-                )
+            content = (
+                f"🧾 할 일 세금 고지서 · 10분 × {state['blocks']}칸"
+                f" · 시작 {start:%Y-%m-%d %H:%M}"
             )
-            steps.append(
-                Step(
-                    "discord.post_message",
-                    {
-                        "content": (
-                            f"🧾 할 일 세금 고지서 · 10분 × {state['blocks']}칸"
-                            f" · 시작 {start:%Y-%m-%d %H:%M}"
-                        )
-                    },
-                )
-            )
+            if state["humor"] != "off":  # 한마디만 붙인다. KPT와 핑계 비중은 안 보낸다
+                try:
+                    _, body = store.load_report(
+                        ctx.installation_id, state["report_id"], db=self.db
+                    )
+                except RejectedError:  # 그 사이 정리가 지워졌으면 한마디만 뺀다
+                    body = None
+                if quip := (body or {}).get("quip"):
+                    content += f"\n{quip}"
+            steps.append(Step("discord.post_message", {"content": content}))
             ctx.execute(steps)
             return {}
 
@@ -292,11 +296,12 @@ class ForgeAgent:
 
     def approval_card(self, state: ForgeState) -> ApprovalCard:
         start = datetime.fromisoformat(state["start"])
-        end = datetime.fromisoformat(state["end"])
         planned = [
-            *(f"할 일: {title}" for title in state["titles"]),
-            f"캘린더: 제련 실행 ({start:%H:%M}~{end:%H:%M})",
-            "디스코드: 고지서 (칸 수와 시각만)",
+            *(
+                f"할 일: {title} ({_due(start, i):%H:%M})"
+                for i, title in enumerate(state["titles"], 1)
+            ),
+            "디스코드: 고지서 (칸 수, 시각, 한마디)",
         ]
         return ApprovalCard(
             title=f"🧾 할 일 세금 고지서 · 10분 × {state['blocks']}칸",
@@ -429,11 +434,10 @@ class ForgeAgent:
     def actions(self, ctx: PlatformContext) -> dict[str, Action]:
         try:
             todo = self.todoist().create_task_action()
-        except NotLinked:  # 남의 글로브에 Todoist가 없으면 할 일만 건너뛴다
-            todo = skipped_action("todo.create_task")
+        except NotLinked:  # 남의 글로브에 Todoist가 없으면 앱에 저장한다
+            todo = store.local_todo_action(ctx.installation_id, db=self.db)
         found = [
             todo,
-            self.calendar().create_event_action(),
             self.discord().post_message_action(),
         ]
         return {action.name: action for action in found}

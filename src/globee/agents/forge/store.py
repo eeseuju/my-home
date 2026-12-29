@@ -22,7 +22,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from globee.adapters.llm import LLMRefusedError, OpenAILLM, open_llm
-from globee.agents.forge.models import ForgeReport, ForgeSubmission
+from globee.agents.forge.models import ForgeReport, ForgeSubmission, ForgeTodo
 from globee.agents.forge.prompts import INSTRUCTIONS, user_text
 from globee.agents.forge.rules import (
     HELP_MESSAGE,
@@ -32,7 +32,7 @@ from globee.agents.forge.rules import (
     split_sentences,
 )
 from globee.agents.forge.schema import Extraction, clean_quip, is_unsafe, make_check
-from globee.core.contract import HandoffTarget, PlatformContext, Question
+from globee.core.contract import Action, HandoffTarget, PlatformContext, Question
 from globee.core.db import transaction
 from globee.core.errors import (
     HandoffRefused,
@@ -44,6 +44,7 @@ from globee.core.models import Run
 from globee.core.states import NEXT, RunStatus
 
 # 24시간 약속. 삭제가 한 시간마다 돌아서 기준을 한 시간 당긴다
+TODO_KEPT = timedelta(days=7)  # 체크한 할 일을 두는 기간
 RAW_HOURS = 23
 ANSWER_WAIT = timedelta(hours=24)  # 넘길지 묻고 기다리는 시간
 STUCK = timedelta(minutes=10)  # 이보다 오래 "넘기는 중"이면 결과를 모르는 것이다
@@ -476,6 +477,92 @@ def manage(
     return str(report_id)
 
 
+def local_todo_action(installation_id: str, db: DB = transaction) -> Action:
+    """Todoist 대신 앱에 저장하는 "todo.create_task". ID는 줄의 ID다."""
+    mine = UUID(installation_id)
+
+    def do(data: dict, marker: str) -> str:
+        with db() as session:
+            session.execute(
+                insert(ForgeTodo)
+                .values(
+                    installation_id=mine,
+                    marker=marker,
+                    title=data["title"],
+                    due_at=datetime.fromisoformat(data["due"]),
+                )
+                .on_conflict_do_nothing()
+            )
+        return find(marker) or ""
+
+    def find(marker: str) -> str | None:
+        with db() as session:
+            found = session.scalar(
+                select(ForgeTodo.id).filter_by(installation_id=mine, marker=marker)
+            )
+        return str(found) if found else None
+
+    def undo(external_id: str) -> None:
+        with db() as session:
+            session.execute(
+                delete(ForgeTodo).where(
+                    ForgeTodo.installation_id == mine,
+                    ForgeTodo.id == UUID(external_id),
+                )
+            )
+
+    def verify(external_id: str) -> bool:
+        with db() as session:
+            return (
+                session.scalar(
+                    select(ForgeTodo.id).filter_by(
+                        installation_id=mine, id=UUID(external_id)
+                    )
+                )
+                is not None
+            )
+
+    return Action("todo.create_task", do, undo, verify, find)
+
+
+def list_todos(installation_id: str, db: DB = transaction) -> list[dict]:
+    with db() as session:
+        rows = session.scalars(
+            select(ForgeTodo)
+            .filter_by(installation_id=UUID(installation_id))
+            .order_by(ForgeTodo.created_at, ForgeTodo.marker)
+        )
+        return [
+            {
+                "id": str(row.id),
+                "title": row.title,
+                "due": row.due_at and row.due_at.astimezone(SEOUL).isoformat(),
+                "done": row.done_at is not None,
+            }
+            for row in rows
+        ]
+
+
+def check_todo(
+    installation_id: str, todo_id: UUID, done: bool, db: DB = transaction
+) -> bool:
+    """없는 할 일이면 False. 이미 체크한 것을 다시 체크해도 지울 날은 그대로다."""
+    with db() as session:
+        found = session.execute(
+            update(ForgeTodo)
+            .where(
+                ForgeTodo.installation_id == UUID(installation_id),
+                ForgeTodo.id == todo_id,
+            )
+            .values(
+                done_at=func.coalesce(ForgeTodo.done_at, func.now()) if done else None
+            )
+            .returning(ForgeTodo.id)
+            .execution_options(synchronize_session=False)
+        ).first()
+    return found is not None
+
+
 def purge(installation_id: str, db: DB = transaction) -> None:
     """기한 지난 원문과 정리를 지운다. 일기(kept)와 넘긴 기록은 남긴다.
 
@@ -483,6 +570,12 @@ def purge(installation_id: str, db: DB = transaction) -> None:
     """
     installation = UUID(installation_id)
     with db() as session:
+        session.execute(  # 체크한 할 일만 지운다. 안 한 것은 계속 둔다
+            delete(ForgeTodo).where(
+                ForgeTodo.installation_id == installation,
+                ForgeTodo.done_at < func.now() - TODO_KEPT,
+            )
+        )
         session.execute(
             update(ForgeSubmission)
             .where(
