@@ -33,6 +33,7 @@ PANTRY = {
     "다진마늘",
 }
 IGNORED = {"물", "얼음"}  # 사지 않는 것
+PUBLIC = "public:"  # 공공 레시피 DB에서 온 레시피의 sheet_key 앞머리
 SAME = {"달걀": "계란", "파": "대파", "통깨": "깨", "참깨": "깨", "후춧가루": "후추"}
 COLUMNS = {
     "title": ("레시피명", "요리명", "음식명", "이름", "제목", "title", "name"),
@@ -65,6 +66,7 @@ class Recipe:
     id: str
     title: str
     needs: list[Need]
+    public: bool = False  # 공공 레시피 DB에서 온 것. 내 시트 레시피보다 뒤에 보여 준다
 
 
 @dataclass
@@ -100,6 +102,44 @@ def read_recipe(row: dict[str, str]) -> dict | None:
         "steps": steps[:2000],
         "source_url": url if re.fullmatch(r"https?://[^\s<>\"]{1,500}", url) else "",
     }
+
+
+def read_public(row: dict[str, str]) -> dict | None:
+    """공공 레시피 DB 한 건. 시트 레시피와 같은 모양으로 바꾼다."""
+    if not row.get("seq") or not row.get("title") or not row.get("ingredients"):
+        return None
+    return {
+        "sheet_key": f"{PUBLIC}{row['seq']}",
+        "title": row["title"][:100],
+        "ingredients": row["ingredients"][:1500],
+        "steps": row.get("steps", "")[:2000],
+        "source_url": "",
+    }
+
+
+def extra_needed(ingredients: str, stock: dict[str, Stock]) -> int:
+    """재료 글에서 재고에도 상비 재료에도 없는 것의 수. LLM 정리 전에 대충 세어 쉬운 것부터 고른다."""
+    names = set()
+    for part in re.split(r"[,\n]", ingredients):
+        found = re.match(r"[●•·\-\s]*([가-힣]+)", part)
+        if found:
+            names.add(standard(found[1]))
+    return len([n for n in names if n not in stock and n not in PANTRY | IGNORED])
+
+
+def names_to_search(stock: dict[str, Stock]) -> list[str]:
+    """공공 레시피 DB에 물어볼 재료. 다 쓴 것과 양념은 빼고, 최근에 확인한 것부터."""
+    left = [
+        s
+        for s in stock.values()
+        if s.level != "finished"
+        and s.tracking != "pantry"
+        and s.name not in PANTRY
+        and not (s.quantity is not None and s.quantity <= 0)
+    ]
+    oldest = datetime.min.replace(tzinfo=SEOUL)
+    left.sort(key=lambda s: (s.checked_at or oldest, s.name), reverse=True)
+    return [s.name for s in left]
 
 
 def have(
@@ -162,7 +202,11 @@ def names_to_ask(fits: list[Fit], limit: int) -> list[str]:
 def cookable(fits: list[Fit], limit: int) -> list[Fit]:
     """애매한 재료도 없는 것으로 보고, 살 것이 limit개 이하인 레시피만. 적은 것부터."""
     ready = [f for f in fits if len(f.missing) + len(f.unsure) <= limit]
-    return sorted(ready, key=lambda f: (len(f.missing) + len(f.unsure), f.recipe.title))
+    # 살 것이 같으면 내가 모은 시트 레시피가 먼저다
+    return sorted(
+        ready,
+        key=lambda f: (len(f.missing) + len(f.unsure), f.recipe.public, f.recipe.title),
+    )
 
 
 def amount(quantity: float | None, unit: str) -> str:
