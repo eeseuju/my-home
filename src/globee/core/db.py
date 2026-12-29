@@ -39,7 +39,11 @@ def engine() -> Engine:
         url,
         pool_pre_ping=True,
         hide_parameters=True,  # 오류 메시지에 저장하려던 값(매물 원문)을 넣지 않는다
-        connect_args={"connect_timeout": 10},
+        # 팀이 DB 하나를 같이 써서, 프로그램 하나가 붙잡는 연결을 적게 둔다
+        pool_size=2,
+        max_overflow=8,
+        # Supabase의 6543 포트는 문장마다 다른 연결을 줄 수 있어 준비된 문장을 못 쓴다
+        connect_args={"connect_timeout": 10, "prepare_threshold": None},
     )
 
 
@@ -69,7 +73,13 @@ def open_checkpointer() -> PostgresSaver:
     pool: ConnectionPool[psycopg.Connection[DictRow]] = ConnectionPool(
         # psycopg는 SQLAlchemy식 드라이버 표시(+psycopg)를 모른다
         os.environ["DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1),
-        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+        min_size=1,
+        max_size=4,
+        kwargs={
+            "autocommit": True,
+            "prepare_threshold": None,  # engine()과 같은 까닭
+            "row_factory": dict_row,
+        },
         check=ConnectionPool.check_connection,  # Neon은 쉬는 연결을 끊는다
         open=True,
     )
