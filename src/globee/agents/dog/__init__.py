@@ -53,6 +53,7 @@ from globee.agents.dog.rules import (
 from globee.agents.dog.schema import ListingInfo
 from globee.agents.dog.trades import load_trades
 from globee.core.contract import (
+    ASKING,
     Action,
     AgentConfig,
     ApprovalCard,
@@ -80,7 +81,6 @@ INSTRUCTIONS = """전세 매물 글에서 값을 읽는다. 위험한지는 판�
 - building_name: 글에 적힌 건물 이름 그대로
 """
 
-ASKING = "알려 주실 것이 있어요"  # 알림으로 나가므로 고정 문구만 쓴다
 _NOT_ASKED = "지금 묻는 질문이 아니에요"
 _TIME_KEPT = "📌 이미 받은 매물이라 방문 시각은 그대로예요"
 _BAD_REQUEST = "올바른 요청이 아니에요"

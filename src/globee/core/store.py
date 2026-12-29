@@ -1,11 +1,12 @@
 """실행과 승인을 저장하고 읽는다. core 테이블의 읽기·쓰기는 이 파일에만 둔다."""
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
     ScalarSelect,
     case,
+    delete,
     exists,
     func,
     or_,
@@ -23,6 +24,8 @@ from globee.core.models import (
     Approval,
     Audit,
     BotPrompt,
+    GlobeVisit,
+    GuestEntry,
     Memo,
     Outbox,
     Run,
@@ -192,6 +195,10 @@ def _add_notice(
     )
 
 
+# 이 시간 넘게 봇이 조용하면 웹훅으로도 알린다
+BOT_SILENCE = timedelta(minutes=3)
+
+
 def find_pending_notices(session: Session) -> list[tuple[UUID, int]]:
     """(알림 ID, 지금까지 실패한 횟수)."""
     rows = session.execute(
@@ -234,6 +241,39 @@ def has_bot_card(session: Session, run_id: UUID) -> bool:
     """봇이 이 실행의 카드를 만들었는지. 키 모양은 desk.py와 같아야 한다."""
     key = f"run:{run_id}"
     return session.scalar(select(BotPrompt.id).filter_by(key=key)) is not None
+
+
+def beat_bot(session: Session, workspace_id: UUID) -> None:
+    """봇이 살아 있다고 적는다. 새 표를 만들지 않고 bot_prompts의 닫힌 한 줄을 쓴다."""
+    installation = session.scalar(
+        select(AgentInstallation.id)
+        .filter_by(workspace_id=workspace_id)
+        .order_by(AgentInstallation.id)
+        .limit(1)
+    )
+    if installation is None:
+        return
+    payload = {"at": datetime.now(UTC).isoformat()}
+    session.execute(
+        insert(BotPrompt)
+        .values(
+            installation_id=installation,
+            key=f"alive:{workspace_id}",
+            payload=payload,
+            status="closed",
+            posted=True,
+        )
+        .on_conflict_do_update(index_elements=["key"], set_={"payload": payload})
+    )
+
+
+def bot_alive(session: Session, workspace_id: UUID) -> bool:
+    payload = session.scalar(
+        select(BotPrompt.payload).filter_by(key=f"alive:{workspace_id}")
+    )
+    if payload is None:
+        return False
+    return datetime.now(UTC) - datetime.fromisoformat(payload["at"]) < BOT_SILENCE
 
 
 def record_notice_failure(
@@ -393,6 +433,51 @@ def list_globes(session: Session, owner: str) -> list[dict]:
     return [dict(row) for row in rows.mappings()]
 
 
+def list_all_globes(session: Session) -> list[dict]:
+    """관리자용. 글로브 이름과 설정은 사용자가 쓴 글이라 읽지 않는다."""
+    rows = session.execute(
+        select(
+            Workspace.id,
+            Workspace.owner_user_id,
+            AgentInstallation.agent,
+            AgentInstallation.enabled,
+        )
+        .outerjoin(AgentInstallation, AgentInstallation.workspace_id == Workspace.id)
+        .order_by(Workspace.owner_user_id, Workspace.id, AgentInstallation.agent)
+    )
+    globes: dict[UUID, dict] = {}
+    for globe, owner, agent, enabled in rows:
+        found = globes.setdefault(globe, {"id": globe, "owner": owner, "agents": []})
+        if agent is not None:
+            found["agents"].append({"name": agent, "enabled": enabled})
+    return list(globes.values())
+
+
+def count_runs_by_status(session: Session) -> dict[str, int]:
+    rows = session.execute(select(Run.status, func.count()).group_by(Run.status))
+    return {status: count for status, count in rows}
+
+
+def list_failed_runs(session: Session) -> list[dict]:
+    """관리자용. 모든 글로브의 실패와 직접 확인 실행 최근 50개. 오류는 종류만 저장돼 있다."""
+    rows = session.execute(
+        select(AgentInstallation.agent, Run.created_at, Run.status, Run.errors)
+        .join(AgentInstallation, AgentInstallation.id == Run.installation_id)
+        .where(Run.status.in_([RunStatus.FAILED, RunStatus.MANUAL_REQUIRED]))
+        .order_by(Run.created_at.desc())
+        .limit(50)
+    )
+    return [
+        {
+            "agent": agent,
+            "at": at,
+            "status": status,
+            "error": errors[-1] if errors else None,
+        }
+        for agent, at, status, errors in rows
+    ]
+
+
 def find_bot_globe(
     session: Session, owner: str, agents: tuple[str, ...]
 ) -> UUID | None:
@@ -420,6 +505,17 @@ def create_globe(session: Session, owner: str, name: str) -> UUID:
     session.add(globe)
     session.flush()
     return globe.id
+
+
+def create_first_globe(session: Session, owner: str, agents: tuple[str, ...]) -> None:
+    """글로브가 하나도 없는 계정에 하나 만들고 요정을 설치한다."""
+    # 같은 계정의 동시 요청은 여기서 줄을 선다. 트랜잭션이 끝나면 풀린다
+    session.execute(select(func.pg_advisory_xact_lock(func.hashtext(owner))))
+    if list_globes(session, owner):
+        return
+    globe = create_globe(session, owner, "내 글로브")
+    for agent in agents:
+        add_installation(session, globe, agent, {})
 
 
 def add_installation(
@@ -494,6 +590,72 @@ def delete_memo(session: Session, workspace_id: UUID, memo_id: UUID) -> bool:
     session.delete(memo)
     session.flush()
     return True
+
+
+def is_visitable(session: Session, workspace_id: UUID) -> bool:
+    return session.get(GlobeVisit, workspace_id, populate_existing=True) is not None
+
+
+def set_visitable(session: Session, workspace_id: UUID, visitable: bool) -> None:
+    if visitable:
+        session.execute(
+            insert(GlobeVisit)
+            .values(workspace_id=workspace_id)
+            .on_conflict_do_nothing()
+        )
+    else:
+        session.execute(delete(GlobeVisit).filter_by(workspace_id=workspace_id))
+
+
+def add_guest_entry(
+    session: Session,
+    workspace_id: UUID,
+    author: str,
+    text: str,
+    total_limit: int,
+    author_limit: int,
+) -> UUID | None:
+    """글로브 전체나 한 사람의 상한에 닿았으면 None."""
+    # 동시에 남겨도 상한을 넘지 않게 글로브 줄을 잠그고 센다
+    session.execute(
+        select(Workspace.id).where(Workspace.id == workspace_id).with_for_update()
+    )
+    total, mine = session.execute(
+        select(func.count(), func.count().filter(GuestEntry.author == author)).where(
+            GuestEntry.workspace_id == workspace_id
+        )
+    ).one()
+    if total >= total_limit or mine >= author_limit:
+        return None
+    entry = GuestEntry(workspace_id=workspace_id, author=author, text=text)
+    session.add(entry)
+    session.flush()
+    return entry.id
+
+
+def list_guest_entries(session: Session, workspace_id: UUID) -> list[dict]:
+    """최신순."""
+    rows = session.execute(
+        select(
+            GuestEntry.id,
+            GuestEntry.author,
+            GuestEntry.text,
+            GuestEntry.created_at.label("at"),
+        )
+        .where(GuestEntry.workspace_id == workspace_id)
+        .order_by(GuestEntry.created_at.desc(), GuestEntry.id)
+    )
+    return [dict(row) for row in rows.mappings()]
+
+
+def delete_guest_entry(session: Session, workspace_id: UUID, entry_id: UUID) -> bool:
+    """이 글로브의 글만 지운다."""
+    found = session.scalar(
+        delete(GuestEntry)
+        .filter_by(id=entry_id, workspace_id=workspace_id)
+        .returning(GuestEntry.id)
+    )
+    return found is not None
 
 
 def get_globe(session: Session, workspace_id: UUID) -> Workspace | None:

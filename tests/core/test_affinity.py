@@ -306,7 +306,7 @@ def test_agent_defaults_keep_the_ranges(model):
         model(affinity_first_loss=101)
 
 
-def test_broken_saved_setting_keeps_the_agent_default():
-    runner = Runner([ForgeAgent()])
+def test_broken_saved_setting_keeps_the_agent_default(session):
+    runner = Runner([ForgeAgent()], db=lambda: nullcontext(session))
     row = AgentInstallation(agent="forge", config={"affinity_points": 999})
     assert runner.affinity_rule(row).affinity_first_loss == 0  # 제련소는 안 깎는다

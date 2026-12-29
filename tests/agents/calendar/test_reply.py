@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from globee.agents.calendar.schema import SEOUL
+from globee.core import words
 from tests.fairies_world import World
 
 
@@ -29,11 +30,11 @@ def test_says_why_there_is_no_card(session, days, is_event, said):
     assert said in send(world, "이명지", days, is_event)
     assert world.cards() == []
     assert "이미 보낸 글" in send(world, "이명지", days, is_event)
-    assert "카드가 올라와요" in send(world, "모레 이명지")
+    assert words.ACCEPTED in send(world, "모레 이명지")
     assert world.card()
 
 
 def test_same_text_twice(session):
     world = World(session)
-    assert "카드가 올라와요" in send(world, "모레 이명지")
+    assert words.ACCEPTED in send(world, "모레 이명지")
     assert "이미 보낸 글" in send(world, "모레 이명지")
