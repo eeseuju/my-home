@@ -2,6 +2,9 @@
 
 import json
 
+import pytest
+
+from globee.adapters.llm import LLMBadAnswerError
 from globee.agents.translator import rules
 from globee.agents.translator.review import MAX_ROUNDS, NO_BREAK, review
 from globee.agents.translator.schema import (
@@ -15,6 +18,7 @@ from globee.agents.translator.schema import (
     Segment,
     TranslatedSegment,
 )
+from globee.core.errors import RejectedError
 
 RUNNABLE = "러너블을 결합해 정교한 AI 워크플로를 만들 수 있습니다."
 
@@ -26,9 +30,15 @@ class FakeLLM:
         self.polished, self.wrong = list(polished), list(wrong)
         self.pick, self.asked = pick or {}, []
         self.issues, self.noted = issues or {}, None
+        self.broken = {}  # 형식 -> 몇 번째 부름부터 낼 오류
 
     def extract(self, instructions, text, schema, check=None):
         sent = json.loads(text)
+        if schema in self.broken:
+            left, error = self.broken[schema]
+            if left == 0:
+                raise error
+            self.broken[schema] = (left - 1, error)
         if schema is IssueBatch:
             self.noted = sent
             found = [Issue(id=i, issue=what) for i, what in self.issues.items()]
@@ -122,3 +132,33 @@ def test_issues_are_written_about_the_finished_text():
     assert one.issue == '"말"이 끊김'
     assert llm.noted["subtitles"][0]["text"] == "다듬은 말"
     assert llm.noted["noted"] == ["앞의 이슈"]
+
+
+BAD = LLMBadAnswerError("형식이 틀림")
+
+
+@pytest.mark.parametrize("schema", [PolishedBatch, Checked, IssueBatch])
+def test_bad_answers_leave_the_first_translation_marked(schema):
+    llm = FakeLLM()
+    llm.broken = {schema: (0, BAD)}
+    [one] = run(llm, "처음")
+    assert (one.lines, one.issue) == (["처음"], "검토 요망")
+
+
+def test_bad_answer_later_marks_only_what_had_not_passed():
+    llm = FakeLLM(
+        polished=[{1: "통과한 말", 2: "틀린 말"}],
+        wrong=[{2: "뜻이 다릅니다"}],
+        issues={2: "AI가 적은 이슈"},
+    )
+    llm.broken = {PolishedBatch: (1, BAD)}
+    first, second = run(llm, "하나", "둘")
+    assert (first.lines, first.issue) == (["통과한 말"], None)
+    assert (second.lines, second.issue) == (["둘"], "검토 요망")
+
+
+def test_running_out_of_quota_still_stops():
+    llm = FakeLLM()
+    llm.broken = {PolishedBatch: (0, RejectedError("LLM 한도가 소진되었습니다"))}
+    with pytest.raises(RejectedError):
+        run(llm, "처음")

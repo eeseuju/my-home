@@ -3,6 +3,9 @@
 줄 수와 길이는 코드가, 뜻은 LLM이 확인한다. 줄바꿈은 코드가 뽑은 자리에서 LLM이
 고른다. MAX_ROUNDS번 안에 통과하지 못하면 가장 나은 것을 쓴다. 끝나면 완성된 자막을
 원문과 견주어 사람이 확인할 점을 적는다.
+
+LLM의 답이 끝내 형식에 맞지 않으면 의뢰를 멈추지 않는다. 그때까지 가장 나은 자막을
+쓰고 "검토 요망"만 남긴다.
 """
 
 import json
@@ -11,6 +14,7 @@ from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
+from globee.adapters.llm import LLMBadAnswerError, LLMRefusedError
 from globee.agents.translator import rules
 from globee.agents.translator.schema import (
     CHECK,
@@ -30,6 +34,8 @@ MAX_ROUNDS = 3
 ISSUE = 30  # 이슈 한 줄의 글자 수
 # 통과하지 못한 것 중에서 고를 때의 벌점. 뜻이 틀린 것보다는 처음 번역이 낫다
 MEANING, SHAPE, FIRST, BREAK = 100, 10, 20, 1
+UNCHECKED = "검토 요망"
+NO_ANSWER = (LLMBadAnswerError, LLMRefusedError)
 NO_BREAK = "어디서 나눠도 뜻의 덩어리가 끊깁니다. 어순이나 말을 바꿔 주세요"
 
 
@@ -39,6 +45,7 @@ class State(TypedDict):
     best: dict[int, tuple[int, list[str]]]  # 벌점이 가장 적은 것
     failed: dict[int, str]  # 통과하지 못한 번호 -> 짧은 이유
     round: int
+    stopped: bool  # 답을 받지 못해 순환을 그만뒀다
     issues: dict[int, str]
 
 
@@ -59,6 +66,7 @@ def review(
         "best": {i: (FIRST, lines) for i, lines in first.items()},
         "failed": {},
         "round": 0,
+        "stopped": False,
         "issues": {},
     }
     source = {s.id: s.text for s in segments}
@@ -88,18 +96,25 @@ def _build(
     def shown(lines: dict[int, list[str]]) -> list[dict]:
         return [{"id": i, "source": source[i], "lines": lines[i]} for i in source]
 
+    def stop(state: State) -> dict:
+        unchecked = dict.fromkeys(state["todo"], UNCHECKED)
+        return {"stopped": True, "failed": state["failed"] | unchecked}
+
     def polish(state: State) -> dict:
         todo = state["todo"]
-        got = llm.extract(
-            POLISH.format(**names),
-            _json(
-                before=before,
-                subtitles=shown(state["lines"]),
-                todo=[{"id": i, "problem": why} for i, why in todo.items()],
-            ),
-            PolishedBatch,
-            check=_same_ids(list(todo)),
-        )
+        try:
+            got = llm.extract(
+                POLISH.format(**names),
+                _json(
+                    before=before,
+                    subtitles=shown(state["lines"]),
+                    todo=[{"id": i, "problem": why} for i, why in todo.items()],
+                ),
+                PolishedBatch,
+                check=_same_ids(list(todo)),
+            )
+        except NO_ANSWER:
+            return stop(state)
         fixed = {one.id: rules.tidy(one.lines, target) for one in got.segments}
         return {"lines": state["lines"] | fixed, "round": state["round"] + 1}
 
@@ -113,21 +128,24 @@ def _build(
             if len(whole[i]) > rules.LINE[target]
             and (found := rules.breaks(whole[i], target))
         }
-        got = llm.extract(
-            CHECK.format(**names),
-            _json(
-                subtitles=[
-                    {"id": i, "source": source[i], "text": whole[i]} for i in source
-                ],
-                todo=list(state["todo"]),
-                options=[
-                    {"id": i, "options": dict(enumerate(found, 1))}
-                    for i, found in options.items()
-                ],
-            ),
-            Checked,
-            check=_picks_from(options),
-        )
+        try:
+            got = llm.extract(
+                CHECK.format(**names),
+                _json(
+                    subtitles=[
+                        {"id": i, "source": source[i], "text": whole[i]} for i in source
+                    ],
+                    todo=list(state["todo"]),
+                    options=[
+                        {"id": i, "options": dict(enumerate(found, 1))}
+                        for i, found in options.items()
+                    ],
+                ),
+                Checked,
+                check=_picks_from(options),
+            )
+        except NO_ANSWER:
+            return stop(state)
         # 글자는 그대로라 고른 자리로 바로 나눈다
         cut = {pick.id for pick in got.breaks if pick.option == 0}
         for pick in got.breaks:
@@ -156,30 +174,40 @@ def _build(
 
     def note(state: State) -> dict:
         failed = state["failed"]
-        got = llm.extract(
-            NOTE.format(**names),
-            _json(
-                subtitles=[
-                    {
-                        "id": i,
-                        "source": source[i],
-                        "text": " ".join(state["best"][i][1]),
-                        "memo": memos[i],
-                        "failed": failed.get(i),
-                    }
-                    for i in source
-                ],
-                noted=noted,
-            ),
-            IssueBatch,
-        )
+        try:
+            got = llm.extract(
+                NOTE.format(**names),
+                _json(
+                    subtitles=[
+                        {
+                            "id": i,
+                            "source": source[i],
+                            "text": " ".join(state["best"][i][1]),
+                            "memo": memos[i],
+                            "failed": failed.get(i),
+                        }
+                        for i in source
+                    ],
+                    noted=noted,
+                ),
+                IssueBatch,
+            )
+        except NO_ANSWER:
+            return {"issues": dict.fromkeys(source, UNCHECKED) | failed}
         issues = dict(failed)  # LLM이 빠뜨려도 통과하지 못한 것은 꼭 알린다
         for one in got.issues:
+            if failed.get(one.id) == UNCHECKED:
+                continue
             if one.id in source and (text := rules.plain_issue(one.issue)):
                 issues[one.id] = text
         return {"issues": issues}
 
-    def after(state: State) -> str:
+    def after_polish(state: State) -> str:
+        return "note" if state["stopped"] else "check"
+
+    def after_check(state: State) -> str:
+        if state["stopped"]:
+            return "note"
         return "polish" if state["todo"] and state["round"] < MAX_ROUNDS else "note"
 
     graph = StateGraph(State)
@@ -187,8 +215,8 @@ def _build(
     graph.add_node("check", check)
     graph.add_node("note", note)
     graph.add_edge(START, "polish")
-    graph.add_edge("polish", "check")
-    graph.add_conditional_edges("check", after, ["polish", "note"])
+    graph.add_conditional_edges("polish", after_polish, ["check", "note"])
+    graph.add_conditional_edges("check", after_check, ["polish", "note"])
     graph.add_edge("note", END)
     return graph.compile()
 

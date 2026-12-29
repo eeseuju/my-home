@@ -42,6 +42,10 @@ class LLMRefusedError(RejectedError):
     """모델이 안전 정책 등으로 답을 거절했다. 다시 시도하지 않는다."""
 
 
+class LLMBadAnswerError(RejectedError):
+    """답이 끝내 정해진 형식이나 검사에 맞지 않았다."""
+
+
 @dataclass(frozen=True)
 class ImageInput:
     """모델에 함께 보낼 사진. bytes와 MIME 종류를 받는다."""
@@ -342,7 +346,9 @@ class OpenAILLM:
                 self._log_usage(
                     attempt, elapsed_ms, input_tokens, output_tokens, "incomplete"
                 )
-                raise RejectedError("LLM 응답이 길이 제한 등으로 잘렸습니다") from None
+                raise LLMBadAnswerError(
+                    "LLM 응답이 길이 제한 등으로 잘렸습니다"
+                ) from None
 
             if body.get("status") == "failed":
                 self._log_usage(
@@ -356,7 +362,7 @@ class OpenAILLM:
                 )
                 feedback = "정해진 JSON 형식으로 답해 주세요."
                 if attempt == attempts:
-                    raise RejectedError("LLM 응답에 결과가 없습니다") from None
+                    raise LLMBadAnswerError("LLM 응답에 결과가 없습니다") from None
                 continue
 
             try:
@@ -371,7 +377,7 @@ class OpenAILLM:
                 )
                 feedback = "요구한 스키마와 타입에 맞게 다시 답해 주세요."
                 if attempt == attempts:
-                    raise RejectedError(
+                    raise LLMBadAnswerError(
                         "LLM 응답이 스키마 검사를 통과하지 못했습니다"
                     ) from None
                 continue
@@ -384,7 +390,7 @@ class OpenAILLM:
                     )
                     feedback = reason.strip() or "조건에 맞게 다시 답해 주세요."
                     if attempt == attempts:
-                        raise RejectedError(
+                        raise LLMBadAnswerError(
                             "LLM 응답이 추가 검사를 통과하지 못했습니다"
                         ) from None
                     continue
