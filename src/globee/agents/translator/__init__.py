@@ -79,6 +79,7 @@ class TranslatorAgent:
     ) -> None:
         self.gmail, self.db, self.shared, self.now = gmail, db, shared, now
         self.folder = folder
+        self.passed: set[str] = set()  # 묻지 않고 넘긴 스팸
 
     # ---------- 메일 찾기 ----------
 
@@ -98,7 +99,10 @@ class TranslatorAgent:
         to_myself = gmail.search(
             f"newer_than:{ctx.config.days}d from:me to:me -in:drafts"
         )
-        ids = list(dict.fromkeys(found + to_myself))
+        # 처음 보는 고객의 메일은 스팸함에 들어가기도 한다
+        spam = set(gmail.search(f"in:spam newer_than:{ctx.config.days}d"))
+        spam -= {*found, *to_myself}
+        ids = list(dict.fromkeys([*found, *to_myself, *sorted(spam - self.passed)]))
         with self.db() as session:
             known = store.known_mails(session, mine, ids)
         failed = 0
@@ -106,7 +110,7 @@ class TranslatorAgent:
             if mail_id in known:
                 continue
             try:
-                self._read(gmail, mine, mail_id)
+                self._read(gmail, mine, mail_id, mail_id in spam)
             except LoginNeeded:
                 raise
             except LookupUnavailable:
@@ -115,7 +119,8 @@ class TranslatorAgent:
                 if failed == MAX_FAILED:
                     raise
 
-    def _read(self, gmail: Gmail, mine: UUID, mail_id: str) -> None:
+    def _read(self, gmail: Gmail, mine: UUID, mail_id: str, spam: bool) -> None:
+        """스팸은 음성이나 영상이 있는 것이 분명할 때만 묻는다."""
         mail = gmail.read(mail_id)
         with self.db() as session:
             asked = store.asked_links(session, mine)
@@ -126,10 +131,16 @@ class TranslatorAgent:
             if key in asked:
                 continue
             shown, inside = self._look(link, mail.text)
-            if shown:
+            if shown and (inside or not spam):
                 links.append(key)
                 files.append(shown)
                 names += inside
+        if spam:
+            if not any(rules.is_media(name) for name in names):
+                # DB에 적지 않아야 받은편지함으로 옮겼을 때 다시 본다
+                self.passed.add(mail_id)
+                return
+            files = [f"{one} (⚠️ 스팸함에서 찾았어요)" for one in files]
         job_id = uuid4()
         if files:  # 카드보다 먼저 적어야 봇이 올릴 때 읽을 수 있다
             request = local.Request(

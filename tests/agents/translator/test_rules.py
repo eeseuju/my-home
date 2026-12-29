@@ -78,16 +78,23 @@ def test_a_very_short_sentence_stays_with_the_next():
     assert [s.text for s in found] == ["네. 맞아요. 시작할게요 여러분."]
 
 
-def test_subtitle_file_is_srt_inside(tmp_path):
-    path = tmp_path / "a.txt"
+def test_issues_are_only_in_the_txt(tmp_path):
     sent = [segment(1, "Hello there", 0.65, 1.68), segment(2, "10", 3723.9, 3725)]
-    done = {1: TranslatedSegment(id=1, text="안녕\n\n하세요", note="확인")}
-    subtitles.write(path, sent, done)
-    assert path.read_bytes().startswith(b"\xef\xbb\xbf1\r\n")
-    assert path.read_text(encoding="utf-8-sig") == (
-        "1\n00:00:00,650 --> 00:00:01,680\n안녕 하세요\n"
+    subtitles.write(tmp_path / "1.5배_번역", sent, {1: ["안녕", "하세요"]}, {1: "확인"})
+    srt, txt = tmp_path / "1.5배_번역.srt", tmp_path / "1.5배_번역.txt"
+    assert srt.read_bytes().startswith(b"\xef\xbb\xbf1\r\n")
+    clean = (
+        "1\n00:00:00,650 --> 00:00:01,680\n안녕\n하세요\n"
         "\n2\n01:02:03,900 --> 01:02:05,000\n10\n"
     )
+    assert srt.read_text(encoding="utf-8-sig") == clean
+    marked = txt.read_text(encoding="utf-8-sig")
+    assert marked == clean.replace("1\n", "1 [❓ 확인]\n", 1)
+
+
+def test_issue_stays_on_one_line_inside_brackets():
+    assert rules.plain_issue(' "a"\n[b] ') == '"a" (b)'
+    assert len(rules.plain_issue("가" * 200)) == 60
 
 
 def test_language_of():
