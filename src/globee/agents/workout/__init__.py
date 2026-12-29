@@ -327,7 +327,10 @@ class WorkoutAgent:
         if status == RunStatus.MANUAL_REQUIRED:
             return "이전 제안의 결과를 먼저 확인해 주세요."
         if status == RunStatus.FAILED:
-            return "지금은 운동을 추천하지 못했어요."
+            return (
+                "지금은 추천을 만들지 못했어요. 캘린더 연결을 확인한 뒤 "
+                "다시 요청해 주세요. 바뀐 건 없어요."
+            )
         return "운동 제안을 처리 중이에요. 잠시 뒤 다시 확인해 주세요."
 
     def business_key(self, item: dict) -> str:

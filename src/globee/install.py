@@ -33,7 +33,7 @@ def starter_agents() -> tuple[str, ...]:
     """새 글로브에 까는 요정."""
     # 슬래시 명령이 쓰는 것도 넣는다. 제련소는 키가 없으면 봇이 볼 때마다 실패해 뺀다
     forge = ("forge",) if os.environ.get("FORGE_ENCRYPTION_KEY") else ()
-    return (*FAIRIES, "dog", *forge)
+    return (*FAIRIES, "dog", "workout", *forge)
 
 
 def install(db=transaction) -> UUID:

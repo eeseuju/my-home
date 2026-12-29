@@ -298,7 +298,7 @@ def test_install_twice_makes_one(session):
         return nullcontext(session)
 
     assert install(db) == install(db)
-    assert installed(session) == sorted([*FAIRIES, "dog"])
+    assert installed(session) == sorted([*FAIRIES, "dog", "workout"])
 
 
 def installed(session):
@@ -490,7 +490,7 @@ def test_install_keeps_the_globe_with_fairies(session):
     session.add(Workspace(id=FIRST_ID, owner_user_id=OWNER, name="새 글로브"))
     session.flush()
     assert install(db) == mine
-    assert len(installed(session)) == len(FAIRIES) + 1
+    assert len(installed(session)) == len(FAIRIES) + 2  # 탐지견과 핏 글로비
 
 
 def test_fairy_in_another_globe_goes_to_webhook(world):
