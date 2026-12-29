@@ -13,6 +13,7 @@ from opentelemetry.trace import StatusCode
 from pydantic import BaseModel, ValidationError
 from requests import RequestException, Response, Session
 
+from globee.core import connections, quota, settings
 from globee.core.errors import InvalidInput, RejectedError, RetryableError
 from globee.core.log import current_run
 from globee.core.toolcalls import note_retry, tracked
@@ -242,12 +243,14 @@ class OpenAILLM:
             "Content-Type": "application/json",
         }
         feedback: str | None = None
+        model = _chosen_model() or self.model
 
         for attempt in range(1, MAX_ATTEMPTS + 1):
             if attempt > 1:
                 note_retry(read=True)  # LLM 호출은 밖을 바꾸지 않는다
+            quota.charge()  # 다시 부르는 것도 비용이라 한 번씩 센다
             payload: dict[str, Any] = {
-                "model": self.model,
+                "model": model,
                 "instructions": instructions,
                 "input": [
                     {
@@ -381,6 +384,24 @@ class OpenAILLM:
             return parsed
 
         raise RejectedError("LLM 호출 재시도를 모두 소진했습니다")  # pragma: no cover
+
+
+# 글로브 밖(봇의 말 알아듣기)에서 쓸 관리자 선택. 봇이 주기적으로 적는다
+_outside_model = ""
+
+
+def use_model(name: str) -> None:
+    global _outside_model
+    _outside_model = name
+
+
+def _chosen_model() -> str:
+    """관리자가 고른 모델. 없으면 빈 글."""
+    current = connections.current()
+    if current is None:
+        return _outside_model
+    with current[0]() as session:
+        return settings.value(session, settings.LLM_MODEL, "")
 
 
 def open_llm() -> OpenAILLM:

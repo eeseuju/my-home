@@ -1,6 +1,7 @@
 """웹이 부르는 API. 누구인지는 auth.py가, 그 사람의 글로브인지는 여기서 확인한다."""
 
 import logging
+import os
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -16,12 +17,21 @@ from fastapi.security import (
     HTTPBearer,
     OAuth2AuthorizationCodeBearer,
 )
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    StringConstraints,
+    model_validator,
+)
 from sqlalchemy.exc import DataError
 
-from globee.core import store
+from globee.core import settings, store, words
 from globee.core.affinity import MAX_SCORE
 from globee.core.auth import CheckToken, LoginUnavailable
+from globee.core.contract import AgentConfig
 from globee.core.errors import InvalidInput
 from globee.core.models import AgentInstallation, Memo, Run
 from globee.core.runner import (
@@ -40,6 +50,12 @@ from globee.core.states import RunStatus
 log = logging.getLogger(__name__)
 MAX_MEMOS = 60  # 화면이 한 판에 보여 주는 수
 Scope = Literal["team", "mine"]  # 팀 메모, 나의 메모
+
+
+def _is_admin(user: str) -> bool:
+    """ADMIN_IDS에 적힌 로그인 사용자 ID. 비어 있으면 관리자가 없다."""
+    listed = os.environ.get("ADMIN_IDS", "").split(",")
+    return user in {one.strip() for one in listed if one.strip()}
 
 
 class ApiError(Exception):
@@ -72,6 +88,38 @@ class AgentChange(BaseModel):
 
     enabled: StrictBool | None = None
     config: dict = Field(default_factory=dict)  # 바꿀 칸만
+
+
+class AffinityDefaults(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # 다섯 칸을 함께 보낸다
+
+    affinity_points: StrictInt
+    affinity_first_day: StrictInt
+    affinity_first_loss: StrictInt
+    affinity_second_day: StrictInt
+    affinity_second_loss: StrictInt
+
+    @model_validator(mode="after")
+    def _same_limits_as_agents(self) -> "AffinityDefaults":
+        AgentConfig(**dict(self))
+        return self
+
+
+class SettingsChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # 보낸 것만 바꾼다
+
+    auto_create_globe: StrictBool | None = None
+    daily_llm_limit: (
+        Annotated[StrictInt, Field(ge=0, le=settings.MAX_DAILY_LLM_LIMIT)] | None
+    ) = None
+    starter_agents: Annotated[list[str], Field(min_length=1)] | None = None
+    affinity: AffinityDefaults | None = None
+    words: dict[str, str | None] | None = None  # null이면 기본 글로
+    # OpenAI 모델 이름 모양만 본다. 빈 글이면 .env의 값으로 돌아간다
+    llm_model: (
+        Annotated[str, StringConstraints(pattern=r"^([a-z][A-Za-z0-9._:-]{1,63})?$")]
+        | None
+    ) = None
 
 
 class NewMemo(BaseModel):
@@ -114,10 +162,14 @@ def create_app(
     check_token: CheckToken,
     login_url: str | None = None,
     starter: tuple[str, ...] = (),
+    auto_create: bool = False,
+    first: tuple[str, ...] = (),
 ) -> FastAPI:
     """login_url은 Keycloak realm 주소. /docs의 로그인 화면에만 쓴다.
 
-    starter를 주면 글로브가 없는 계정이 목록을 처음 볼 때 그 요정들로 하나를 만든다.
+    starter는 새 글로브에 깔 수 있는 요정. auto_create는 글로브가 없는 계정에 만들어 줄지의
+    기본값이고, 관리자가 화면에서 바꾸면 그 값을 쓴다. first는 관리자가 고르기 전에 새 글로브에
+    까는 요정. 비우면 starter 전부다.
     """
 
     @asynccontextmanager
@@ -154,6 +206,34 @@ def create_app(
 
     User = Annotated[str, Depends(current_user)]
 
+    def current_admin(me: User) -> str:
+        if not _is_admin(me):
+            raise ApiError(403, "FORBIDDEN", "관리자만 볼 수 있어요")
+        return me
+
+    Admin = Annotated[str, Depends(current_admin)]
+
+    # 관리자 주소는 설정 말고는 읽기만 한다. 글, 카드, 설정값, 키, 연결 값은 내보내지 않는다
+    @app.get("/admin/me")
+    def admin_me(me: User) -> dict[str, bool]:
+        return {"admin": _is_admin(me)}
+
+    @app.get("/admin/workspaces")
+    def admin_globes(me: Admin) -> list[dict]:
+        with runner.db() as session:
+            return store.list_all_globes(session)
+
+    @app.get("/admin/runs/counts")
+    def admin_counts(me: Admin) -> dict[str, int]:
+        with runner.db() as session:
+            found = store.count_runs_by_status(session)
+        return {status: found.get(status, 0) for status in RunStatus}
+
+    @app.get("/admin/runs/failed")
+    def admin_failed(me: Admin) -> list[dict]:
+        with runner.db() as session:
+            return store.list_failed_runs(session)
+
     def check_globe(session, ws: UUID, owner: str) -> None:
         globe = store.get_globe(session, ws)
         if globe is None:
@@ -177,8 +257,12 @@ def create_app(
     def globes(me: User) -> list[dict]:
         with runner.db() as session:
             found = store.list_globes(session, me)
-            if not found and starter:
-                store.create_first_globe(session, me, starter)
+            if (
+                not found
+                and starter
+                and settings.value(session, settings.AUTO_CREATE_GLOBE, auto_create)
+            ):
+                store.create_first_globe(session, me, chosen_starter(session))
                 found = store.list_globes(session, me)
             return found
 
@@ -186,6 +270,73 @@ def create_app(
     def create_globe(body: NewGlobe, me: User) -> dict:
         with runner.db() as session:
             return {"id": store.create_globe(session, me, body.name), "name": body.name}
+
+    first_agents = [name for name in first if name in starter] or list(starter)
+
+    def chosen_starter(session) -> tuple[str, ...]:
+        chosen = settings.value(session, settings.STARTER_AGENTS, first_agents)
+        # 고른 뒤에 키가 없어져 못 까는 요정은 뺀다
+        return tuple(name for name in chosen if name in starter) or starter
+
+    def show_settings(session) -> dict:
+        defaults = {
+            settings.AUTO_CREATE_GLOBE: auto_create,
+            settings.DAILY_LLM_LIMIT: settings.DEFAULT_DAILY_LLM_LIMIT,
+            settings.STARTER_AGENTS: first_agents,
+            settings.AFFINITY: AgentConfig().model_dump(
+                include=set(AffinityDefaults.model_fields)
+            ),
+            settings.WORDS: {},
+            settings.LLM_MODEL: os.environ.get("LLM_MODEL", ""),
+        }
+        shown = {}
+        for name, default in defaults.items():
+            last = settings.latest(session, name)
+            shown[name] = {
+                "value": default if last is None else last.value,
+                "default": default,
+                "changed_by": last and last.changed_by,
+                "changed_at": last and last.changed_at,
+            }
+        shown[settings.STARTER_AGENTS]["value"] = list(chosen_starter(session))
+        shown[settings.STARTER_AGENTS]["choices"] = list(starter)
+        shown[settings.WORDS]["default"] = words.DEFAULTS
+        shown[settings.LLM_MODEL]["value"] = (
+            shown[settings.LLM_MODEL]["value"] or defaults[settings.LLM_MODEL]
+        )
+        return shown
+
+    @app.get("/admin/settings")
+    def admin_settings(me: Admin) -> dict:
+        with runner.db() as session:
+            return show_settings(session)
+
+    @app.patch("/admin/settings")
+    def change_settings(body: SettingsChange, me: Admin) -> dict:
+        new = body.model_dump(exclude_none=True)
+        if not set(new.get(settings.STARTER_AGENTS, [])) <= set(starter):
+            raise InvalidInput("깔 수 없는 요정이 있어요")
+        if settings.STARTER_AGENTS in new:
+            new[settings.STARTER_AGENTS] = list(
+                dict.fromkeys(new[settings.STARTER_AGENTS])
+            )
+        with runner.db() as session:
+            if settings.WORDS in new:
+                merged = settings.value(session, settings.WORDS, {})
+                for key, text in (body.words or {}).items():
+                    if key not in words.DEFAULTS:
+                        raise InvalidInput(f"없는 문구예요: {key}")
+                    if text is None:
+                        merged = {k: v for k, v in merged.items() if k != key}
+                        continue
+                    try:
+                        merged = {**merged, key: words.check(key, text)}
+                    except ValueError as error:
+                        raise InvalidInput(str(error)) from None
+                new[settings.WORDS] = merged
+            for name, value in new.items():
+                settings.change(session, name, value, me)
+            return show_settings(session)
 
     def find_installation(ws: UUID, name: str, owner: str) -> AgentInstallation:
         with runner.db() as session:
@@ -201,6 +352,9 @@ def create_app(
         if agent:
             try:  # 직접 정하지 않은 칸은 기본값으로 채워 보여 준다
                 config = check_config(agent, config).model_dump(mode="json")
+                rule = runner.affinity_rule(row)  # 관리자 기본값까지 반영한 값
+                shared = rule.model_dump(include=set(AffinityDefaults.model_fields))
+                config |= {k: v for k, v in shared.items() if k in config}
             except InvalidInput:  # 꼭 필요한 설정을 아직 안 넣었다
                 pass
         return {

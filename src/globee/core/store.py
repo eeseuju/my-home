@@ -430,6 +430,51 @@ def list_globes(session: Session, owner: str) -> list[dict]:
     return [dict(row) for row in rows.mappings()]
 
 
+def list_all_globes(session: Session) -> list[dict]:
+    """관리자용. 글로브 이름과 설정은 사용자가 쓴 글이라 읽지 않는다."""
+    rows = session.execute(
+        select(
+            Workspace.id,
+            Workspace.owner_user_id,
+            AgentInstallation.agent,
+            AgentInstallation.enabled,
+        )
+        .outerjoin(AgentInstallation, AgentInstallation.workspace_id == Workspace.id)
+        .order_by(Workspace.owner_user_id, Workspace.id, AgentInstallation.agent)
+    )
+    globes: dict[UUID, dict] = {}
+    for globe, owner, agent, enabled in rows:
+        found = globes.setdefault(globe, {"id": globe, "owner": owner, "agents": []})
+        if agent is not None:
+            found["agents"].append({"name": agent, "enabled": enabled})
+    return list(globes.values())
+
+
+def count_runs_by_status(session: Session) -> dict[str, int]:
+    rows = session.execute(select(Run.status, func.count()).group_by(Run.status))
+    return {status: count for status, count in rows}
+
+
+def list_failed_runs(session: Session) -> list[dict]:
+    """관리자용. 모든 글로브의 실패와 직접 확인 실행 최근 50개. 오류는 종류만 저장돼 있다."""
+    rows = session.execute(
+        select(AgentInstallation.agent, Run.created_at, Run.status, Run.errors)
+        .join(AgentInstallation, AgentInstallation.id == Run.installation_id)
+        .where(Run.status.in_([RunStatus.FAILED, RunStatus.MANUAL_REQUIRED]))
+        .order_by(Run.created_at.desc())
+        .limit(50)
+    )
+    return [
+        {
+            "agent": agent,
+            "at": at,
+            "status": status,
+            "error": errors[-1] if errors else None,
+        }
+        for agent, at, status, errors in rows
+    ]
+
+
 def find_bot_globe(
     session: Session, owner: str, agents: tuple[str, ...]
 ) -> UUID | None:

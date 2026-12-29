@@ -1,6 +1,7 @@
 """공통 테이블의 모델. sql 폴더의 파일과 같아야 한다 (tests/core/test_models.py가 확인)."""
 
-from datetime import datetime
+from datetime import date, datetime
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import (
@@ -142,6 +143,29 @@ class Connection(Base):
     service: Mapped[str] = mapped_column(primary_key=True)
     secret: Mapped[str]  # 암호화한 값. 로그와 응답에 남기지 않는다
     created_at: Mapped[datetime] = mapped_column(server_default=NOW)
+
+
+class SettingChange(Base):
+    """관리자 설정의 변경 이력. 가장 새 줄이 지금 값이다."""
+
+    __tablename__ = "setting_changes"
+    __table_args__ = (Index(None, "name", "id"),)
+
+    id: Mapped[int] = mapped_column(Identity(always=True), primary_key=True)
+    name: Mapped[str]
+    value: Mapped[Any] = mapped_column(JSONB)
+    changed_by: Mapped[str]
+    changed_at: Mapped[datetime] = mapped_column(server_default=NOW)
+
+
+class LlmUsage(Base):
+    """사람이 하루에 부른 AI 횟수."""
+
+    __tablename__ = "llm_usage"
+
+    owner_user_id: Mapped[str] = mapped_column(primary_key=True)
+    day: Mapped[date] = mapped_column(primary_key=True)
+    calls: Mapped[int]
 
 
 class Memo(Base):

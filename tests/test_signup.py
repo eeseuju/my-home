@@ -86,9 +86,9 @@ def real_runner(db):
     )
 
 
-def signed_up(session, db, starter=None, **more):
+def signed_up(session, db, **more):
     runner = real_runner(db)
-    web = client(runner, starter=starter or starter_agents(), **more)
+    web = client(runner, starter=starter_agents(), auto_create=True, **more)
     [globe] = web.get("/workspaces").json()
     return runner, web, globe["id"]
 
@@ -98,7 +98,7 @@ def test_off_by_default(session, db):
 
 
 def test_first_login_makes_one_globe_with_only_the_calendar(session, db):
-    _, web, ws = signed_up(session, db, starter=FIRST_GLOBE)
+    _, web, ws = signed_up(session, db, first=FIRST_GLOBE)
     assert [g["id"] for g in web.get("/workspaces").json()] == [ws]  # 다시 와도 하나
     agents = web.get(f"/workspaces/{ws}/agents").json()
     assert [(a["name"], a["enabled"]) for a in agents] == [("calendar", True)]

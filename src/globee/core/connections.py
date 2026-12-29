@@ -41,6 +41,11 @@ def in_globe(db: Database, workspace_id: UUID) -> Iterator[None]:
         _current.reset(token)
 
 
+def current() -> tuple[Database, UUID] | None:
+    """지금 in_globe에 적힌 (DB, 글로브 ID)."""
+    return _current.get()
+
+
 def local_owner() -> str:
     """봇과 명령줄이 쓰는 글로브의 주인. 정하지 않으면 로그인 전 시연용 demo-user."""
     return os.environ.get("LOCAL_OWNER_ID", "").strip() or "demo-user"

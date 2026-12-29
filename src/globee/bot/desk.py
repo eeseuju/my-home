@@ -16,8 +16,8 @@ from sqlalchemy import or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from globee.adapters.llm import OpenAILLM, open_llm
-from globee.core import store, words
+from globee.adapters.llm import OpenAILLM, open_llm, use_model
+from globee.core import settings, store, words
 from globee.core.contract import Agent, Question
 from globee.core.db import transaction
 from globee.core.errors import InvalidInput
@@ -85,6 +85,9 @@ class Desk:
     # ---------- 올릴 것 ----------
 
     def beat(self) -> None:
+        with self.runner.db() as session:
+            words.load(session)
+            use_model(settings.value(session, settings.LLM_MODEL, ""))
         with self.db() as session:
             store.beat_bot(session, self.workspace_id)
 

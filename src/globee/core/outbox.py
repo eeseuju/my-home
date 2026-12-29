@@ -75,6 +75,7 @@ def _send_one(
         notice = store.claim_notice(session, notice_id, tries)
         if notice is None:  # 다른 서버가 잡았거나 이미 처리했다
             return
+        words.load(session)
         status, name, config, enabled, globe = store.get_notice_target(
             session, notice.run_id
         )

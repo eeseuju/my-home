@@ -1,8 +1,14 @@
 """봇과 알림이 사용자에게 하는 말. 바꿀 때는 여기만 고친다.
 
 에이전트가 만드는 카드 글은 각 에이전트에 있다.
+관리자가 화면에서 바꾼 글은 load가 이 값들을 덮어쓴다. 그래서 부를 때 words.이름으로 읽는다.
 """
 
+import re
+
+from sqlalchemy.orm import Session
+
+from globee.core import settings
 from globee.core.contract import ASKING
 from globee.core.states import RunStatus as S
 
@@ -59,3 +65,57 @@ LATER = "⏳ 지금은 할 수 없어요. 잠시 뒤 다시 해 주세요"
 UNSURE = "⚠️ 처리됐는지 확인하지 못했어요. 카드나 /현황을 확인해 주세요"
 BIG_PHOTO = "🖼️ 8MB 이하의 사진만 받아요"
 BAD_PHOTO = "🖼️ 사진을 읽지 못했어요. 다시 올려 주세요"
+
+_GROUPS = ("RESULT", "NOTICE")
+# 바꾼 글에도 그대로 있어야 하는 것: {자리표시자}와 /명령
+_KEEP = re.compile(r"\{[^{}]*\}|/[가-힣]+")
+MAX_LENGTH = 200
+DEFAULTS: dict[str, str] = {
+    **{
+        name: value
+        for name, value in list(globals().items())
+        if name.isupper() and not name.startswith("_") and isinstance(value, str)
+    },
+    **{
+        f"{group}.{state.name}": text
+        for group in _GROUPS
+        for state, text in globals()[group].items()
+    },
+}
+
+
+def check(key: str, text: str) -> str:
+    """바꿀 글을 검사해 쓸 모양으로 돌려준다. 앞뒤 공백은 기본 글을 따른다."""
+    default = DEFAULTS.get(key)
+    if default is None:
+        raise ValueError(f"없는 문구예요: {key}")
+    body = text.strip()
+    if (
+        not 0 < len(body) <= MAX_LENGTH
+        or "{" in _KEEP.sub("", body)
+        or "}" in (_KEEP.sub("", body))
+    ):
+        raise ValueError(f"{key}: 1~{MAX_LENGTH}자이고 새 자리표시자가 없어야 해요")
+    if sorted(_KEEP.findall(body)) != sorted(_KEEP.findall(default)):
+        kept = ", ".join(_KEEP.findall(default)) or "없음"
+        raise ValueError(f"{key}: 자리표시자와 명령은 그대로 두세요 ({kept})")
+    lead = default[: len(default) - len(default.lstrip())]
+    return lead + body + default[len(default.rstrip()) :]
+
+
+def apply(changed: dict[str, str]) -> None:
+    """바꾼 글로 덮어쓰고, 나머지는 기본 글로 되돌린다."""
+    for key, default in DEFAULTS.items():
+        try:
+            text = check(key, changed[key]) if key in changed else default
+        except ValueError:  # 저장한 뒤에 기본 글이 달라졌다
+            text = default
+        group, _, state = key.rpartition(".")
+        if group:
+            globals()[group][S[state]] = text
+        else:
+            globals()[key] = text
+
+
+def load(session: Session) -> None:
+    apply(settings.value(session, settings.WORDS, {}))
