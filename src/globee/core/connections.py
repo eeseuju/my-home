@@ -74,6 +74,24 @@ def owners() -> set[str]:
     return {local_owner(), *(one.strip() for one in listed if one.strip())}
 
 
+def from_env() -> list[str]:
+    """.env에 값이 있는 서비스 이름. 있는지만 보고 값은 돌려주지 않는다."""
+
+    def has(*names: str) -> bool:
+        return all(os.environ.get(name, "").strip() for name in names)
+
+    def any_of(prefix: str) -> bool:
+        return any(has(name) for name in os.environ if name.startswith(prefix))
+
+    found = {
+        "google_calendar": has("GOOGLE_SERVICE_ACCOUNT_FILE", "GOOGLE_CALENDAR_ID"),
+        "todoist": has("TODOIST_TOKEN"),
+        "discord": any_of("DISCORD_WEBHOOK_")
+        or (has("DISCORD_BOT_TOKEN") and any_of("DISCORD_CHANNEL_ID")),
+    }
+    return [service for service, ok in found.items() if ok]
+
+
 def lookup(service: str) -> str | None:
     """연결한 값. None이면 .env를 써도 된다. 둘 다 안 되면 ConnectionMissing."""
     current = _current.get()

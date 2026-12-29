@@ -1,5 +1,6 @@
 """연결 API와, 연결 없는 글로브의 승인. 외부에는 아무것도 보내지 않는다."""
 
+import os
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 
@@ -73,12 +74,15 @@ def test_connect_list_and_disconnect_never_show_the_value(session, db, caplog):
     put = client.put(f"{url}/discord", json={"value": HOOK})
     listed = client.get(url)
 
-    assert put.status_code == 204 and listed.json() == {"connected": ["discord"]}
+    assert put.status_code == 204 and listed.json() == {
+        "connected": ["discord"],
+        "from_env": [],
+    }
     stored = session.scalars(select(Connection.secret)).one()
     for text in (put.text, listed.text, caplog.text, stored):
         assert "secret-token" not in text
     assert client.delete(f"{url}/discord").status_code == 204
-    assert client.get(url).json() == {"connected": []}
+    assert client.get(url).json() == {"connected": [], "from_env": []}
 
 
 @pytest.mark.parametrize(
@@ -106,6 +110,24 @@ def test_other_addresses_are_refused(session, db, value):
 
     assert response.status_code == 422 and "secret-token" not in response.text
     assert session.scalars(select(Connection)).all() == []
+
+
+def test_env_services_are_named_only_to_the_owner(session, db, monkeypatch):
+    for name in list(os.environ):
+        if name.startswith(("DISCORD_", "GOOGLE_", "TODOIST_")):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("LOCAL_OWNER_ID", "owner")
+    monkeypatch.setenv("TODOIST_TOKEN", "secret-token")
+    monkeypatch.setenv("DISCORD_WEBHOOK_DOG", HOOK)
+    monkeypatch.setenv("GOOGLE_CALENDAR_ID", "me@example.com")  # 계정 파일이 없다
+    mine, theirs = _globe(session, "owner"), _globe(session, "user-1")
+
+    listed = _client(db, "owner").get(f"/workspaces/{mine}/connections")
+
+    assert listed.json() == {"connected": [], "from_env": ["todoist", "discord"]}
+    assert "secret-token" not in listed.text and HOOK not in listed.text
+    other = _client(db, "user-1").get(f"/workspaces/{theirs}/connections")
+    assert other.json()["from_env"] == []
 
 
 def test_only_known_services_and_only_my_globe(session, db):
@@ -312,7 +334,10 @@ def test_todoist_and_calendar_are_checked_then_saved_encrypted(session, db, capl
 
     assert check.seen == [(SECRET, "p1"), (CALENDAR, code["code"])]
     listed = client.get(url)
-    assert listed.json() == {"connected": ["google_calendar", "todoist"]}
+    assert listed.json() == {
+        "connected": ["google_calendar", "todoist"],
+        "from_env": [],
+    }
     stored = str(session.scalars(select(Connection.secret)).all())
     for text in (listed.text, caplog.text, stored):
         assert SECRET not in text and CALENDAR not in text
@@ -322,7 +347,7 @@ def test_todoist_and_calendar_are_checked_then_saved_encrypted(session, db, capl
         assert todoist.session.headers["Authorization"] == f"Bearer {SECRET}"
         assert connections.lookup("google_calendar") == CALENDAR
     assert client.delete(f"{url}/todoist").status_code == 204
-    assert client.get(url).json() == {"connected": ["google_calendar"]}
+    assert client.get(url).json() == {"connected": ["google_calendar"], "from_env": []}
 
 
 def test_code_differs_by_globe_and_stranger_gets_none(session, db):

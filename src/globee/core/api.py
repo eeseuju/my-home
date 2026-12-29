@@ -673,10 +673,18 @@ def create_app(
 
     @app.get("/workspaces/{ws}/connections")
     def list_connections(ws: UUID, me: User) -> dict:
-        """연결한 서비스 이름만. 값은 어디에도 돌려주지 않는다."""
+        """연결한 서비스 이름만. 값은 어디에도 돌려주지 않는다.
+
+        from_env는 주인이 .env로 쓰고 있는 것이다. 남에게는 늘 비어 있다.
+        """
         with runner.db() as session:
             check_globe(session, ws, me)
-            return {"connected": connections.linked(session, ws)}
+            return {
+                "connected": connections.linked(session, ws),
+                "from_env": connections.from_env()
+                if me in connections.owners()
+                else [],
+            }
 
     Service = Literal["discord", "todoist", "google_calendar"]
     unavailable = ApiError(503, "CONNECTION_UNAVAILABLE", "지금은 연결할 수 없어요")
