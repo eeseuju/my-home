@@ -30,9 +30,11 @@ class FakeGmail:
     def __init__(self, *mails):
         self.mails = {m.id: m for m in mails}
         self.reads = 0
+        self.spam = set()
 
     def search(self, query):
-        return list(self.mails)
+        spam = query.startswith("in:spam")
+        return [i for i in self.mails if (i in self.spam) == spam]
 
     def read(self, mail_id):
         self.reads += 1
@@ -283,6 +285,25 @@ def test_link_from_anyone_is_asked_then_opened(world, names):
     world.worker.run_one()
     assert world.shared.opened == [LINK]
     assert world.job().status == "done", world.job().error
+
+
+def test_spam_is_asked_only_when_it_surely_has_media(world):
+    world.gmail = FakeGmail(
+        mail("s1"),
+        mail("s2", files=("당첨.zip", "a.pdf")),
+        mail("s3", files=(), text="https://www.dropbox.com/scl/fo/abc/h?rlkey=k"),
+    )
+    world.gmail.spam = {"s1", "s2", "s3"}
+    world.agent.collect(world.ctx)
+    [card] = world.agent.questions(world.ctx)
+    assert "첨부 1개 (⚠️ 스팸함에서 찾았어요)" in "".join(card.lines)
+    reads = world.gmail.reads
+    world.agent.collect(world.ctx)
+    assert world.gmail.reads == reads  # 넘긴 스팸을 자꾸 읽지 않는다
+
+    world.gmail.spam = {"s1", "s2"}  # 받은편지함으로 옮기면 다시 본다
+    world.agent.collect(world.ctx)
+    assert len(world.agent.questions(world.ctx)) == 2
 
 
 def test_reply_with_the_old_link_is_not_asked_again(world):
