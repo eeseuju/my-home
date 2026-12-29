@@ -447,7 +447,7 @@ uv run --env-file .env python -m globee.agents.dog 천호동 빌라
 
 메일로 온 영상과 음성을 받아써서 한국어 ↔ 영어 자막으로 만듭니다. 쓰는 사람의 Gmail과 노트북에서만 돌고, API 서버는 없어도 되지만 Discord 봇은 켜야 합니다.
 
-`.env`의 "번역 요정" 칸을 채우고 [ffmpeg](https://ffmpeg.org/)를 깐 뒤 실행합니다. 두 번째 명령은 몇 GB를 받습니다. 자세한 안내는 [운영 안내](docs/runbook.md#번역-요정)에 있습니다.
+`.env`의 `GMAIL_OAUTH_FILE`, `HF_TOKEN`, `TRANSLATOR_DIR`을 채우고 [ffmpeg](https://ffmpeg.org/)를 깐 뒤 실행합니다. 두 번째 명령은 몇 GB를 받습니다. 자세한 안내는 [운영 안내](docs/runbook.md#번역-요정)에 있습니다.
 
 ```sh
 uv run --env-file .env python -m globee.core.db

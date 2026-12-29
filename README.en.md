@@ -447,7 +447,7 @@ It sorts out a venting post and makes a to-do "tax bill". The automated tests us
 
 It transcribes audio and video received by email and makes Korean ↔ English subtitles. It runs only with the user's own Gmail and laptop. The API server is not needed, but the Discord bot must be on.
 
-Fill in the translator section of `.env`, install [ffmpeg](https://ffmpeg.org/), then run the commands below. The second one downloads several GB. See the [runbook](docs/runbook.md#번역-요정) (Korean) for details.
+Fill in `GMAIL_OAUTH_FILE`, `HF_TOKEN` and `TRANSLATOR_DIR` in `.env`, install [ffmpeg](https://ffmpeg.org/), then run the commands below. The second one downloads several GB. See the [runbook](docs/runbook.md#번역-요정) (Korean) for details.
 
 ```sh
 uv run --env-file .env python -m globee.core.db
