@@ -18,7 +18,7 @@ uv run python -m globee.phoenix_prompts             # http://localhost:6006/prom
 | `bot-pick-job` | 말로 시키기: 어느 일인지 고르기 |
 | `calendar-event` | 캘린더: 글에서 일정 뽑기 |
 | `fridge-receipt`, `fridge-recipes` | 냉장고: 영수증, 레시피 |
-| `organizer-event-kind`, `organizer-pick`, `organizer-ideas` | 모임: 일정 종류, 추천, 활동 제안 |
+| `organizer-event-kind`, `organizer-pick` | 모임: 일정 종류, 추천 |
 
 ## 써 보기
 

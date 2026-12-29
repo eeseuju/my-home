@@ -28,11 +28,9 @@ from globee.agents.fridge.schema import (
     RecipesOut,
 )
 from globee.agents.organizer.schema import (
-    IDEAS,
     PICK,
     SORT_EVENT,
     EventKind,
-    Ideas,
     Picks,
 )
 from globee.core.chat import PICK_JOB, Pick
@@ -103,7 +101,6 @@ def practices() -> list[Practice]:
             "1. 연습 미술관 | 종류 place | 위치 가짜동 | 가격 모름 | 정보 실내",
             Picks,
         ),
-        Practice("organizer-ideas", IDEAS, "이미 본 활동: 종이접기", Ideas),
     ]
 
 

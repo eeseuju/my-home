@@ -20,7 +20,9 @@ from globee.core.toolcalls import note_retry, tracked
 
 API_URL = "https://api.openai.com/v1/responses"
 MAX_ATTEMPTS = 3
+WEB_SEARCH_ATTEMPTS = 2  # 웹 검색은 느리고 호출마다 돈이 더 든다
 DEFAULT_TIMEOUT = 30.0
+WEB_SEARCH_TIMEOUT = 90.0  # 웹 검색은 여러 페이지를 읽어서 오래 걸린다
 # OpenAI 공식 문서(File inputs / Images and vision): 파일당 50MB 미만, PNG/JPEG/WEBP/GIF
 MAX_IMAGE_BYTES = 50 * 1024 * 1024
 ALLOWED_IMAGE_TYPES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
@@ -229,12 +231,13 @@ class OpenAILLM:
         *,
         images: Sequence[ImageInput] = (),
         check: Callable[[T], str | None] | None = None,
+        web_search: bool = False,
     ) -> T:
         """글(과 사진)을 지시문에 따라 schema 형식으로 돌려준다.
 
         - user_text는 instructions와 섞지 않고 따로 보낸다.
-        - tool은 켜지 않고, store=False로 저장 옵션을 끈다.
-        - 호출은 처음을 포함해 최대 3번이다.
+        - tool은 web_search=True일 때 웹 검색 하나만 켠다. store=False로 저장 옵션을 끈다.
+        - 호출은 처음을 포함해 최대 3번이다. 웹 검색은 2번이다.
         """
         _validate_images(images)
         strict_schema = _make_strict_schema(schema.model_json_schema())
@@ -243,9 +246,10 @@ class OpenAILLM:
             "Content-Type": "application/json",
         }
         feedback: str | None = None
+        attempts = WEB_SEARCH_ATTEMPTS if web_search else MAX_ATTEMPTS
         model = _chosen_model() or self.model
 
-        for attempt in range(1, MAX_ATTEMPTS + 1):
+        for attempt in range(1, attempts + 1):
             if attempt > 1:
                 note_retry(read=True)  # LLM 호출은 밖을 바꾸지 않는다
             quota.charge()  # 다시 부르는 것도 비용이라 한 번씩 센다
@@ -268,16 +272,21 @@ class OpenAILLM:
                 },
                 "store": False,
             }
+            if web_search:
+                payload["tools"] = [{"type": "web_search"}]
+            timeout = (
+                max(self.timeout, WEB_SEARCH_TIMEOUT) if web_search else self.timeout
+            )
 
             started = time.monotonic()
             try:
                 response = self.session.post(
-                    API_URL, headers=headers, json=payload, timeout=self.timeout
+                    API_URL, headers=headers, json=payload, timeout=timeout
                 )
             except RequestException:
                 elapsed_ms = int((time.monotonic() - started) * 1000)
                 self._log_usage(attempt, elapsed_ms, None, None, "network_error")
-                if attempt == MAX_ATTEMPTS:
+                if attempt == attempts:
                     raise RetryableError(
                         "LLM 호출에 실패했습니다 (네트워크·시간 초과)"
                     ) from None
@@ -292,13 +301,13 @@ class OpenAILLM:
                     self._log_usage(attempt, elapsed_ms, None, None, "http_429_quota")
                     raise RejectedError("LLM 한도가 소진되었습니다") from None
                 self._log_usage(attempt, elapsed_ms, None, None, "http_429")
-                if attempt == MAX_ATTEMPTS:
+                if attempt == attempts:
                     raise RetryableError("LLM 요청이 너무 많습니다 (429)") from None
                 continue
 
             if status >= 500:
                 self._log_usage(attempt, elapsed_ms, None, None, f"http_{status}")
-                if attempt == MAX_ATTEMPTS:
+                if attempt == attempts:
                     raise RetryableError(f"LLM 서버 오류입니다 ({status})") from None
                 continue
 
@@ -310,13 +319,13 @@ class OpenAILLM:
                 body = response.json()
             except ValueError:
                 self._log_usage(attempt, elapsed_ms, None, None, "invalid_body")
-                if attempt == MAX_ATTEMPTS:
+                if attempt == attempts:
                     raise RejectedError("LLM 응답 형식이 깨졌습니다") from None
                 continue
 
             if not isinstance(body, dict):
                 self._log_usage(attempt, elapsed_ms, None, None, "invalid_body")
-                if attempt == MAX_ATTEMPTS:
+                if attempt == attempts:
                     raise RejectedError("LLM 응답 형식이 깨졌습니다") from None
                 continue
 
@@ -346,7 +355,7 @@ class OpenAILLM:
                     attempt, elapsed_ms, input_tokens, output_tokens, "missing_output"
                 )
                 feedback = "정해진 JSON 형식으로 답해 주세요."
-                if attempt == MAX_ATTEMPTS:
+                if attempt == attempts:
                     raise RejectedError("LLM 응답에 결과가 없습니다") from None
                 continue
 
@@ -361,7 +370,7 @@ class OpenAILLM:
                     "validation_failed",
                 )
                 feedback = "요구한 스키마와 타입에 맞게 다시 답해 주세요."
-                if attempt == MAX_ATTEMPTS:
+                if attempt == attempts:
                     raise RejectedError(
                         "LLM 응답이 스키마 검사를 통과하지 못했습니다"
                     ) from None
@@ -374,7 +383,7 @@ class OpenAILLM:
                         attempt, elapsed_ms, input_tokens, output_tokens, "check_failed"
                     )
                     feedback = reason.strip() or "조건에 맞게 다시 답해 주세요."
-                    if attempt == MAX_ATTEMPTS:
+                    if attempt == attempts:
                         raise RejectedError(
                             "LLM 응답이 추가 검사를 통과하지 못했습니다"
                         ) from None

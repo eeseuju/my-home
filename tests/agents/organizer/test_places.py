@@ -154,8 +154,11 @@ def test_sheet_comes_first_then_the_food_db(world):
 
 def test_empty_sheet_goes_straight_to_the_food_db(world):
     assert "국수집" in "\n".join(ask(world, []).lines)
+    assert "Search" not in [name for name, *_ in world.llm.asked]  # DB에 있으면 끝
 
 
 def test_llm_may_refuse_every_place(world):
     assert "찾지 못했어요" in ask(world, [SAVED], most=0).title
-    assert [name for name, *_ in world.llm.asked].count("Picks") == 2
+    names = [name for name, *_ in world.llm.asked]
+    assert names.count("Picks") == 2
+    assert names[-1] == "Search"  # 시트와 DB 다음이 웹 검색
