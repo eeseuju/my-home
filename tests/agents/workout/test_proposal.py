@@ -4,11 +4,14 @@ from unittest.mock import Mock
 from zoneinfo import ZoneInfo
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from globee.adapters.open_meteo import SlotForecast
 from globee.agents.workout import WorkoutAgent
 from globee.agents.workout.models import WorkoutExercise, WorkoutLog, WorkoutSessionItem
+from globee.bot.desk import Desk
+from globee.core.api import create_app
 from globee.core.errors import LookupUnavailable, RejectedError, ResultUnknownError
 from globee.core.models import AgentInstallation, Approval, Outbox, Run
 from globee.core.runner import Runner
@@ -317,3 +320,60 @@ def test_pending_legacy_light_choice_can_still_be_approved(
     assert runner.decide(run_id, True, "user-1", choice="가볍게") == S.SUCCEEDED
     [event] = calendar.made.values()
     assert event["title"] == "[운동] 상체 30분"
+
+
+@pytest.mark.parametrize(("button", "written"), [(0, 1), (1, 1), (2, 0)])
+def test_discord_manual_proposal_reuses_approval_flow(
+    workout, session, button, written
+):
+    runner, installation, calendar, discord = workout
+    row = session.get(AgentInstallation, installation)
+    row.installed_at = NOW
+    session.flush()
+    desk = Desk(runner, row.workspace_id, db=runner.db)
+
+    runner.run_scheduled("workout")
+    assert session.scalar(select(Run.status)) == S.SKIPPED
+    assert desk.recommend_workout() == "추천을 준비했어요. 채널에 승인 카드를 올릴게요."
+    assert "이미 승인 대기 중" in desk.recommend_workout()
+    [card] = desk.pending()
+    assert [choice["label"] for choice in card.buttons] == [
+        "캘린더에 추가",
+        "오늘은 가볍게",
+        "오늘은 패스",
+    ]
+    assert "요청하신 운동 루틴이에요." in card.lines
+    assert calendar.made == {}
+    assert discord.tries == 0
+
+    desk.mark_posted(card.id)
+    desk.answer(card.id, button, "discord:1")
+    desk.answer(card.id, button, "discord:1")
+    assert len(calendar.made) == len(discord.posts) == written
+    assert "이미 처리했어요" in desk.recommend_workout()
+    if written:
+        [event] = calendar.made.values()
+        assert ("30분" if button == 1 else "60분") in event["title"]
+
+
+def test_web_recommendation_is_for_the_owner_of_an_enabled_fairy(workout, session):
+    runner, installation, _, _ = workout
+    row = session.get(AgentInstallation, installation)
+    app = create_app(runner, {"owner": "user-1", "other": "user-2"}.get)
+    path = f"/workspaces/{row.workspace_id}/agents/workout/recommend"
+    with TestClient(app) as client:
+        owner = {"Authorization": "Bearer owner"}
+        assert client.post(path).status_code == 401
+        other = client.post(path, headers={"Authorization": "Bearer other"})
+        assert other.status_code == 403
+
+        first = client.post(path, headers=owner).json()
+        assert (first["status"], first["existing"]) == ("WAITING_APPROVAL", False)
+        assert first["message"] == "추천을 준비했어요. 승인 카드를 확인해 주세요."
+        again = client.post(path, headers=owner).json()
+        assert again["existing"] and "이미 승인 대기 중" in again["message"]
+        assert "채널" not in again["message"]
+
+        runner.configure(installation, None, False)
+        off = client.post(path, headers=owner)
+        assert off.status_code == 422 and off.json()["code"] == "INVALID_INPUT"

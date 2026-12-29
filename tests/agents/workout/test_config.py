@@ -34,9 +34,11 @@ def test_sleep_window_can_cross_midnight():
     assert config.sleep_window.end == time(7, 0)
 
 
-def test_location_is_required():
-    with pytest.raises(ValidationError):
-        WorkoutConfig()
+def test_location_defaults_to_seoul_city_hall():
+    config = WorkoutConfig()
+
+    assert (config.lat, config.lon) == (37.5665, 126.9780)
+    assert WorkoutConfig(**SEOUL_SPOT).lat == 37.5  # 보낸 값이 먼저다
 
 
 @pytest.mark.parametrize(
