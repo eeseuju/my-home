@@ -111,13 +111,27 @@ class Desk:
                 .order_by(BotPrompt.created_at)
             )
             return [
-                replace(_prompt(row), agent=name)
+                replace(self._shown(row, name), agent=name)
                 for row, name, config in rows
                 if now is None
                 or "message" in row.payload
                 or name not in self.runner.agents
                 or not is_quiet(self.runner.agents[name], config, now)
             ]
+
+    def _shown(self, row: BotPrompt, agent: str) -> Prompt:
+        """DB에 남기면 안 되는 말은 올리는 순간에만 붙인다."""
+        prompt = _prompt(row)
+        more = getattr(self.runner.agents.get(agent), "chat_lines", None)
+        if more is None or "question" not in row.payload:
+            return prompt
+        try:
+            return replace(
+                prompt, lines=[*more(row.payload["question"]), *prompt.lines]
+            )
+        except Exception as error:  # 못 붙여도 카드는 올린다
+            log.error("카드에 덧붙이지 못함 (%s)", type(error).__name__)
+            return prompt
 
     def mark_posted(
         self, prompt_id: UUID, message: int | None = None, channel: int | None = None

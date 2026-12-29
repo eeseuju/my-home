@@ -8,6 +8,7 @@ from uuid import UUID
 
 from sqlalchemy.dialects.postgresql import insert
 
+from globee.adapters.google_login import logged_in
 from globee.core import store
 from globee.core.connections import local_owner
 from globee.core.db import transaction
@@ -32,7 +33,7 @@ def starter_agents() -> tuple[str, ...]:
     """새 글로브에 까는 요정."""
     # 슬래시 명령이 쓰는 것도 넣는다. 제련소는 키가 없으면 봇이 볼 때마다 실패해 뺀다
     forge = ("forge",) if os.environ.get("FORGE_ENCRYPTION_KEY") else ()
-    return (*FAIRIES, "dog", *forge)
+    return (*FAIRIES, "dog", "workout", *forge)
 
 
 def install(db=transaction) -> UUID:
@@ -44,7 +45,9 @@ def install(db=transaction) -> UUID:
             session.add(row)
             session.flush()
             globe = row.id
-        for agent in starter_agents():
+        # 번역은 주인의 Gmail을 읽어서 새 글로브(starter_agents)에는 깔지 않는다
+        mine = ("translator",) if logged_in() else ()
+        for agent in (*starter_agents(), *mine):
             session.execute(
                 insert(AgentInstallation)
                 .values(workspace_id=globe, agent=agent)

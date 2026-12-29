@@ -2,42 +2,58 @@
 
 <p align="right"><a href="README.md">한국어</a> | <strong>English</strong></p>
 
-[![Contributors][contributors-shield]][contributors-url]
-[![Issues][issues-shield]][issues-url]
-[![License][license-shield]][license-url]
-
-<br />
 <div align="center">
-  <a href="https://github.com/mjlee0914/my-home">
-    <img src="images/logo.png" alt="Globee logo" width="96" height="96">
+  <a href="https://github.com/eeseuju/my-home">
+    <img src="images/logo.png" alt="Globee House snow globe" width="220">
   </a>
 
-  <h1 align="center">🔮 Globee</h1>
+  <h1>Globee House</h1>
 
-  <p align="center">
-    A personal lifestyle manager where fairies inside snow globes take care of your everyday chores.
+  <p>
+    <strong>Globee: little friends who look after your day</strong>
     <br />
-    Each fairy (agent) prepares the work, and always asks a person before changing anything outside.
+    A personal lifestyle manager where fairies in a snow globe take care of your everyday chores.
     <br />
-    <br />
-    <a href="docs/architecture.md"><strong>Architecture docs (Korean) »</strong></a>
-    <br />
-    <br />
-    <a href="#usage">Run the demo</a>
+    The fairies prepare the work. You always make the decision.
+  </p>
+
+[![Contributors][contributors-shield]][contributors-url]
+[![Issues][issues-shield]][issues-url]
+[![Python][Python-badge]][Python-url]
+[![LangGraph][LangGraph-badge]][LangGraph-url]
+[![FastAPI][FastAPI-badge]][FastAPI-url]
+[![PostgreSQL][Postgres-badge]][Postgres-url]
+
+  <p>
+    <a href="#demo">Watch the demo</a>
     &middot;
-    <a href="https://github.com/mjlee0914/my-home/issues/new?labels=bug">Report Bug</a>
+    <a href="#agents">Meet the fairies</a>
     &middot;
-    <a href="https://github.com/mjlee0914/my-home/issues/new?labels=enhancement">Request Feature</a>
+    <a href="#getting-started">Get started</a>
+    &middot;
+    <a href="docs/architecture.md">Architecture docs (Korean)</a>
   </p>
 </div>
+
+<a id="demo"></a>
+
+<div align="center">
+  <img src="images/demo.gif" alt="Globee House demo: turning fairies on, approving a suggestion so it lands in the calendar and Discord, and undoing everything when a step fails" width="100%">
+  <br />
+  <sub>Demo of the Globee House web UI (in Korean). It runs on sample data, and the Calendar, Todoist and Discord panels are recreations of the real apps.</sub>
+</div>
+
+<br />
 
 <details>
   <summary>Table of Contents</summary>
   <ol>
+    <li><a href="#demo">Demo</a></li>
     <li>
       <a href="#about-the-project">About The Project</a>
       <ul>
-        <li><a href="#agents">Agents</a></li>
+        <li><a href="#agents">Fairies (Agents)</a></li>
+        <li><a href="#approval">Ask First, Undo on Failure</a></li>
         <li><a href="#current-status">Current Status</a></li>
         <li><a href="#built-with">Built With</a></li>
       </ul>
@@ -75,13 +91,9 @@
 <a id="about-the-project"></a>
 ## About The Project
 
-[![Prototype screen][product-screenshot]](images/main.png)
-
-> 🚧 **Draft:** This screen is an early prototype from the previous concept ("Our House"). It will be replaced by a 3D snow globe view.
-
 Everyday chores are scattered across many apps. Checking a single jeonse listing means jumping between a price site, a notepad and a calendar; expiry dates in the fridge live only in your memory; and a new workout habit rarely survives past day three.
 
-**Globee** hands these chores to fairies inside snow globes. You keep one globe per living space, such as home or work, and install the agents you need inside it.
+**Globee House** hands these chores to fairies, called Globees, inside snow globes. You keep one globe per living space, such as home or work, and install the agents you need inside it.
 
 | On screen | In code | Meaning |
 | --- | --- | --- |
@@ -95,18 +107,79 @@ Everyday chores are scattered across many apps. Checking a single jeonse listing
 * **Personal:** One globe is used by one person only.
 
 <a id="agents"></a>
-### Agents
+### Fairies (Agents)
 
-| Phase | Agent | Code name | Owner | When it runs | External tools |
-| --- | --- | --- | --- | --- | --- |
-| 1 | Jeonse Fraud Detector | `dog` | Seungju Lee | 5-minute schedule after a listing is submitted | Public data (read), Google Calendar, Todoist |
-| 1 | [Workout Agent](src/globee/agents/workout/README.md) | `workout` | Myungji Lee | Daily at 06:30 | Open-Meteo (read), Google Calendar, messenger (tested with Discord) |
-| 1 | Fridge Keeper | `fridge` | Justine Won | Recipe suggestion around 18:00, items near expiry | TBD |
-| 2 | Meetup Course Manager | TBD | Justine Won | TBD | TBD |
-| 2 | Project Reviver | `reviver` | Seungju Lee | Daily at 09:00 or on demand | GitHub, Linear, Discord (draft) |
-| 2 | Mentality Forge | `forge` | Seungju Lee | When a post is submitted on the web | Todoist, Google Calendar, Discord (draft) |
+Turn on only the fairies you need. Everyone's set can be different.
 
-> We do not pick a single representative use case. In the presentation, each agent briefly shows its own flow. Each agent's README holds its detailed design.
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="images/globies/calendar.webp" alt="Calendar Globee" height="180"><br />
+      <strong>Calendar Globee</strong> <code>calendar</code><br />
+      <sub>Adds dated plans to your calendar and warns about overlaps</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="images/globies/workout.webp" alt="Fit Globee" height="180"><br />
+      <strong>Fit Globee</strong> <code>workout</code><br />
+      <sub>Reads your log and suggests a workout only when needed</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="images/globies/fridge.webp" alt="Fridge Globee" height="180"><br />
+      <strong>Fridge Globee</strong> <code>fridge</code><br />
+      <sub>Remembers your groceries and picks dinner from them</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33%">
+      <img src="images/globies/organizer.webp" alt="Outing Globee" height="180"><br />
+      <strong>Outing Globee</strong> <code>organizer</code><br />
+      <sub>Suggests places and gifts for upcoming plans</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="images/globies/forge.webp" alt="Diary Globee" height="180"><br />
+      <strong>Diary Globee</strong> <code>forge</code><br />
+      <sub>Turns excuses in your diary into 10-minute tasks</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="images/globies/dog.webp" alt="Detective Globee" height="180"><br />
+      <strong>Detective Globee</strong> <code>dog</code><br />
+      <sub>Reads jeonse listings and looks for signs of fraud</sub>
+    </td>
+  </tr>
+</table>
+
+| Agent | Code name | Owner | When it runs | External tools |
+| --- | --- | --- | --- | --- |
+| Calendar Fairy | `calendar` | Justine Won | Right after a request (5-minute schedule for leftovers) | Google Calendar, Discord |
+| [Workout Agent](src/globee/agents/workout/README.md) | `workout` | Myungji Lee | Daily at 06:30, on request | Open-Meteo (read), Google Calendar, Discord |
+| Fridge Keeper | `fridge` | Justine Won | When you add groceries; dinner ideas around 18:00 | Google Sheets and Food Safety Korea recipes (read), Discord |
+| Meetup Course Manager | `organizer` | Justine Won | Daily at 09:00, on request | Google Calendar, Google Sheets, Seoul food tourism DB, web search (all read) |
+| Mentality Forge | `forge` | Seungju Lee | When you submit a post | Todoist, Google Calendar, Discord |
+| Jeonse Fraud Detector | `dog` | Seungju Lee | Right after a listing is submitted (5-minute schedule for leftovers) | Public data (read), Google Calendar, Todoist |
+
+Outing Globee never changes the calendar itself. It hands the final plan to Calendar Globee, which asks for approval.
+
+<a id="approval"></a>
+### Ask First, Undo on Failure
+
+<table>
+  <tr>
+    <td width="50%"><img src="images/step-ask.webp" alt="Fit Globee suggests a 60-minute upper-body workout and offers to add it, go lighter or skip today"></td>
+    <td width="50%"><img src="images/step-done.webp" alt="After approval, Calendar Globee leaves a Google Calendar event and a Discord card"></td>
+  </tr>
+  <tr>
+    <td valign="top"><strong>1. It asks first.</strong> It shows what it will create and waits. If you decline, nothing changes.</td>
+    <td valign="top"><strong>2. It writes after approval.</strong> Only then does it write to Calendar, Todoist or Discord, and it re-reads the result to check.</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="images/step-undo.webp" alt="When Discord fails, the task and event created earlier are deleted in reverse order"></td>
+    <td width="50%"><img src="images/step-warn.webp" alt="Detective Globee shows the jeonse ratio of a listing and why it looks risky"></td>
+  </tr>
+  <tr>
+    <td valign="top"><strong>3. It undoes failures.</strong> If one step is refused, earlier ones are deleted in reverse order. If it cannot delete them, it hands over to a person.</td>
+    <td valign="top"><strong>4. It shows its reasons.</strong> When something looks risky, it lists the evidence. Whether to go is up to you.</td>
+  </tr>
+</table>
 
 <a id="current-status"></a>
 ### Current Status
@@ -120,16 +193,18 @@ Everyday chores are scattered across many apps. Checking a single jeonse listing
 | core: web API (globe list, intake, run list, approval card, approval decision) | ✅ Done (login with one test token when Keycloak is not set up; 403 if you do not own the globe) |
 | Google Calendar adapter | ✅ Done |
 | CI (Ruff, import direction check, pytest with coverage, Gitleaks) | ✅ Done |
-| Jeonse Fraud Detector (read listing → jeonse ratio from actual trade prices → approval → calendar event and Todoist task) | 🚧 In progress |
-| Workout Agent | 🚧 Design done, not implemented |
-| Fridge Keeper | ⏳ Planned |
+| Calendar Fairy, Meetup Course Manager, Fridge Keeper | ✅ Implemented. Automated tests use fake external services |
+| Workout Agent (log → suggestion from missed body parts and free time → approval → calendar event and routine card) | ✅ Basic suggestions implemented. Checked through approval on a test calendar and Discord ([#108](https://github.com/eeseuju/my-home/issues/108)) |
+| Jeonse Fraud Detector (read listing → jeonse ratio from actual trade prices → approval → calendar event and Todoist task) | ✅ Implemented. Automated tests use fake external services |
+| Mentality Forge (sort out a post → to-do bill → approval → Todoist, Calendar, Discord) | ✅ Implemented. Automated tests use fake external services |
+| Discord bot (questions, approval buttons, commands) | ✅ Implemented |
 | core: automatic undo (in reverse order after a mid-run rejection), stale-run cleanup function | ✅ Done |
 | core: scheduler (scheduled runs, automatic approval expiry, stale-run cleanup) | ✅ Done (runs while the API server is up) |
 | core: login token check (Keycloak) | ✅ Done (active when `KEYCLOAK_ISSUER` is set) |
 | adapters: LLM usage records (Phoenix) | ✅ Done (active when `PHOENIX_COLLECTOR_ENDPOINT` is set) |
 | core: notifications (outbox → Discord, quiet hours, up to 3 tries) | ✅ Done (runs while the API server is up) |
-| Web (3D globe, approval inbox, dashboard) | ⏳ Planned (only previous-concept prototype screens exist) |
-| T1–T8 scenario tests | 🚧 Automated for the Jeonse Fraud Detector only (fake external services). No real-service evidence yet |
+| Web (Globee House: 3D globe, approval cards, dashboard) | 🚧 Screens and sample-data demo done, not merged into `dev` yet. The workout log page (`/workout`) is in `dev` |
+| T1–T8 scenario tests | 🚧 Automated for the Jeonse Fraud Detector, Mentality Forge and Calendar Fairy flow (fake external services). Real-service results are being added to the [test plan](docs/test-plan.md) (Korean) |
 
 <a id="built-with"></a>
 ### Built With
@@ -139,7 +214,8 @@ Everyday chores are scattered across many apps. Checking a single jeonse listing
 * [![FastAPI][FastAPI-badge]][FastAPI-url]
 * [![PostgreSQL][Postgres-badge]][Postgres-url] [Neon](https://neon.tech), [SQLAlchemy 2.0](https://docs.sqlalchemy.org/) (driver: psycopg)
 * [Pydantic](https://docs.pydantic.dev/): validation of settings and LLM output
-* Planned: [![React][React-badge]][React-url] [![Three.js][Three-badge]][Three-url] [React Three Fiber](https://r3f.docs.pmnd.rs/), Keycloak
+* [Keycloak](https://www.keycloak.org/) (login), [Phoenix](https://phoenix.arize.com/) (LLM usage records), [discord.py](https://discordpy.readthedocs.io/) (bot)
+* [![Three.js][Three-badge]][Three-url] Globee House 3D web UI (not merged into `dev` yet)
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -165,9 +241,12 @@ flowchart LR
     AUD["audit log"]
   end
   subgraph Agents["agents/"]
-    A1["dog"]
+    A1["calendar"]
     A2["workout"]
     A3["fridge"]
+    A4["organizer"]
+    A5["forge"]
+    A6["dog"]
   end
   RUN --> Agents
   Agents -->|only through ctx| APR & CMP & OUT & AUD
@@ -206,7 +285,10 @@ Every agent works in the same order.
 | --- | --- | --- |
 | Jeonse Fraud Detector | Public Data Portal (MOLIT transaction prices, etc.) | Google Calendar viewing event, Todoist pre-contract tasks |
 | Workout Agent | Open-Meteo weather | Google Calendar workout event, messenger routine card |
-| Fridge Keeper | TBD | TBD |
+| Fridge Keeper | Google Sheets and Food Safety Korea recipes | Discord recipe card |
+| Calendar Fairy | Overlapping Google Calendar events | Google Calendar event, Discord plan card |
+| Meetup Course Manager | Google Calendar, Google Sheets, Seoul food tourism DB, web search | None (handed to the Calendar Fairy) |
+| Mentality Forge | Free time in Google Calendar | Todoist tasks, Google Calendar event, Discord bill |
 
 * **Notifications are not business messages.** Approval requests and result notices sent through Discord webhooks are not undone and do not count as external tools. Business results posted after approval, such as the Workout Agent's routine card, are `Action`s and can be rolled back.
 * **One shared service account for calendars.** Invite the service account email to your own calendar, and keep the real calendar ID only in `.env`. In a shared calendar, titles start with a tag such as `[전세]` or `[운동]`.
@@ -249,7 +331,7 @@ These are the shared policies `core` will guarantee. Some are not implemented ye
 
 1. Clone the repo.
    ```sh
-   git clone https://github.com/mjlee0914/my-home.git
+   git clone https://github.com/eeseuju/my-home.git
    cd my-home
    ```
 2. Install dependencies.
@@ -292,7 +374,17 @@ These are the shared policies `core` will guarantee. Some are not implemented ye
 <a id="usage"></a>
 ## Usage
 
-### Terminal demo
+Start with these two. Click a title below to open its details.
+
+```sh
+uv run --env-file .env uvicorn globee.main:app   # API server. http://localhost:8000/docs
+uv run --env-file .env python -m globee.bot      # Discord bot (questions and approval buttons)
+```
+
+> They use the real DB, Calendar, Todoist and Discord, so run them only with test accounts.
+
+<details>
+<summary><strong>Terminal demo (Jeonse Fraud Detector)</strong></summary>
 
 A terminal demo walks the Jeonse Fraud Detector from intake to approval. **It uses a real DB, calendar and Todoist**, so run it only against a test calendar and project.
 
@@ -305,11 +397,16 @@ uv run --env-file .env python -m globee.demo "listing text"
 3. Press `y` to create a viewing event in the calendar and a checklist task in Todoist (without `TODOIST_TOKEN` in `.env`, only the event is created) and re-check both. If the task is rejected, the event is deleted too. Press `n` to change nothing.
 4. It prints the final status, the external IDs it created, and the status changes in the audit log.
 
-Submitting the same text again creates no new run, because that business key was already handled.
+Submitting the same text again creates no new run, because that business key was already handled. Only texts whose run ended as `FAILED` run again.
+
+The response's `existing` holds the earlier check (`run_id`, `status`, `checked_at`, `result`); failed and expired ones are checked anew. Re-checking a listing that succeeded only records a new result without an approval card (`status` is `SKIPPED`) and creates no event or task. A rejected listing shows the approval card again. To re-check a succeeded or rejected listing, send `{"listing": "<listing id>", "action": "recheck"}` to the same address.
 
 To delete a submitted listing, send `{"listing": "<listing id>", "action": "delete"}` to `POST /workspaces/{ws}/agents/dog/trigger`. The listing id is the `accepted_id` returned on submit, or the `id` of its record card. The text, questions and check results are deleted together. The approval card, calendar event and Todoist task remain. The checkpoint data of its finished runs is deleted right away. Runs in `MANUAL_REQUIRED` keep theirs for a person to check, and run records and audit logs remain. For listings you do not delete, checkpoint data is removed 7 days after the run ends.
 
-### Neighborhood prices
+</details>
+
+<details>
+<summary><strong>Neighborhood prices</strong></summary>
 
 Give a neighborhood (dong) and a housing type to see sales and new jeonse contracts reported in the last 12 months, with a jeonse ratio compared building by building. Needs `DATABASE_URL`, `DATA_GO_KR_SERVICE_KEY` and `JUSO_CONFM_KEY` in `.env`; run `uv run --env-file .env python -m globee.core.db` first. The first lookup of a district takes about a minute.
 
@@ -317,7 +414,10 @@ Give a neighborhood (dong) and a housing type to see sales and new jeonse contra
 uv run --env-file .env python -m globee.agents.dog 천호동 빌라
 ```
 
-### Mentality Forge
+</details>
+
+<details>
+<summary><strong>Mentality Forge</strong></summary>
 
 It sorts out a venting post and makes a to-do "tax bill". The automated tests use fake external services, and it has **not been checked against the real services yet.**
 
@@ -328,7 +428,10 @@ It sorts out a venting post and makes a to-do "tax bill". The automated tests us
 - To keep, unkeep or delete, send `{"report": "<report id>", "action": "keep"}` (`unkeep`, `delete`) to the same `trigger`. Reject a bill that is waiting for approval before deleting it.
 - Deleting removes the text, the result and the checkpoint data of its finished runs. Calendar events, Todoist tasks, run records and audit logs remain. Runs in `MANUAL_REQUIRED` also keep their data.
 
-### Start Keycloak and Phoenix (optional)
+</details>
+
+<details>
+<summary><strong>Start Keycloak and Phoenix (optional)</strong></summary>
 
 A login server (Keycloak) and an LLM usage dashboard (Phoenix) for your own machine only. The agents work without them. Start Docker first, then run:
 
@@ -346,19 +449,24 @@ With Podman, use `uvx podman-compose` instead of `docker compose`.
 
 Only the model, token counts, duration, outcome, and run ID are sent to Phoenix. Text, images, and answers are not. For now only LLM calls made by the API server are recorded, not those from the Discord bot or the terminal demo.
 
-### API server
+</details>
+
+<details>
+<summary><strong>API server and Discord bot</strong></summary>
 
 This is the API the web UI will call. When `KEYCLOAK_ISSUER` is set, only access tokens issued by Keycloak are accepted (the test token does not work). Otherwise login uses a single test token, and whoever holds it is treated as the demo user. A sample Keycloak setup is in `infra/keycloak/globee-realm.json`; starting Keycloak as above imports it. Its `demo` account has no password: in the Keycloak admin console, pick the `globee` realm and set one under Users → `demo` → Credentials before logging in.
 
 For now the server has only one Calendar, Todoist, and Discord connection each, so create a login account for the owner only. Per-user connections do not exist yet.
 
-Start the Discord bot (questions and approval buttons) with `uv run --env-file .env python -m globee.bot`. If `DISCORD_BOT_TOKEN` is set but the bot is not running, approval requests for the bot's globe (including the Jeonse Scam Detector) are not sent through webhooks either.
+Start the Discord bot (questions and approval buttons) with `uv run --env-file .env python -m globee.bot`. If `DISCORD_BOT_TOKEN` is set but the bot is not running, approval requests for the bot's globe (including the Jeonse Fraud Detector) are not sent through webhooks either.
 
 With `DISCORD_BOT_TOKEN` and `DISCORD_CHANNEL_ID` set, notices and posts made after approval (event cards, recipes, forge bills) also appear in that channel under the bot's name, and no webhook URL is needed. Give the bot **View Channel, Send Messages and Read Message History** there; without history it cannot verify what it posted. If either value is missing, webhooks are used as before. The API server sends the notices; cards and buttons appear only while the bot is running.
 
-The bot's `/매물` (listing; visit time optional) and `/일기` (diary) open an input box right away, so the text does not stay in the channel. `/시세` shows recent reported trades for a neighborhood and housing type to you only, and is not used to judge listings. The Jeonse Scam Detector runs only while the API server is on. The forge is installed in the bot's globe only when `FORGE_ENCRYPTION_KEY` is set.
+The bot's `/매물` (listing; visit time optional) and `/일기` (diary) open an input box right away, so the text does not stay in the channel. `/시세` shows recent reported trades for a neighborhood and housing type to you only, and is not used to judge listings. The Jeonse Fraud Detector runs only while the API server is on. The forge is installed in the bot's globe only when `FORGE_ENCRYPTION_KEY` is set.
 
-In the `DISCORD_CHANNEL_ID` channel you can also ask in plain words without `@` (add an event, note a receipt, pick dinner, check a listing). Turn on Bot → **Message Content Intent** in the Discord developer portal; without it the bot starts with only this feature off. Only messages from the people in `DISCORD_APPROVER_ID` are read. During development you may list several IDs separated by commas; everyone listed sees and approves the same data (the owner's events, to-dos and records). **Every message you write in that channel is sent to OpenAI to pick the task, so do not write diaries or other private notes there.** Use `/쓰기` for long listings and `/영수증` for receipt photos.
+To give agents their own channels, add `DISCORD_CHANNEL_ID_<AGENT>` (`DOG`, `FRIDGE`, `CALENDAR`, `WORKOUT`). `organizer` shares the `CALENDAR` channel and `forge` always uses `DISCORD_CHANNEL_ID`. That agent's cards, notices and results go to its channel; agents without one use `DISCORD_CHANNEL_ID`. Commands, buttons and plain-word requests work in any listed channel, and the bot needs the permissions above in each. Posts already made are checked, edited and deleted in the channel where they were posted. Restart the server and the bot after changing `.env`.
+
+In `DISCORD_CHANNEL_ID` and the channels listed above you can also ask in plain words without `@` (add an event, note a receipt, pick dinner, check a listing). Turn on Bot → **Message Content Intent** in the Discord developer portal; without it the bot starts with only this feature off. Only messages from the people in `DISCORD_APPROVER_ID` are read. During development you may list several IDs separated by commas; everyone listed sees and approves the same data (the owner's events, to-dos and records). **Every message you write in those channels is sent to OpenAI to pick the task, so do not write diaries or other private notes there.** Use `/쓰기` for long listings and `/영수증` for receipt photos.
 
 ```sh
 uv run --env-file .env uvicorn globee.main:app
@@ -376,7 +484,7 @@ A Keycloak that has already been started does not import the realm file again. W
 | --- | --- |
 | `GET /workspaces` | My globes |
 | `POST /workspaces` | Create a globe (name) |
-| `GET /workspaces/{ws}/agents` | Installed agents, settings and affinity (`affinity.score` 0-100, `last_active_at`) |
+| `GET /workspaces/{ws}/agents` | Installed agents, settings and affinity (`affinity.score` 0-100, `last_active_at`, times worked together `together`) |
 | `PUT /workspaces/{ws}/agents/{name}` | Install an agent |
 | `PATCH /workspaces/{ws}/agents/{name}` | Change settings, turn on or off |
 | `POST /workspaces/{ws}/agents/{name}/trigger` | Accept user input |
@@ -392,6 +500,7 @@ A Keycloak that has already been started does not import the realm file again. W
 | `GET /workspaces/{ws}/overview` | Your to-dos (approvals, questions, failures), agent state, snacks, last 10 records |
 | `GET /workspaces/{ws}/agents/{name}/overview` | That agent's status lines (same as Discord `/현황`) |
 | `GET /workspaces/{ws}/records` | Record cards from all agents, newest first |
+| `POST /workspaces/{ws}/chat` | Ask in plain words (`text` up to 4,000 characters). See below |
 | `GET /runs/{run_id}` | Run details and audit log |
 | `POST /runs/{run_id}/retry` | Run a failed, rolled back or expired run again (needs a new approval) |
 | `GET /approvals/{run_id}` | Approval card |
@@ -399,13 +508,20 @@ A Keycloak that has already been started does not import the realm file again. W
 
 It returns 401 for a missing or wrong token, 403 if the globe is not yours, and 409 for an approval that was already decided.
 
+With chat, an LLM picks which agent your text is for.
+
+```json
+POST /workspaces/{ws}/chat   {"text": "what should I have for dinner"}
+{"status": "accepted", "agent": "fridge", "job": "저녁 메뉴 정하기", "accepted_id": "…"}
+```
+
+`status` is `accepted`, `sleeping` (that agent is off, so nothing was accepted; turn it on with `PATCH` and send again), `none` (not a request, or unclear) or `several` (two or more requests). For `none` and `several`, `agent`, `job` and `accepted_id` are `null`. When `accepted` text is a listing already submitted, `existing` is included as with `trigger`. It returns 503 (`CHAT_UNAVAILABLE`) if the LLM cannot be called and 422 if the agent refuses the text.
+
+</details>
+
 ### Web UI
 
-The web UI is in progress. Below are prototype screens from the previous concept.
-
-| Main | Jeonse Fraud Detector | Fridge Keeper | Workout |
-| --- | --- | --- | --- |
-| ![Main](images/main.png) | ![Jeonse Fraud Detector](images/dog.png) | ![Fridge Keeper](images/fridge.png) | ![Workout](images/workout.png) |
+The [demo at the top](#demo) is the Globee House web UI. It is not merged into `dev` yet, so you cannot run it from this repo. The workout log page is at http://localhost:8000/workout once the API server is running.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -439,7 +555,11 @@ Each agent proves approval, duplicate handling and recovery with these scenarios
 | T7 | First write succeeds, second write fails | First one undone and re-checked, COMPENSATED |
 | T8 | Undo also fails | MANUAL_REQUIRED, remaining external IDs and recovery steps recorded |
 
-Results, marked as real calls or injected errors, will be recorded in `tests/scenarios/RESULTS.md`. The automated tests for the Jeonse Fraud Detector are in `tests/agents/dog/test_scenarios.py`; they use fake external services and do not replace real evidence.
+Expected results, and which calls are real or injected errors, are in [docs/test-plan.md](docs/test-plan.md) (Korean). The automated tests are in the files below; they use fake external services and do not replace real evidence.
+
+* Jeonse Fraud Detector: `tests/agents/dog/test_scenarios.py`
+* Mentality Forge: `tests/agents/forge/test_scenarios.py`
+* Calendar Fairy flow: `tests/integration/test_fairies_scenarios.py`
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -463,9 +583,13 @@ Results, marked as real calls or injected errors, will be recorded in `tests/sce
     - [x] Login token check (Keycloak)
     - [ ] Web login screen
     - [x] Postgres checkpointer for recovery after restart
-- [ ] Phase 1 agents: Jeonse Fraud Detector, Workout, Fridge Keeper + T1–T8 each
-- [ ] Web: 3D globe, approval inbox, dashboard
-- [ ] Phase 2 agents: Meetup Course Manager, Project Reviver, Mentality Forge
+- [x] Agents: Calendar Fairy, Workout, Fridge Keeper, Meetup Course Manager, Mentality Forge, Jeonse Fraud Detector
+- [x] Discord bot: questions, approval buttons, commands
+- [ ] T1–T8 for each agent with real services
+- [ ] Web (Globee House)
+    - [x] 3D globe, approval card and dashboard screens, with a sample-data demo
+    - [ ] Merge into `dev` and check with real services
+- [ ] Next agent: Project Reviver
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -478,17 +602,18 @@ Results, marked as real calls or injected errors, will be recorded in `tests/sce
 ```text
 ├── src/globee/
 │   ├── core/          # contract, states, runner, store, DB and models (SQLAlchemy), API, logging, scheduler, outbox
-│   ├── agents/        # agent code; each owner edits only their folder (dog/, fridge/, forge/, workout/ ...)
+│   ├── agents/        # agent code; each owner edits only their folder (calendar/, dog/, forge/, fridge/, organizer/, workout/)
 │   ├── adapters/      # external tool connections (google_calendar.py, llm.py, todoist.py, discord.py ...)
 │   ├── bot/           # Discord bot (python -m globee.bot)
+│   ├── web/           # workout log page (/workout)
 │   ├── main.py        # API server (uvicorn globee.main:app)
 │   ├── install.py     # sets up the bot's globe and fairies
 │   └── demo.py        # terminal demo
 ├── infra/             # Keycloak and Phoenix setup
 ├── tests/             # core/, adapters/, agents/{name}/, bot/, integration/
 ├── docs/              # architecture, test plan, runbook ...
-├── images/            # README screenshots
-└── web/               # (planned) 3D globe, approval inbox, dashboard
+├── evals/             # LLM evaluation for the Jeonse Fraud Detector
+└── images/            # README images and demo GIF
 ```
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
@@ -508,7 +633,6 @@ Results, marked as real calls or injected errors, will be recorded in `tests/sce
 * Edit agent code only inside your own `src/globee/agents/{name}/` folder.
 * PRs that change `core/` must pass the FakeAgent tests.
 * Never commit keys, tokens, `.env` or real personal data. Gitleaks in CI scans the commit history for keys.
-* Record each person's code, PRs, tests and reviews in `contributions.md`.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -521,7 +645,7 @@ Results, marked as real calls or injected errors, will be recorded in `tests/sce
 | Name | Agents |
 | --- | --- |
 | Myungji Lee | Workout Agent |
-| Justine Won | Fridge Keeper, Meetup Course Manager |
+| Justine Won | Calendar Fairy, Fridge Keeper, Meetup Course Manager |
 | Seungju Lee | Jeonse Fraud Detector, Project Reviver, Mentality Forge |
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
@@ -544,8 +668,8 @@ The team will choose a license and add it as a `LICENSE` file.
 
 * [HOUSE-SAFE-PRJ](https://github.com/Jyundev/HOUSE-SAFE-PRJ): referenced for jeonse fraud checks and data sources. No code was copied.
 * [Public Data Portal](https://www.data.go.kr): Korean Ministry of Land, Infrastructure and Transport transaction data
-* [Open-Meteo](https://open-meteo.com) (CC BY 4.0): weather data for the Workout Agent (planned)
-* [React Three Fiber](https://github.com/pmndrs/react-three-fiber), [drei](https://github.com/pmndrs/drei)
+* [Open-Meteo](https://open-meteo.com) (CC BY 4.0): weather data for the Workout Agent
+* [Three.js](https://threejs.org/): Globee House 3D UI
 * [Best-README-Template](https://github.com/othneildrew/Best-README-Template)
 * [Shields.io](https://shields.io)
 
@@ -554,13 +678,10 @@ The team will choose a license and add it as a `LICENSE` file.
 
 
 <!-- MARKDOWN LINKS & IMAGES -->
-[contributors-shield]: https://img.shields.io/github/contributors/mjlee0914/my-home.svg?style=for-the-badge
-[contributors-url]: https://github.com/mjlee0914/my-home/graphs/contributors
-[issues-shield]: https://img.shields.io/github/issues/mjlee0914/my-home.svg?style=for-the-badge
-[issues-url]: https://github.com/mjlee0914/my-home/issues
-[license-shield]: https://img.shields.io/github/license/mjlee0914/my-home.svg?style=for-the-badge
-[license-url]: https://github.com/mjlee0914/my-home/blob/main/LICENSE
-[product-screenshot]: images/main.png
+[contributors-shield]: https://img.shields.io/github/contributors/eeseuju/my-home.svg?style=for-the-badge
+[contributors-url]: https://github.com/eeseuju/my-home/graphs/contributors
+[issues-shield]: https://img.shields.io/github/issues/eeseuju/my-home.svg?style=for-the-badge
+[issues-url]: https://github.com/eeseuju/my-home/issues
 [Python-badge]: https://img.shields.io/badge/Python-3776AB?style=for-the-badge&logo=python&logoColor=white
 [Python-url]: https://www.python.org/
 [LangGraph-badge]: https://img.shields.io/badge/LangGraph-1C3C3C?style=for-the-badge&logo=langchain&logoColor=white
@@ -569,7 +690,5 @@ The team will choose a license and add it as a `LICENSE` file.
 [Postgres-url]: https://www.postgresql.org/
 [FastAPI-badge]: https://img.shields.io/badge/FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white
 [FastAPI-url]: https://fastapi.tiangolo.com/
-[React-badge]: https://img.shields.io/badge/React-20232A?style=for-the-badge&logo=react&logoColor=61DAFB
-[React-url]: https://react.dev/
 [Three-badge]: https://img.shields.io/badge/Three.js-000000?style=for-the-badge&logo=threedotjs&logoColor=white
 [Three-url]: https://threejs.org/

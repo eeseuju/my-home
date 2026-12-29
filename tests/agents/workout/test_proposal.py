@@ -377,3 +377,77 @@ def test_web_recommendation_is_for_the_owner_of_an_enabled_fairy(workout, sessio
         runner.configure(installation, None, False)
         off = client.post(path, headers=owner)
         assert off.status_code == 422 and off.json()["code"] == "INVALID_INPUT"
+
+
+def test_failed_recommendation_can_be_requested_again_the_same_day(
+    workout, session, monkeypatch
+):
+    runner, installation, calendar, discord = workout
+    row = session.get(AgentInstallation, installation)
+    desk = Desk(runner, row.workspace_id, db=runner.db)
+
+    with monkeypatch.context() as broken:
+        broken.setattr(calendar, "busy", Mock(side_effect=LookupUnavailable))
+        runner.run_scheduled("workout")  # 아침 정기 실행이 실패한다
+        for _ in range(2):  # 눌러도 또 실패하면 다시 누를 수 있다
+            assert "다시 요청해 주세요" in desk.recommend_workout()
+
+    assert desk.recommend_workout() == "추천을 준비했어요. 채널에 승인 카드를 올릴게요."
+    runs = session.execute(select(Run.attempt, Run.status).order_by(Run.attempt))
+    assert [tuple(run) for run in runs] == [
+        (1, S.FAILED),
+        (2, S.FAILED),
+        (3, S.FAILED),
+        (4, S.WAITING_APPROVAL),
+    ]
+    assert "이미 승인 대기 중" in desk.recommend_workout()
+
+    # 다시 시도해서 만든 제안도 승인하면 한 번만 쓰고 그날은 끝난다
+    [card] = desk.pending()
+    desk.mark_posted(card.id)
+    desk.answer(card.id, 0, "discord:1")
+    assert "이미 처리했어요" in desk.recommend_workout()
+    assert len(calendar.made) == len(discord.posts) == 1
+
+
+def test_recommendation_after_a_clean_write_failure_writes_once(
+    workout, session, monkeypatch
+):
+    """승인한 뒤라도 FAILED면 만든 것이 없어, 다시 요청해도 일정이 겹치지 않는다."""
+    runner, installation, calendar, discord = workout
+    agent = runner.agents["workout"]
+    assert runner.run_requested(installation) == (S.WAITING_APPROVAL, False)
+    first = session.scalar(select(Run.id))
+    with monkeypatch.context() as late:
+        late.setattr(agent, "now", lambda: NOW + timedelta(days=2))
+        choice = "캘린더에 추가"
+        assert runner.decide(first, True, "user-1", choice=choice) == S.FAILED
+    session.expire_all()  # 시험만 세션을 같이 써서 옛 상태가 남는다
+    assert calendar.made == {} and discord.tries == 0
+
+    assert runner.run_requested(installation) == (S.WAITING_APPROVAL, False)
+    second = session.scalar(select(Run.id).where(Run.attempt == 2))
+    assert runner.decide(second, True, "user-1", choice=choice) == S.SUCCEEDED
+    assert len(calendar.items) == len(discord.posts) == 1
+    session.expire_all()
+    assert runner.run_requested(installation) == (S.SUCCEEDED, True)
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [(ResultUnknownError, S.MANUAL_REQUIRED), (None, S.REJECTED)],
+)
+def test_unclear_or_rejected_recommendation_is_not_repeated(
+    workout, session, failure, expected
+):
+    runner, installation, _, discord = workout
+    discord.fail = failure
+    runner.run_requested(installation)
+    run_id = session.scalar(select(Run.id))
+    approved = failure is not None
+    choice = "캘린더에 추가" if approved else None
+    assert runner.decide(run_id, approved, "user-1", choice=choice) == expected
+
+    session.expire_all()  # 시험만 세션을 같이 써서 옛 상태가 남는다
+    assert runner.run_requested(installation) == (expected, True)
+    assert len(session.scalars(select(Run)).all()) == 1
