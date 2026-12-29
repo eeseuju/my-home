@@ -9,7 +9,7 @@ from uuid import UUID
 
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import select
+from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
 from globee.adapters.discord import Discord, open_discord
@@ -17,7 +17,7 @@ from globee.adapters.google_calendar import GoogleCalendar, open_calendar
 from globee.adapters.llm import OpenAILLM, open_llm
 from globee.adapters.todoist import Todoist, open_todoist
 from globee.agents.forge import store
-from globee.agents.forge.models import ForgeReport
+from globee.agents.forge.models import ForgeReport, ForgeSubmission
 from globee.agents.forge.rules import (
     HELP_MESSAGE,
     find_slot,
@@ -36,6 +36,7 @@ from globee.core.contract import (
 )
 from globee.core.db import transaction
 from globee.core.errors import InvalidInput, RejectedError
+from globee.core.models import Run
 from globee.core.states import RunStatus
 
 _HHMM = r"([01]\d|2[0-3]):[0-5]\d"
@@ -198,6 +199,9 @@ class ForgeAgent:
                 [f"제련 {i}/{actual}" for i in range(1, actual + 1)]
                 if config.todo_title_mode == "neutral"
                 else steps
+            )
+            store.save_bill(
+                ctx.installation_id, state["report_id"], titles, actual, db=self.db
             )
             excuse_pct = (
                 round(100 * report.excuse_chars / report.counted_chars)
@@ -366,6 +370,9 @@ class ForgeAgent:
                 "delete_after": (
                     report.delete_after.isoformat() if report.delete_after else None
                 ),
+                "run_status": store.run_status(
+                    ctx.installation_id, report.submission_id, db=self.db
+                ),
                 **detail,
             }
 
@@ -375,18 +382,33 @@ class ForgeAgent:
                 raise InvalidInput("kept 값은 true 또는 false여야 합니다")
             kept_only = query["kept"] == "true"
         key_id = store.Keys().key_id
-        stmt = select(ForgeReport).where(
+        status = (  # 정리마다 가장 최근 실행의 상태. 목록과 한 번에 읽는다
+            select(Run.status)
+            .join(
+                ForgeSubmission,
+                and_(
+                    Run.installation_id == ForgeSubmission.installation_id,
+                    Run.business_key == ForgeSubmission.input_key,
+                ),
+            )
+            .where(ForgeSubmission.id == ForgeReport.submission_id)
+            .order_by(Run.attempt.desc())
+            .limit(1)
+            .correlate(ForgeReport)
+            .scalar_subquery()
+        )
+        stmt = select(ForgeReport, status).where(
             ForgeReport.installation_id == UUID(ctx.installation_id),
             ForgeReport.key_id == key_id,
         )
         if kept_only is not None:
             stmt = stmt.where(ForgeReport.kept.is_(kept_only))
         with self.db() as session:
-            reports = session.scalars(
+            rows = session.execute(
                 stmt.order_by(ForgeReport.created_at.desc()).limit(50)
             ).all()
             return {
-                "reports": [_summary(report) for report in reports],
+                "reports": [_summary(*row) for row in rows],
                 "notice": _NOTICE_INPUT,
             }
 
@@ -440,12 +462,13 @@ def _record(report: ForgeReport) -> Record:
     )
 
 
-def _summary(report: ForgeReport) -> dict[str, Any]:
+def _summary(report: ForgeReport, run_status: str | None) -> dict[str, Any]:
     return {
         "id": str(report.id),
         "safety_stop": report.safety_stop,
         "kept": report.kept,
         "move_state": report.move_state,
+        "run_status": run_status,
         "excuse_pct": 0 if report.safety_stop else _excuse_pct(report),
         "created_at": report.created_at.isoformat(),
         "delete_after": (

@@ -78,6 +78,13 @@ def test_missing_judgement_is_not_safe(missing):
 def test_quip_is_dropped_when_it_breaks_the_rules():
     assert clean_quip(result()) == "날씨는 죄가 없어요"
     assert clean_quip(result(quip="참 게으르네요")) == ""
+    assert clean_quip(result(quip="오늘은 소파가 이겼네요")) == ""
+    assert clean_quip(result(quip="오늘은 소파가 이겼어요")) != ""
     assert clean_quip(result(labels=[{"no": 1, "kind": "fact"}])) == ""
     hardship = [{"no": 1, "kind": "hardship"}, {"no": 2, "kind": "excuse"}]
     assert clean_quip(result(labels=hardship)) == ""
+
+
+@pytest.mark.parametrize(("length", "kept"), [(80, True), (81, False)])
+def test_quip_length_limit(length, kept):
+    assert bool(clean_quip(result(quip="가" * length))) is kept
