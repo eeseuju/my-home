@@ -22,6 +22,7 @@ from globee.agents.workout.body import BodyMetrics
 from globee.agents.workout.catalog import CURATED_EXERCISES
 from globee.agents.workout.config import WorkoutConfig
 from globee.agents.workout.models import (
+    WorkoutBodyMetric,
     WorkoutExercise,
     WorkoutLog,
     WorkoutQuestion,
@@ -264,6 +265,26 @@ class WorkoutAgent:
         return str(log_id)
 
     # ---------- 기록 나누기 ----------
+
+    def erase(self, ctx: PlatformContext) -> None:
+        """이 설치의 운동 기록, 질문, 몸 기록을 지운다. 운동 종류 목록은 남는다."""
+        mine = UUID(ctx.installation_id)
+        with self.db() as session:
+            session.execute(
+                delete(WorkoutQuestion).where(WorkoutQuestion.installation_id == mine)
+            )
+            logs = select(WorkoutLog.id).where(WorkoutLog.installation_id == mine)
+            session.execute(
+                delete(WorkoutSessionItem).where(WorkoutSessionItem.log_id.in_(logs))
+            )
+            session.execute(
+                delete(WorkoutLog).where(WorkoutLog.installation_id == mine)
+            )
+            session.execute(
+                delete(WorkoutBodyMetric).where(
+                    WorkoutBodyMetric.installation_id == mine
+                )
+            )
 
     def collect(self, ctx: PlatformContext) -> list[dict]:
         """아직 나누지 않은 기록. 거듭 실패한 기록은 확인 필요로 두고 그만한다."""

@@ -17,13 +17,18 @@ from uuid import UUID
 
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from globee.adapters.google_calendar import Event, GoogleCalendar, open_calendar
 from globee.adapters.google_sheets import GoogleSheet, open_sheet
 from globee.adapters.llm import OpenAILLM, open_llm
 from globee.agents.organizer import places, rules, store
-from globee.agents.organizer.models import OrganizerPlan
+from globee.agents.organizer.models import (
+    OrganizerCandidate,
+    OrganizerInterest,
+    OrganizerPlan,
+)
 from globee.agents.organizer.rules import SEOUL
 from globee.agents.organizer.schema import (
     PICK,
@@ -195,6 +200,25 @@ class OrganizerAgent:
         self._move(plan, "handed")
 
     # ---------- 할 일 모으기 ----------
+
+    def erase(self, ctx: PlatformContext) -> None:
+        """이 설치의 모임과 관심사를 지운다. 장소 자료는 함께 쓰는 것이라 남는다."""
+        mine = UUID(ctx.installation_id)
+        with self.db() as session:
+            plans = select(OrganizerPlan.id).where(
+                OrganizerPlan.installation_id == mine
+            )
+            session.execute(
+                delete(OrganizerCandidate).where(OrganizerCandidate.plan_id.in_(plans))
+            )
+            session.execute(
+                delete(OrganizerPlan).where(OrganizerPlan.installation_id == mine)
+            )
+            session.execute(
+                delete(OrganizerInterest).where(
+                    OrganizerInterest.installation_id == mine
+                )
+            )
 
     def collect(self, ctx: PlatformContext) -> list[dict]:
         mine, today = UUID(ctx.installation_id), self.now().date()

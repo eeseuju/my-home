@@ -9,7 +9,7 @@ from uuid import UUID
 
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import and_, select
+from sqlalchemy import and_, delete, select
 from sqlalchemy.orm import Session
 
 from globee.adapters.discord import Discord, open_discord
@@ -146,6 +146,17 @@ class ForgeAgent:
     def cleanup(self, ctx: PlatformContext) -> None:
         """기한 지난 원문과 정리를 지운다. 꺼 두어도 24시간 약속은 지킨다."""
         store.purge(ctx.installation_id, db=self.db)
+
+    def erase(self, ctx: PlatformContext) -> None:
+        """이 설치의 접수와 정리(일기 포함)를 모두 지운다."""
+        mine = UUID(ctx.installation_id)
+        with self.db() as session:
+            session.execute(
+                delete(ForgeReport).where(ForgeReport.installation_id == mine)
+            )
+            session.execute(
+                delete(ForgeSubmission).where(ForgeSubmission.installation_id == mine)
+            )
 
     def collect(self, ctx: PlatformContext) -> list[dict]:
         self.cleanup(ctx)

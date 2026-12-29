@@ -240,6 +240,9 @@ class Agent(Protocol):
         """
         ...
 
+    # 선택: erase(ctx)가 있으면 주인이 이 설치의 자료를 지울 수 있다.
+    # 이 설치의 줄만 지우고, 다른 설치와 함께 쓰는 공개 자료는 남긴다.
+
     def business_key(self, item: dict) -> str:
         """같은 일을 두 번 하지 않게 구분하는 키."""
         ...

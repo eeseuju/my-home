@@ -11,7 +11,7 @@ from uuid import UUID
 
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -132,6 +132,14 @@ class CalendarAgent:
             )
             found = session.scalar(select(CalendarRequest.id).filter_by(**key))
         return str(found)
+
+    def erase(self, ctx: PlatformContext) -> None:
+        """이 설치의 일정 요청을 지운다. 구글 캘린더의 일정은 남는다."""
+        mine = UUID(ctx.installation_id)
+        with self.db() as session:
+            session.execute(
+                delete(CalendarRequest).where(CalendarRequest.installation_id == mine)
+            )
 
     def collect(self, ctx: PlatformContext) -> list[dict]:
         mine = UUID(ctx.installation_id)

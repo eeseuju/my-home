@@ -34,7 +34,7 @@ from globee.core.auth import CheckToken, LoginUnavailable
 from globee.core.chat import MAX_CHAT, SEVERAL, Choice, choose
 from globee.core.connections import in_globe
 from globee.core.contract import AgentConfig
-from globee.core.errors import InvalidInput
+from globee.core.errors import Busy, InvalidInput
 from globee.core.models import AgentInstallation, Memo, Run, Workspace
 from globee.core.quota import QuotaExceeded
 from globee.core.runner import (
@@ -464,6 +464,15 @@ def create_app(
         installation = find_installation(ws, name, me)
         runner.configure(installation.id, body.config, body.enabled)
         return show_agent(find_installation(ws, name, me))
+
+    @app.delete("/workspaces/{ws}/agents/{name}/data", status_code=204)
+    def erase_data(ws: UUID, name: str, me: User) -> None:
+        """이 요정이 모은 자료를 지운다. 되돌릴 수 없다."""
+        installation = find_installation(ws, name, me)
+        try:
+            runner.erase(installation.id)
+        except Busy as error:
+            raise ApiError(409, "BUSY", str(error)) from None
 
     @app.get("/workspaces/{ws}/agents/{name}/questions")
     def questions(ws: UUID, name: str, me: User) -> list[dict]:

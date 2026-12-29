@@ -11,7 +11,7 @@ from uuid import UUID
 
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import case, func, select, update
+from sqlalchemy import case, delete, func, select, update
 from sqlalchemy.dialects.postgresql import distinct_on, insert
 from sqlalchemy.orm import Session
 
@@ -30,6 +30,7 @@ from globee.agents.dog.asking import (
 )
 from globee.agents.dog.market import market_view
 from globee.agents.dog.models import DogAsk, DogCheck, DogListing
+from globee.agents.dog.raw import GONE, Key, raw_text
 from globee.agents.dog.rules import (
     CAUTION,
     CLEAR,
@@ -120,6 +121,7 @@ _CHECKS = (
     "주변 시세를 직접 한 번 더 확인",
     "계약하면 전입신고와 확정일자 받기",
 )
+RAW_KEPT = timedelta(days=7)  # 암호화한 원문을 두는 기간
 _THIS_ATTEMPT = (  # 매물의 이번 시도로 만든 실행
     Run.installation_id == DogListing.installation_id,
     Run.business_key == DogListing.business_key,
@@ -200,10 +202,18 @@ class DogAgent:
         text = payload.get("text")
         if not isinstance(text, str) or not text.strip() or len(text) > 5000:
             raise InvalidInput("매물 글은 1자 이상 5,000자 이하로 넣어 주세요")
+        if "\x00" in text:  # 암호화하면 DB가 걸러 주지 않는다
+            raise InvalidInput("매물 글에 읽을 수 없는 문자가 있어요")
         rest, links = _LINK.subn("", text)
         if links and not any(c.isalnum() for c in rest):
             raise InvalidInput(_LINK_ONLY)
         visit_at = _read_visit(payload.get("visit_at"))
+        try:
+            raw = Key()
+        except RejectedError:  # 500이 아니라 이유를 보여 준다
+            raise InvalidInput(
+                "지금은 매물을 받을 수 없어요. 서버의 암호화 키 설정을 확인해 주세요"
+            ) from None
 
         key = {
             "installation_id": UUID(ctx.installation_id),
@@ -214,12 +224,22 @@ class DogAgent:
             while listing_id is None:  # 잠그려는 사이에 지워졌으면 새로 넣는다
                 new = session.scalar(
                     insert(DogListing)
-                    .values(**key, raw_text=text, visit_at=visit_at)
+                    .values(**key, **raw.columns(text), visit_at=visit_at)
                     .on_conflict_do_nothing(index_elements=list(key))
                     .returning(DogListing.id)
                 )
                 listing_id = new or session.scalar(
                     select(DogListing.id).filter_by(**key).with_for_update()
+                )
+            if not new:  # 지운 원문을 다시 넣었다
+                session.execute(
+                    update(DogListing)
+                    .where(
+                        DogListing.id == listing_id,
+                        DogListing.raw_text.is_(None),
+                        DogListing.raw_text_enc.is_(None),
+                    )
+                    .values(**raw.columns(text), raw_saved_at=func.now())
                 )
             # 가장 최근 실행이 실패했을 때만 다시 실행한다. 거절이나 성공은 그대로 둔다.
             # 지웠다가 다시 넣은 글은 옛 실행과 번호가 겹치지 않게 그 다음부터 센다
@@ -376,6 +396,48 @@ class DogAgent:
         ctx.forget(business_key)  # 멈춘 지점에 남은 읽은 값도 지운다
         return str(listing_id)
 
+    def cleanup(self, ctx: PlatformContext) -> None:
+        """7일 지난 원문을 비운다. 읽은 값과 판정은 남는다.
+
+        답을 기다리거나 아직 처리 중인 매물, 암호화 전에 넣은 글은 건드리지 않는다.
+        """
+        try:
+            key_id = Key().key_id
+        except RejectedError:  # 키가 없으면 암호화한 글도 없다
+            return
+        mine = (
+            Run.installation_id == DogListing.installation_id,
+            Run.business_key == DogListing.business_key,
+        )
+        with self.db() as session:
+            session.execute(
+                update(DogListing)
+                .where(
+                    DogListing.installation_id == UUID(ctx.installation_id),
+                    DogListing.key_id == key_id,
+                    DogListing.raw_text_enc.is_not(None),
+                    DogListing.raw_saved_at < func.now() - RAW_KEPT,
+                    select(Run.id).where(*_THIS_ATTEMPT).exists(),
+                    ~select(Run.id).where(*mine, Run.status.in_(list(NEXT))).exists(),
+                    ~select(DogAsk.step)
+                    .where(
+                        DogAsk.listing_id == DogListing.id, DogAsk.field.is_not(None)
+                    )
+                    .exists(),
+                )
+                .values(raw_text_enc=None)
+                .execution_options(synchronize_session=False)
+            )
+
+    def erase(self, ctx: PlatformContext) -> None:
+        """이 설치의 매물, 질문, 판정을 모두 지운다. 공개 실거래가는 남는다."""
+        with self.db() as session:
+            session.execute(
+                delete(DogListing).where(
+                    DogListing.installation_id == UUID(ctx.installation_id)
+                )
+            )
+
     def _answer(self, ctx: PlatformContext, payload: dict) -> str:
         """지금 묻는 질문의 답을 채운다. 다 모이면 다음 attempt로 다시 검사하게 한다."""
         question_id, answer = payload.get("question"), payload.get("answer")
@@ -451,6 +513,7 @@ class DogAgent:
                     DogAsk.field,
                     DogAsk.info,
                     DogListing.raw_text,
+                    DogListing.raw_text_enc,
                     DogListing.created_at,
                 )
                 .join(DogListing, DogListing.id == DogAsk.listing_id)
@@ -466,7 +529,7 @@ class DogAgent:
                 f"{row.listing_id}:{row.step}",
                 row.field,
                 row.info,
-                hide_phones(row.raw_text),
+                hide_phones(raw_text(row.raw_text_enc, row.raw_text)),
             )
             about = f"{row.created_at.astimezone(SEOUL):%m/%d %H:%M}에 넣은 글"
             if row.info["address"]:
@@ -476,6 +539,7 @@ class DogAgent:
         return found
 
     def collect(self, ctx: PlatformContext) -> list[dict]:
+        self.cleanup(ctx)
         already_run = select(Run.id).where(*_THIS_ATTEMPT)
         with self.db() as session:
             rows = session.execute(
@@ -644,7 +708,9 @@ class DogAgent:
             # 원문은 상태에 넣지 않는다. 상태는 DB에 저장된다
             with self.db() as session:
                 listing = session.execute(
-                    select(DogListing.id, DogListing.raw_text).where(
+                    select(
+                        DogListing.id, DogListing.raw_text, DogListing.raw_text_enc
+                    ).where(
                         DogListing.installation_id == UUID(ctx.installation_id),
                         DogListing.business_key == state["item"]["business_key"],
                     )
@@ -660,7 +726,9 @@ class DogAgent:
                 if asked.info["deposit_manwon"] is None:
                     return {"skip_reason": "보증금이 없어 검사할 수 없어요"}
                 return {"info": asked.info, "skip_reason": None}
-            text = hide_phones(listing.raw_text)
+            text = hide_phones(raw_text(listing.raw_text_enc, listing.raw_text))
+            if not text:
+                raise RejectedError(GONE)
             info = self.llm().extract(
                 INSTRUCTIONS,
                 text,
@@ -686,6 +754,17 @@ class DogAgent:
             if reason := skip_reason(info):
                 # 월세 글은 나머지 칸을 검사하지 않아 원문이 섞일 수 있다
                 return {"skip_reason": reason}
+            # 원문을 지운 뒤에도 다시 검사할 수 있게 읽은 값을 남긴다
+            with self.db() as session:
+                session.execute(
+                    insert(DogAsk)
+                    .values(
+                        listing_id=listing.id,
+                        installation_id=UUID(ctx.installation_id),
+                        info=read,
+                    )
+                    .on_conflict_do_nothing()
+                )
             return {"info": read, "skip_reason": None}
 
         def judge(state: DogState) -> dict:

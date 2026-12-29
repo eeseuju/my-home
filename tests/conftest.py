@@ -2,6 +2,7 @@ import os
 from uuid import uuid4
 
 import pytest
+from cryptography.fernet import Fernet
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -9,6 +10,7 @@ from globee.core.db import engine, migrate
 from globee.core.models import AgentInstallation, Workspace
 
 pytest_plugins = ["tests.fairies_world"]
+os.environ.setdefault("DOG_ENCRYPTION_KEY", Fernet.generate_key().decode())
 
 
 @pytest.fixture

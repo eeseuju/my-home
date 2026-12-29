@@ -29,6 +29,10 @@ uv run --env-file .env uvicorn globee.main:app
 기한이 지났거나(`EXPIRED`) 되돌린(`COMPENSATED`) 매물은 같은 글을 다시 넣어도 돌아가지 않는다. 7일 안이면 "다시 실행"(`POST /runs/{run_id}/retry`)을 쓸 수 있다. 그 뒤에는 매물을 지우고(README의 지우는 방법) 다시 넣는다.
 지워도 전에 만든 캘린더 일정과 할 일은 남는다. 다시 승인하면 또 생길 수 있으니 필요 없는 것은 직접 지운다.
 
+## 탐지견 원문 암호화(007_dog_secure.sql) 적용 순서
+
+공용 DB를 쓰는 모든 환경이 새 코드와 `DOG_ENCRYPTION_KEY`를 갖춘 뒤에 007을 공용 DB에 적용한다.
+
 ## MANUAL_REQUIRED 복구
 
 담당: 승인한 사람(글로브 주인).

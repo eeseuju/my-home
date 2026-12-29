@@ -8,12 +8,12 @@ import pytest
 from pydantic import ValidationError
 from requests import Response
 from sqlalchemy import delete, func, select, text, update
-from sqlalchemy.exc import DataError
 
 from globee.adapters.llm import OpenAILLM
 from globee.adapters.todoist import open_todoist
 from globee.agents.dog import DogAgent, DogConfig
 from globee.agents.dog.models import DogCheck, DogListing, DogTradeMonth
+from globee.agents.dog.raw import raw_text
 from globee.agents.dog.rules import SEOUL, listing_key, visit_time
 from globee.core import retry
 from globee.core.contract import Action
@@ -336,8 +336,8 @@ def test_bad_input_is_not_saved(session, runner, installation, payload):
     assert session.scalar(select(func.count()).select_from(DogListing)) == 0
 
 
-def test_db_error_hides_listing_text(runner, installation):
-    with pytest.raises(DataError) as caught:
+def test_unreadable_text_error_hides_listing_text(runner, installation):
+    with pytest.raises(InvalidInput) as caught:
         runner.submit(installation, {"text": "비밀 원문\x00"})
     assert "비밀 원문" not in str(caught.value)
 
@@ -1390,8 +1390,9 @@ def test_link_with_listing_text_is_accepted_unchanged(
 ):
     runner.submit(installation, {"text": text})
 
-    saved = session.execute(select(DogListing.raw_text, DogListing.business_key)).one()
-    assert saved == (text, listing_key(text))
+    saved = session.scalars(select(DogListing)).one()
+    assert raw_text(saved.raw_text_enc, saved.raw_text) == text
+    assert saved.business_key == listing_key(text)
 
 
 def test_card_warns_when_a_deleted_listing_was_approved_before(

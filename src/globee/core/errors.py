@@ -5,6 +5,10 @@ class InvalidInput(Exception):
     """사용자 입력이 잘못됐다. 접수하지 않는다."""
 
 
+class Busy(InvalidInput):
+    """처리 중인 일이 있어 지금은 지울 수 없다."""
+
+
 class HandoffRefused(InvalidInput):
     """다른 글로브로 넘기지 못했다. 확실히 접수되지 않았으니 원래 글을 지우지 않는다."""
 
