@@ -15,10 +15,10 @@ from sqlalchemy import case, delete, func, select, update
 from sqlalchemy.dialects.postgresql import distinct_on, insert
 from sqlalchemy.orm import Session
 
+from globee.adapters.discord import Discord, open_discord
 from globee.adapters.google_calendar import GoogleCalendar, open_calendar
 from globee.adapters.llm import OpenAILLM, open_llm
 from globee.adapters.public_data import TRADE_APIS, PublicData, open_public_data
-from globee.adapters.todoist import Todoist, open_todoist
 from globee.agents.dog.asking import (
     FIELD_LABELS,
     HOUSE_LABELS,
@@ -32,7 +32,6 @@ from globee.agents.dog.market import market_view
 from globee.agents.dog.models import DogAsk, DogCheck, DogListing
 from globee.agents.dog.raw import GONE, Key, raw_text
 from globee.agents.dog.rules import (
-    CAUTION,
     CLEAR,
     DANGER,
     HISTORY,
@@ -89,7 +88,7 @@ _BAD_REQUEST = "올바른 요청이 아니에요"
 _RECHECK = "시세가 변경되었을 수 있어요. 다시 확인해볼까요?"
 _NOT_DONE = "끝난 검사만 다시 할 수 있어요"
 _ENDED = (RunStatus.SUCCEEDED, RunStatus.REJECTED)  # 다시 검사를 권하는 상태
-_REGISTERED = "이미 등록한 매물이라 일정·할 일은 새로 만들지 않아요"
+_REGISTERED = "이미 등록한 매물이라 일정은 새로 만들지 않아요"
 _NOT_FOUND = "매물을 찾을 수 없어요"  # 없는 것과 다른 글로브의 것을 가리지 않는다
 # ASCII까지만 링크로 본다. 뒤에 붙은 한글은 매물 글일 수 있다
 # https://가 없으면 'naver.me/abc'처럼 주소 뒤에 /가 있는 것만 본다
@@ -110,7 +109,7 @@ _USE_NOTES = {
 }
 _NOTICE = "실거래가로 추정한 참고용이며 법률 판단이 아니에요"
 _LOWERED = "전세가율로는 특이 신호가 없지만 🟢 대신 🟡로 낮췄어요."
-# 할 일에는 고정 문구, 등급, 전세가율, 동 이름만 넣는다. 번지와 원문은 넣지 않는다
+# 확인 목록에는 고정 문구, 등급, 전세가율만 넣는다. 번지와 원문은 넣지 않는다
 _CHECKS = (
     "등기부등본 떼서 근저당·압류·가압류 확인",
     "등기부의 소유자와 계약 상대가 같은지 신분증 확인",
@@ -156,8 +155,8 @@ class DogState(TypedDict, total=False):
     # 방문 시간에 다른 일정이 있는지. 확인하지 못했으면 None.
     # 이 칸이 생기기 전에 멈춘 실행에는 값이 없어서 get으로 읽는다
     overlap: bool | None
-    # 만들 Todoist 할 일. 카드에 없었으면(옛 실행, 토큰 없음) 만들지 않는다
-    todo: dict | None
+    # 일정 설명에 넣을 확인 목록. 옛 실행에는 없다
+    checks: str
 
 
 class DogAgent:
@@ -177,6 +176,8 @@ class DogAgent:
     typed_answers = True  # 질문의 답은 고르지 않고 적어도 된다
     has_overview = False  # 현황 글이 없어 `/현황`에 넣지 않는다
     config_model: type[BaseModel] = DogConfig
+    # 성공은 집보기 확인 카드가 알린다. 같은 소식을 두 번 보내지 않는다
+    notices: dict[RunStatus, str] = {RunStatus.SUCCEEDED: ""}
 
     def __init__(
         self,
@@ -184,10 +185,10 @@ class DogAgent:
         db: Callable[[], AbstractContextManager[Session]] = transaction,
         llm: Callable[[], OpenAILLM] = open_llm,
         public: Callable[[], PublicData] = open_public_data,
-        todoist: Callable[[], Todoist] = open_todoist,
+        discord: Callable[[], Discord] = lambda: open_discord("dog"),
     ) -> None:
         self.calendar = calendar
-        self.todoist = todoist
+        self.discord = discord
         self.llm = llm
         self.public = public
         self.db = db
@@ -654,7 +655,7 @@ class DogAgent:
         return found is not None
 
     def _registered(self, ctx: PlatformContext, business_key: str) -> bool:
-        """지금 접수한 이 매물로 일정·할 일까지 만든 적이 있는지.
+        """지금 접수한 이 매물로 일정까지 만든 적이 있는지.
 
         지웠다가 다시 넣으면 검사 결과가 함께 지워져 새 매물로 본다.
         """
@@ -806,13 +807,11 @@ class DogAgent:
                 "start": start.isoformat(),
                 "end": end.isoformat(),
                 "overlap": overlap,
-                "todo": _todo(grade, ratio, verdict.get("use"), info["address"], start)
-                if self._todoist()
-                else None,
+                "checks": _checklist(grade, ratio, verdict.get("use")),
             }
 
         def report(state: DogState) -> dict:
-            # 일정과 할 일은 처음 승인 때 만들었다. 새 결과만 남기고 끝낸다
+            # 일정은 처음 승인 때 만들었다. 새 결과만 남기고 끝낸다
             return {"skip_reason": f"{_REGISTERED}. 새 결과: {state['grade']}"}
 
         def approval(state: DogState) -> dict:
@@ -832,13 +831,22 @@ class DogAgent:
                 "start": state["start"],
                 "end": state["end"],
                 # 첫 줄(읽은 값)에는 번지가 있어 캘린더에 넣지 않는다
-                "description": "\n".join(self.approval_card(state).summary[1:]),
+                "description": "\n".join(
+                    [*self.approval_card(state).summary[1:], "", state["checks"]]
+                    if state.get("checks")
+                    else self.approval_card(state).summary[1:]
+                ),
                 # 카드에서 경고를 보고 승인했을 때만 겹쳐서 만든다
                 "allow_overlap": bool(state.get("overlap")),
             }
             steps = [Step("calendar.create_event", event)]
-            if todo := state.get("todo"):
-                steps.append(Step("todo.create_task", todo))
+            if checks := state.get("checks"):  # 승인 카드에 없던 글은 올리지 않는다
+                visit = datetime.fromisoformat(state["start"])
+                content = (
+                    f"🏠 집보기 확인 카드 · {place}\n"
+                    f"방문: {visit:%Y-%m-%d %H:%M}\n{checks}"
+                )
+                steps.append(Step("discord.post_message", {"content": content}))
             ctx.execute(steps)
             return {}
 
@@ -867,7 +875,7 @@ class DogAgent:
     def approval_card(self, state: DogState) -> ApprovalCard:
         start = datetime.fromisoformat(state["start"])
         planned = [f"캘린더 집보기 일정: {start:%Y-%m-%d %H:%M}"]
-        if state.get("again"):  # 매물을 지워도 그때 만든 일정과 할 일은 남는다
+        if state.get("again"):  # 매물을 지워도 그때 만든 일정은 남는다
             planned.append(
                 "⚠️ 전에 승인한 적이 있는 매물이에요. 승인하면 또 만들어질 수 있어요"
             )
@@ -875,12 +883,9 @@ class DogAgent:
             planned.append("⚠️ 이 시간에 다른 일정이 있어요. 승인하면 겹쳐서 넣어요")
         elif state.get("overlap") is None:
             planned.append("이 시간에 다른 일정이 있는지 확인하지 못했어요")
-        if todo := state.get("todo"):
-            due = datetime.fromisoformat(todo["due"])
-            planned.append(
-                f"Todoist 할 일: {todo['title']} (마감 {due:%Y-%m-%d %H:%M})"
-            )
-            planned.append("할 일 내용\n" + todo["description"])
+        if checks := state.get("checks"):
+            planned.append("디스코드: 집보기 확인 카드 (판정·동네·방문 시각·확인 목록)")
+            planned.append("일정 설명에 넣을 확인 목록\n" + checks)
         info = state["info"]
         area, floor = info["area_m2"], info["floor"]
         deposit = f"{info['deposit_manwon']:,}만 원"
@@ -960,23 +965,15 @@ class DogAgent:
         return market_view(query, self.public, self.db, datetime.now(SEOUL))
 
     def actions(self, ctx: PlatformContext) -> dict[str, Action]:
-        found = [self.calendar().create_event_action()]
-        if todoist := self._todoist():
-            found.append(todoist.create_task_action())
+        found = [
+            self.calendar().create_event_action(),
+            self.discord().post_message_action(),
+        ]
         return {action.name: action for action in found}
 
-    def _todoist(self) -> Todoist | None:
-        """TODOIST_TOKEN이 없으면 None. 할 일 없이 일정만 만든다."""
-        try:
-            return self.todoist()
-        except KeyError:
-            return None
 
-
-def _todo(
-    grade: str, ratio: float | None, use: str | None, address: str, start: datetime
-) -> dict:
-    """승인 카드에 보여 주고 그대로 만드는 Todoist 할 일."""
+def _checklist(grade: str, ratio: float | None, use: str | None) -> str:
+    """승인 카드에 보여 주고 일정 설명에 넣는 확인 목록. 번지는 넣지 않는다."""
     checks = list(_CHECKS)
     if use != "ok":
         checks.append("이 호가 서류상 주택인지 확인하기")
@@ -985,12 +982,7 @@ def _todo(
     elif grade == UNKNOWN:
         checks.append("시세를 확인할 다른 자료 찾기")
     head = f"판정: {grade}" + (f" (전세가율 {ratio}%)" if ratio is not None else "")
-    return {
-        "title": f"[집보기 확인] {dong_address(address)}",
-        "due": start.isoformat(),
-        "description": "\n".join([head, *(f"- [ ] {c}" for c in checks)]),
-        "priority": {DANGER: 4, CAUTION: 3}.get(grade, 2),  # API의 4가 가장 급하다
-    }
+    return "\n".join([head, *(f"- [ ] {c}" for c in checks)])
 
 
 def _shown(grade: str, verdict: dict) -> tuple[str, dict]:
