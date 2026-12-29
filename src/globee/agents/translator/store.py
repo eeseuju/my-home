@@ -1,5 +1,6 @@
 """번역 요정 테이블의 읽기와 쓰기."""
 
+from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import func, select, update
@@ -104,6 +105,18 @@ def installed(session: Session) -> list[tuple[UUID, UUID, dict]]:
         ).where(AgentInstallation.agent == "translator", AgentInstallation.enabled)
     )
     return [(mine, globe, config) for mine, globe, config in rows]
+
+
+def closed_before(
+    session: Session, installation: UUID, when: datetime
+) -> list[TranslatorJob]:
+    """끝난 지 오래된 일."""
+    query = select(TranslatorJob).where(
+        TranslatorJob.installation_id == installation,
+        TranslatorJob.status == "closed",
+        TranslatorJob.updated_at < when,
+    )
+    return list(session.scalars(query))
 
 
 def take(session: Session) -> tuple[TranslatorJob, UUID] | None:

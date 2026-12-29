@@ -36,6 +36,7 @@ from globee.core.contract import (
 )
 from globee.core.db import transaction
 from globee.core.errors import (
+    Busy,
     HandoffRefused,
     HandoffUnknown,
     InvalidInput,
@@ -244,6 +245,30 @@ class Runner:
             # 설정이 모자라면 여기서 멈춰 설치되지 않는다
             settings = _settings(agent, {}, config)
             store.add_installation(session, workspace_id, name, settings)
+
+    def erase(self, installation_id: UUID) -> None:
+        """이 설치가 모은 자료를 지운다. 꺼 둔 요정도 된다.
+
+        실행 기록, 승인, 감사로그와 밖에 만든 일정·할 일은 남는다.
+        """
+        agent, ctx = self._load(installation_id, enabled_only=False)
+        erase = getattr(agent, "erase", None)
+        if erase is None:
+            raise InvalidInput("지울 자료가 없는 요정이에요")
+        with self.db() as session:
+            # 설치를 잠그는 동안에는 새 실행과 새 자료가 들어오지 못한다
+            store.get_installation(session, installation_id, lock=True)
+            if store.has_unfinished_run(session, installation_id):
+                raise Busy(
+                    "처리 중이거나 답을 기다리는 일이 있어요. 끝낸 뒤에 지워 주세요"
+                )
+            with self._as_globe(ctx):
+                erase(ctx)
+            store.blank_bot_prompts(session, installation_id)
+            # MANUAL_REQUIRED도 지운다. 사람이 복구할 ID는 runs.external_ids와 audit에 남는다
+            finished = [status for status in S if is_final(status)]
+            found = store.find_old_checkpoints(session, finished, None, installation_id)
+        self._delete_checkpoints(found)
 
     def view(self, installation_id: UUID, query: dict[str, str]) -> dict:
         """에이전트가 열어 주는 읽기 전용 화면. 꺼진 설치도 볼 수 있다."""

@@ -32,7 +32,12 @@ from globee.core.models import (
     Run,
     Workspace,
 )
-from globee.core.states import InvalidTransition, RunStatus, check_transition
+from globee.core.states import (
+    NEXT,
+    InvalidTransition,
+    RunStatus,
+    check_transition,
+)
 
 APPROVAL_TTL = timedelta(hours=24)
 # 끝나면 알리는 상태. 사용자가 직접 누른 REJECTED는 뺀다. SKIPPED는 이유가 있을 때만
@@ -241,6 +246,31 @@ def get_notice_target(
     return status, agent, config, enabled, workspace_id
 
 
+def has_unfinished_run(session: Session, installation_id: UUID) -> bool:
+    query = select(Run.id).where(
+        Run.installation_id == installation_id, Run.status.in_(list(NEXT))
+    )
+    return session.scalar(query.limit(1)) is not None
+
+
+def blank_bot_prompts(session: Session, installation_id: UUID) -> None:
+    """봇 카드의 글을 비우고 닫는다. 줄은 남겨 같은 카드를 다시 올리지 않는다."""
+    rows = session.scalars(
+        select(BotPrompt).where(
+            BotPrompt.installation_id == installation_id,
+            ~BotPrompt.key.startswith("alive:"),  # 봇이 켜져 있다는 표시
+        )
+    )
+    for row in rows:
+        kept = {
+            name: value
+            for name, value in row.payload.items()
+            if name in ("run_id", "message", "channel")
+        }
+        row.payload = {**kept, "title": "", "lines": [], "buttons": []}
+        row.status = "closed"
+
+
 def has_bot_card(session: Session, run_id: UUID) -> bool:
     """봇이 이 실행의 카드를 만들었는지. 키 모양은 desk.py와 같아야 한다."""
     key = f"run:{run_id}"
@@ -324,7 +354,7 @@ def find_old_checkpoints(
 ) -> list[tuple[UUID, str]]:
     """(실행 ID, 에이전트). 끝난 지 age가 지났고 멈춘 지점을 아직 지우지 않은 것.
 
-    age가 없으면 방금 끝난 것도 고른다. 나머지 두 값을 주면 그 일만 본다.
+    age가 없으면 방금 끝난 것도 고른다. 나머지 두 값을 주면 그 설치, 그 일만 본다.
     """
     deleted = select(Audit.id).where(
         Audit.run_id == Run.id, Audit.event == "checkpoint_deleted"
@@ -337,9 +367,9 @@ def find_old_checkpoints(
     if age is not None:  # 끝난 뒤에는 updated_at이 바뀌지 않는다
         query = query.where(Run.updated_at < func.now() - age)
     if installation_id is not None:
-        query = query.where(
-            Run.installation_id == installation_id, Run.business_key == business_key
-        )
+        query = query.where(Run.installation_id == installation_id)
+    if business_key is not None:
+        query = query.where(Run.business_key == business_key)
     rows = session.execute(query)
     return [(run_id, agent) for run_id, agent in rows]
 

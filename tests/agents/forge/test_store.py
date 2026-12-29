@@ -223,6 +223,23 @@ def test_same_text_after_the_report_expired_gets_a_new_attempt(session, db, ctx,
     assert submission(session, again).attempt == runs + 1
 
 
+@pytest.mark.parametrize("key", [None, Fernet.generate_key().decode()])
+def test_old_report_expires_after_the_key_changes_or_is_gone(
+    session, db, ctx, monkeypatch, key
+):
+    submission_id = accept(ctx, {"text": TEXT}, db)
+    extract(ctx.installation_id, submission_id, FakeLLM(), db)
+    age(session, days=8)
+    if key is None:
+        monkeypatch.delenv("FORGE_ENCRYPTION_KEY")
+    else:
+        monkeypatch.setenv("FORGE_ENCRYPTION_KEY", key)
+
+    purge(ctx.installation_id, db)
+
+    assert count(session, ForgeReport) == count(session, ForgeSubmission) == 0
+
+
 def test_diary_is_not_purged(session, db, ctx):
     submission_id = accept(ctx, {"text": TEXT}, db)
     extract(ctx.installation_id, submission_id, FakeLLM(), db)
@@ -242,7 +259,7 @@ def test_diary_is_not_purged(session, db, ctx):
         ("FORGE_HMAC_KEY", "x" * 32),
     ],
 )
-def test_missing_or_wrong_key_changes_nothing(
+def test_missing_or_wrong_key_reads_nothing_but_still_expires(
     session, db, ctx, monkeypatch, name, value
 ):
     submission_id = accept(ctx, {"text": TEXT}, db)
@@ -255,13 +272,12 @@ def test_missing_or_wrong_key_changes_nothing(
 
     with pytest.raises(RejectedError):
         extract(ctx.installation_id, submission_id, FakeLLM(), db)
-    if value is None or value == "not-a-key":
-        with pytest.raises(RejectedError):
-            purge(ctx.installation_id, db)
-    else:
-        purge(ctx.installation_id, db)
     assert submission(session, submission_id).raw_text_enc == before
     assert count(session, ForgeReport) == 0
+
+    purge(ctx.installation_id, db)
+    session.expire_all()
+    assert submission(session, submission_id).raw_text_enc is None
 
 
 def test_received_text_is_marked(session, db, ctx):

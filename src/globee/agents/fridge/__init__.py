@@ -21,6 +21,7 @@ from uuid import UUID
 
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from globee.adapters.discord import Discord, open_discord
@@ -28,7 +29,15 @@ from globee.adapters.food_recipes import FoodRecipes, open_food_recipes
 from globee.adapters.google_sheets import GoogleSheet, open_sheet
 from globee.adapters.llm import ALLOWED_IMAGE_TYPES, ImageInput, OpenAILLM, open_llm
 from globee.agents.fridge import rules, store
-from globee.agents.fridge.models import FridgeMeal
+from globee.agents.fridge.models import (
+    FridgeItem,
+    FridgeMeal,
+    FridgeReceipt,
+    FridgeRecipe,
+    FridgeRecipeIngredient,
+    FridgeShoppingItem,
+    FridgeUsage,
+)
 from globee.agents.fridge.rules import SEOUL
 from globee.agents.fridge.schema import READ_RECEIPT, READ_RECIPES, Receipt, RecipesOut
 from globee.core import store as core_store
@@ -191,6 +200,37 @@ class FridgeAgent:
         return str(meal_id)
 
     # ---------- 할 일 모으기 ----------
+
+    def erase(self, ctx: PlatformContext) -> None:
+        """이 설치의 냉장고, 레시피, 식단, 장보기, 영수증을 지운다."""
+        mine = UUID(ctx.installation_id)
+        with self.db() as session:
+            meals = select(FridgeMeal.id).where(FridgeMeal.installation_id == mine)
+            recipes = select(FridgeRecipe.id).where(
+                FridgeRecipe.installation_id == mine
+            )
+            for child, parent, ids in (
+                (FridgeUsage, FridgeUsage.meal_id, meals),
+                (FridgeShoppingItem, FridgeShoppingItem.meal_id, meals),
+            ):
+                session.execute(delete(child).where(parent.in_(ids)))
+            session.execute(
+                delete(FridgeMeal).where(FridgeMeal.installation_id == mine)
+            )
+            session.execute(
+                delete(FridgeRecipeIngredient).where(
+                    FridgeRecipeIngredient.recipe_id.in_(recipes)
+                )
+            )
+            session.execute(
+                delete(FridgeRecipe).where(FridgeRecipe.installation_id == mine)
+            )
+            session.execute(
+                delete(FridgeItem).where(FridgeItem.installation_id == mine)
+            )
+            session.execute(
+                delete(FridgeReceipt).where(FridgeReceipt.installation_id == mine)
+            )
 
     def collect(self, ctx: PlatformContext) -> list[dict]:
         mine, now = UUID(ctx.installation_id), self.now()

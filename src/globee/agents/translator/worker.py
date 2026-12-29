@@ -11,8 +11,9 @@ import time
 import zipfile
 from collections.abc import Callable
 from contextlib import AbstractContextManager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
+from uuid import UUID
 
 from sqlalchemy.orm import Session
 
@@ -34,6 +35,7 @@ from globee.agents.translator import (
     TranslatorAgent,
     TranslatorConfig,
     find_links,
+    local,
     rules,
     short_id,
     store,
@@ -66,6 +68,7 @@ DAYTIME = range(8, 23)  # 로그인 알림을 보내도 되는 시각
 LLM_TIMEOUT = 180.0  # 긴 글을 번역해서 기본 30초로는 모자란다
 MAX_ZIP = 10 * 1024**3
 CONTEXT = 4  # 앞의 몇 구간을 함께 보여 줄지
+KEPT = timedelta(days=30)  # 끝난 일의 작업 폴더를 두는 기간
 SOURCE, WORK = "원본", "작업자료"
 
 
@@ -126,6 +129,7 @@ class Worker:
                     installation_id=str(mine),
                     config=TranslatorConfig(**config),
                 )
+                self._clean(mine)
                 with in_globe(self.db, globe):
                     lost = bool(self.agent.collect(ctx))
                 now = self.now()
@@ -134,6 +138,22 @@ class Worker:
                     self.told = now.date()
         except Exception as error:
             log.error("새 메일을 보지 못함 (%s)", type(error).__name__)
+
+    def _clean(self, installation: UUID) -> None:
+        """끝난 지 30일 지난 일의 작업 폴더와 의뢰 정보를 지운다. 켜 둔 동안만 지운다.
+
+        이 프로그램이 만든 모양(날짜 … 번호, 원본, 작업자료)의 폴더만 지운다.
+        """
+        with self.db() as session:
+            jobs = store.closed_before(session, installation, self.now() - KEPT)
+        base = self.folder()
+        for job in jobs:
+            for folder in base.glob(f"????-??-?? * {short_id(job)}"):
+                if not folder.is_symlink() and all(
+                    (folder / part).is_dir() for part in (SOURCE, WORK)
+                ):
+                    shutil.rmtree(folder, ignore_errors=True)
+            (base / local.FOLDER / f"{job.id}.json").unlink(missing_ok=True)
 
     def run_one(self) -> bool:
         """기다리는 일이 없으면 False."""

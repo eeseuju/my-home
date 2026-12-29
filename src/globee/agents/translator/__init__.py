@@ -16,6 +16,7 @@ from uuid import UUID, uuid4
 
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from globee.adapters.gmail import Gmail, open_gmail
@@ -38,7 +39,7 @@ from globee.core.contract import (
     Record,
 )
 from globee.core.db import transaction
-from globee.core.errors import InvalidInput, LookupUnavailable
+from globee.core.errors import Busy, InvalidInput, LookupUnavailable
 from globee.core.outbox import SEOUL
 from globee.core.states import RunStatus
 
@@ -82,6 +83,23 @@ class TranslatorAgent:
         self.passed: set[str] = set()  # 묻지 않고 넘긴 스팸
 
     # ---------- 메일 찾기 ----------
+
+    def erase(self, ctx: PlatformContext) -> None:
+        """작업 기록의 내용을 비운다. 줄까지 지우면 같은 메일을 다시 물어서 번호는 남긴다.
+
+        노트북의 작업 폴더와 Gmail은 건드리지 않는다.
+        """
+        with self.db() as session:
+            jobs = session.scalars(
+                select(TranslatorJob)
+                .where(TranslatorJob.installation_id == UUID(ctx.installation_id))
+                .with_for_update()
+            ).all()
+            if any(job.status == "working" for job in jobs):
+                raise Busy("번역 중인 일이 있어요. 끝난 뒤에 지워 주세요")
+            for job in jobs:
+                job.status, job.files, job.summary = "closed", [], []
+                job.step, job.error = "", ""
 
     def collect(self, ctx: PlatformContext) -> list[dict]:
         """새 메일을 질문 카드로 만든다. 로그인이 풀렸을 때만 실행을 만들어 하루 한 번 알린다."""

@@ -23,10 +23,13 @@ class DogListing(Base):
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=NEW_ID)
     installation_id: Mapped[UUID] = mapped_column(ForeignKey("agent_installations.id"))
     business_key: Mapped[str]  # 글의 지문. 같은 글이면 같다
-    raw_text: Mapped[str]
+    raw_text: Mapped[str | None]  # 암호화 전에 넣은 글에만 있다
     visit_at: Mapped[datetime | None]  # 비우면 24시간 뒤에 오는 첫 토요일 11시
     created_at: Mapped[datetime] = mapped_column(server_default=NOW)
     attempt: Mapped[int] = mapped_column(server_default=text("1"))
+    raw_text_enc: Mapped[bytes | None]  # 7일이 지나면 비운다
+    key_id: Mapped[str | None]
+    raw_saved_at: Mapped[datetime] = mapped_column(server_default=NOW)
 
 
 class DogTradeMonth(Base):
