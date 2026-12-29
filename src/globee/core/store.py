@@ -459,6 +459,17 @@ def create_globe(session: Session, owner: str, name: str) -> UUID:
     return globe.id
 
 
+def create_first_globe(session: Session, owner: str, agents: tuple[str, ...]) -> None:
+    """글로브가 하나도 없는 계정에 하나 만들고 요정을 설치한다."""
+    # 같은 계정의 동시 요청은 여기서 줄을 선다. 트랜잭션이 끝나면 풀린다
+    session.execute(select(func.pg_advisory_xact_lock(func.hashtext(owner))))
+    if list_globes(session, owner):
+        return
+    globe = create_globe(session, owner, "내 글로브")
+    for agent in agents:
+        add_installation(session, globe, agent, {})
+
+
 def add_installation(
     session: Session, workspace_id: UUID, agent: str, config: dict
 ) -> None:

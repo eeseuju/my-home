@@ -110,9 +110,15 @@ def _sent_token(login_url: str | None) -> Callable[..., object]:
 
 
 def create_app(
-    runner: Runner, check_token: CheckToken, login_url: str | None = None
+    runner: Runner,
+    check_token: CheckToken,
+    login_url: str | None = None,
+    starter: tuple[str, ...] = (),
 ) -> FastAPI:
-    """login_url은 Keycloak realm 주소. /docs의 로그인 화면에만 쓴다."""
+    """login_url은 Keycloak realm 주소. /docs의 로그인 화면에만 쓴다.
+
+    starter를 주면 글로브가 없는 계정이 목록을 처음 볼 때 그 요정들로 하나를 만든다.
+    """
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -170,7 +176,11 @@ def create_app(
     @app.get("/workspaces")
     def globes(me: User) -> list[dict]:
         with runner.db() as session:
-            return store.list_globes(session, me)
+            found = store.list_globes(session, me)
+            if not found and starter:
+                store.create_first_globe(session, me, starter)
+                found = store.list_globes(session, me)
+            return found
 
     @app.post("/workspaces", status_code=201)
     def create_globe(body: NewGlobe, me: User) -> dict:

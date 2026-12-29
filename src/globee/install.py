@@ -9,12 +9,13 @@ from uuid import UUID
 from sqlalchemy.dialects.postgresql import insert
 
 from globee.core import store
-from globee.core.connections import LOCAL_OWNER
+from globee.core.connections import local_owner
 from globee.core.db import transaction
 from globee.core.models import AgentInstallation, Workspace
 
-OWNER = LOCAL_OWNER
+OWNER = local_owner()
 FAIRIES = ("calendar", "organizer", "fridge")
+FIRST_GLOBE = ("calendar",)  # 첫 로그인 글로브. 나머지는 사용자가 직접 부른다
 
 
 def bot_agents() -> tuple[str, ...]:
@@ -27,6 +28,13 @@ def bot_agents() -> tuple[str, ...]:
     return () if token in ("", "your-bot-token") else FAIRIES
 
 
+def starter_agents() -> tuple[str, ...]:
+    """새 글로브에 까는 요정."""
+    # 슬래시 명령이 쓰는 것도 넣는다. 제련소는 키가 없으면 봇이 볼 때마다 실패해 뺀다
+    forge = ("forge",) if os.environ.get("FORGE_ENCRYPTION_KEY") else ()
+    return (*FAIRIES, "dog", *forge)
+
+
 def install(db=transaction) -> UUID:
     """글로브의 ID를 돌려준다."""
     with db() as session:
@@ -36,9 +44,7 @@ def install(db=transaction) -> UUID:
             session.add(row)
             session.flush()
             globe = row.id
-        # 슬래시 명령이 쓰는 것도 넣는다. 제련소는 키가 없으면 봇이 볼 때마다 실패해 뺀다
-        forge = ("forge",) if os.environ.get("FORGE_ENCRYPTION_KEY") else ()
-        for agent in (*FAIRIES, "dog", *forge):
+        for agent in starter_agents():
             session.execute(
                 insert(AgentInstallation)
                 .values(workspace_id=globe, agent=agent)

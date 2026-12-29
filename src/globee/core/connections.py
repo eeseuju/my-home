@@ -21,8 +21,6 @@ from sqlalchemy.orm import Session
 from globee.core.errors import InvalidInput, LookupUnavailable, RejectedError
 from globee.core.models import Connection, Workspace
 
-LOCAL_OWNER = "demo-user"  # 로그인 전까지 시연에 쓰는 주인
-
 Database = Callable[[], AbstractContextManager[Session]]
 _current: ContextVar[tuple[Database, UUID] | None] = ContextVar("globe", default=None)
 
@@ -43,10 +41,15 @@ def in_globe(db: Database, workspace_id: UUID) -> Iterator[None]:
         _current.reset(token)
 
 
+def local_owner() -> str:
+    """봇과 명령줄이 쓰는 글로브의 주인. 정하지 않으면 로그인 전 시연용 demo-user."""
+    return os.environ.get("LOCAL_OWNER_ID", "").strip() or "demo-user"
+
+
 def owners() -> set[str]:
     """.env의 값을 써도 되는 사람."""
     listed = os.environ.get("GLOBE_OWNER_IDS", "").split(",")
-    return {LOCAL_OWNER, *(one.strip() for one in listed if one.strip())}
+    return {local_owner(), *(one.strip() for one in listed if one.strip())}
 
 
 def lookup(service: str) -> str | None:
