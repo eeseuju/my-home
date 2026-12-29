@@ -8,7 +8,7 @@ from globee.adapters.llm import open_llm
 from globee.adapters.tracing import decision_feedback, start_tracing
 from globee.agents import AGENTS
 from globee.core.api import create_app
-from globee.core.auth import fixed_token, keycloak
+from globee.core.auth import fixed_token, login_from_env
 from globee.core.db import open_checkpointer
 from globee.core.log import setup_logging
 from globee.core.runner import Runner
@@ -34,11 +34,14 @@ runner = Runner(
     bot_owner=OWNER,
     approval_base_url=os.environ.get("APPROVAL_BASE_URL", ""),
 )
-if issuer := os.environ.get("KEYCLOAK_ISSUER"):
-    check_token = keycloak(issuer, audience="globee-api")
-    log.info("로그인 방식: Keycloak")
+if login := login_from_env(os.environ):
+    check_token, issuer = login
+    log.info("로그인 방식: %s", "Keycloak" if issuer else "Supabase")
 else:  # 로그인 서버 없이 개발할 때
-    check_token = fixed_token(os.environ["API_TEST_TOKEN"], user=OWNER)
+    check_token, issuer = (
+        fixed_token(os.environ["API_TEST_TOKEN"], user=OWNER),
+        None,
+    )
     log.info("로그인 방식: 시험용 토큰")
 # 켜면 누구든 로그인만 해도 요정이 생긴다. 그 뒤의 AI 호출 비용은 주인의 키로 나간다
 app = create_app(

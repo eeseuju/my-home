@@ -2,7 +2,7 @@
 
 import json
 import secrets
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 import jwt
 
@@ -28,14 +28,60 @@ def fixed_token(token: str, user: str) -> CheckToken:
 def keycloak(issuer: str, audience: str) -> CheckToken:
     """issuer 예: http://localhost:8080/realms/globee"""
     issuer = issuer.rstrip("/")
-    keys = jwt.PyJWKClient(f"{issuer}/protocol/openid-connect/certs", timeout=10)
+
+    def user(claims: dict) -> str | None:
+        # 로그인 확인용 ID 토큰은 API에 쓸 수 없다
+        return claims["sub"] if claims.get("typ") == "Bearer" else None
+
+    jwks = f"{issuer}/protocol/openid-connect/certs"
+    return _signed(jwks, issuer, audience, ["RS256"], user)
+
+
+def supabase(url: str) -> CheckToken:
+    """url 예: https://<프로젝트>.supabase.co
+
+    비대칭 서명 키를 쓰는 프로젝트만 된다. 예전 방식(HS256 비밀 값)은 공개 열쇠가 없어
+    확인할 수 없고 503이 난다.
+    """
+    issuer = f"{url.rstrip('/')}/auth/v1"
+
+    def user(claims: dict) -> str | None:
+        # 익명 로그인도 role과 aud가 authenticated라서 is_anonymous로 가른다. 없어도 거절
+        member = claims.get("role") == "authenticated"
+        return claims["sub"] if member and claims.get("is_anonymous") is False else None
+
+    jwks = f"{issuer}/.well-known/jwks.json"
+    return _signed(jwks, issuer, "authenticated", ["ES256", "RS256"], user)
+
+
+def login_from_env(env: Mapping[str, str]) -> tuple[CheckToken, str | None] | None:
+    """(토큰 확인, /docs 로그인에 쓸 Keycloak 주소). 로그인 서버를 안 정했으면 None."""
+    issuer, url = env.get("KEYCLOAK_ISSUER"), env.get("SUPABASE_URL")
+    if issuer and url:
+        raise ValueError("KEYCLOAK_ISSUER와 SUPABASE_URL 중 하나만 넣어 주세요")
+    if issuer:
+        return keycloak(issuer, audience="globee-api"), issuer
+    if url:
+        return supabase(url), None
+    return None
+
+
+def _signed(
+    jwks: str,
+    issuer: str,
+    audience: str,
+    algorithms: list[str],
+    user: Callable[[dict], str | None],
+) -> CheckToken:
+    """로그인 서버의 공개 열쇠(jwks)로 서명을 확인하고, user가 사용자 ID를 고른다."""
+    keys = jwt.PyJWKClient(jwks, timeout=10)
 
     def check(sent: str) -> str | None:
         try:
             claims = jwt.decode(
                 sent,
                 keys.get_signing_key_from_jwt(sent),
-                algorithms=["RS256"],  # 토큰이 스스로 적은 방식은 믿지 않는다
+                algorithms=algorithms,  # 토큰이 스스로 적은 방식은 믿지 않는다
                 audience=audience,
                 issuer=issuer,
                 leeway=30,  # 로그인 서버 시계가 조금 달라도 새 토큰을 받는다
@@ -50,7 +96,6 @@ def keycloak(issuer: str, audience: str) -> CheckToken:
             raise LoginUnavailable from None
         except jwt.PyJWTError:
             return None
-        # 로그인 확인용 ID 토큰은 API에 쓸 수 없다
-        return claims["sub"] if claims.get("typ") == "Bearer" else None
+        return user(claims)
 
     return check
