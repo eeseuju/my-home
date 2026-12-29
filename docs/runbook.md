@@ -57,3 +57,32 @@ from audit where run_id = '<위의 id>' order by id;
 ## 시험이 끝난 뒤 정리
 
 시험 캘린더의 일정과 Discord 카드를 지운다. 영수증 사진은 읽은 직후, 늦어도 7일 뒤 요정이 지운다.
+
+# 번역 요정
+
+고객 메일의 음성·영상을 받아써서 한국어 ↔ 영어로 옮긴다. 쓰는 사람의 노트북에서만 돈다.
+
+## 처음 한 번
+
+`.env`의 "번역 요정" 칸을 채우고 ffmpeg를 깐 뒤에 실행한다. 두 번째 명령은 몇 GB를 받는다.
+
+```powershell
+uv run --env-file .env python -m globee.core.db
+uv sync --group speech
+uv run --env-file .env python -m globee.adapters.google_login
+uv run --env-file .env python -m globee.install
+```
+
+## 켜기
+
+봇과 이 프로그램을 켠다. 5분마다 메일을 보고, 받아쓰기와 번역을 한다. API 서버는 없어도 된다.
+
+```powershell
+uv run --env-file .env --group speech python -m globee.agents.translator
+```
+
+- 실행은 하나만 켠다. 도중에 꺼도 끝낸 단계는 다시 하지 않는다.
+- 소리는 밖으로 나가지 않는다. 받아쓴 글은 번역할 때 OpenAI로 간다.
+- 고객 주소, 메일 제목, 파일 이름은 DB에 남기지 않는다. 노트북의 `의뢰정보` 폴더에만 두고, 봇이 카드를 올릴 때 읽어 붙인다.
+- 링크가 막혔으면 파일을 모두 직접 받아 작업 폴더의 `원본`에 넣고 카드의 "다시 시도"를 누른다.
+- 화자 구분은 [pyannote community-1](https://huggingface.co/pyannote/speaker-diarization-community-1)(CC-BY-4.0)을 쓴다.

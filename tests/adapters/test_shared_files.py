@@ -1,0 +1,151 @@
+import json
+
+import pytest
+from requests import Response
+
+from globee.adapters.gmail import Gmail
+from globee.adapters.shared_files import LinkClosed, SharedFiles, free_path, safe_name
+
+DRIVE = "https://drive.google.com/file/d/abcdefghijk123/view"
+DROPBOX = "https://www.dropbox.com/scl/fi/aa/a.mp4?rlkey=k&dl=0"
+
+
+class FakeSession:
+    def __init__(self, *answers):
+        self.answers, self.calls = list(answers), []
+
+    def get(self, url, timeout, params=None, stream=False):
+        self.calls.append((url, params))
+        status, body, headers, final = self.answers.pop(0)
+        response = Response()
+        response.status_code, response.url = status, final or url
+        response._content = (
+            body if isinstance(body, bytes) else json.dumps(body).encode()
+        )
+        response._content_consumed = True  # 열린 연결이 없다
+        response.headers.update(headers)
+        return response
+
+
+def answer(body, status=200, headers=None, final=None):
+    return status, body, headers or {}, final
+
+
+def media(name):
+    return name.endswith((".mp4", ".mp3"))
+
+
+def test_drive_file(tmp_path):
+    google = FakeSession(
+        answer({"id": "abcdefghijk123", "name": "회의.mp4", "mimeType": "video/mp4"}),
+        answer(b"data"),
+    )
+    [path] = SharedFiles(lambda: google, None).download(DRIVE, tmp_path, media)
+    assert (path.name, path.read_bytes()) == ("회의.mp4", b"data")
+
+
+def test_drive_folder_takes_only_media(tmp_path):
+    folder = "application/vnd.google-apps.folder"
+    google = FakeSession(
+        answer({"id": "abcdefghijk123", "name": "자료", "mimeType": folder}),
+        answer({"files": [{"id": "1", "name": "a.mp3"}, {"id": "2", "name": "b.pdf"}]}),
+        answer(b"sound"),
+    )
+    link = "https://drive.google.com/drive/folders/abcdefghijk123"
+    found = SharedFiles(lambda: google, None).download(link, tmp_path, media)
+    assert [p.name for p in found] == ["a.mp3"]
+
+
+def test_names_without_downloading():
+    google = FakeSession(
+        answer({"id": "abcdefghijk123", "name": "회의.mp4"}), answer({}, 404)
+    )
+    shared = SharedFiles(lambda: google, None)  # Dropbox에는 접속하지 않는다
+    assert shared.names(DRIVE) == ["회의.mp4"]
+    assert shared.names(DRIVE) is None
+    assert shared.names(DROPBOX) == ["a.mp4"]
+    assert shared.names("https://www.dropbox.com/scl/fo/aa/bb?rlkey=k") is None
+
+
+def test_closed_drive_link(tmp_path):
+    google = FakeSession(answer({}, 404))
+    with pytest.raises(LinkClosed):
+        SharedFiles(lambda: google, None).download(DRIVE, tmp_path, media)
+
+
+def test_dropbox_asks_for_the_file_itself(tmp_path):
+    name = "attachment; filename*=UTF-8''%ED%9A%8C%EC%9D%98.mp4"
+    web = FakeSession(
+        answer(
+            b"data",
+            headers={"Content-Disposition": name},
+            final="https://uc1.dl.dropboxusercontent.com/x",
+        )
+    )
+    [path] = SharedFiles(None, web).download(DROPBOX, tmp_path, media)
+    assert path.name == "회의.mp4"
+    assert web.calls[0][0].endswith("rlkey=k&dl=1")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        answer(b"<html>", headers={"Content-Type": "text/html; charset=utf-8"}),
+        answer(b"", 404),
+        answer(b"data", final="https://evil.example/x"),
+    ],
+)
+def test_dropbox_page_is_not_a_file(tmp_path, bad):
+    with pytest.raises(LinkClosed):
+        SharedFiles(None, FakeSession(bad)).download(DROPBOX, tmp_path, media)
+    assert not list(tmp_path.iterdir())
+
+
+NAVER = "https://bigfile.mail.naver.com/download?fid=abc123"
+
+
+def test_naver_big_attachment(tmp_path):
+    name = "attachment; filename*=UTF-8''%ED%9A%8C%EC%9D%98.mp4"
+    headers = {"Content-Type": "doesn/matter", "Content-Disposition": name}
+    web = FakeSession(answer(b"data", headers=headers))
+    files = SharedFiles(None, web)
+    assert files.names(NAVER) is None and not web.calls  # 받기 전에는 접속하지 않는다
+    [path] = files.download(NAVER, tmp_path, media)
+    assert (path.name, path.read_bytes()) == ("회의.mp4", b"data")
+
+
+@pytest.mark.parametrize(
+    "bad", [answer(b"x"), answer(b"<html>", headers={"Content-Type": "text/html"})]
+)
+def test_expired_naver_link(tmp_path, bad):
+    with pytest.raises(LinkClosed):
+        SharedFiles(None, FakeSession(bad)).download(NAVER, tmp_path, media)
+
+
+def test_names_stay_inside_the_folder(tmp_path):
+    assert "/" not in safe_name("../../a.mp4") and "\\" not in safe_name("..\\a.mp4")
+    assert safe_name("가" * 300 + ".mp4").endswith(".mp4")
+    (tmp_path / "a.mp4").touch()
+    assert free_path(tmp_path, "a.mp4").name == "a (2).mp4"
+
+
+def test_gmail_reads_nested_parts():
+    body = "7JWI64WV"  # 안녕
+    payload = {
+        "headers": [
+            {"name": "From", "value": "Kim <Kim@Corp.com>"},
+            {"name": "Subject", "value": "번역"},
+        ],
+        "parts": [
+            {
+                "mimeType": "multipart/alternative",
+                "parts": [
+                    {"mimeType": "text/plain", "filename": "", "body": {"data": body}},
+                ],
+            },
+            {"filename": "a.mp4", "body": {"attachmentId": "A1"}},
+        ],
+    }
+    mail = Gmail(FakeSession(answer({"payload": payload}))).read("m1")
+    assert (mail.sender, mail.subject, mail.text) == ("kim@corp.com", "번역", "안녕")
+    assert [(a.name, a.id) for a in mail.attachments] == [("a.mp4", "A1")]
