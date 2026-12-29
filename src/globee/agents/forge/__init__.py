@@ -24,6 +24,7 @@ from globee.agents.forge.rules import (
     pick_steps,
     tax_blocks,
 )
+from globee.core.connections import NotLinked
 from globee.core.contract import (
     Action,
     AgentConfig,
@@ -32,6 +33,7 @@ from globee.core.contract import (
     Question,
     Record,
     Step,
+    skipped_action,
 )
 from globee.core.db import transaction
 from globee.core.errors import InvalidInput, RejectedError
@@ -425,8 +427,12 @@ class ForgeAgent:
             }
 
     def actions(self, ctx: PlatformContext) -> dict[str, Action]:
+        try:
+            todo = self.todoist().create_task_action()
+        except NotLinked:  # 남의 글로브에 Todoist가 없으면 할 일만 건너뛴다
+            todo = skipped_action("todo.create_task")
         found = [
-            self.todoist().create_task_action(),
+            todo,
             self.calendar().create_event_action(),
             self.discord().post_message_action(),
         ]

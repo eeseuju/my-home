@@ -8,7 +8,10 @@ from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from globee.adapters import google_calendar
+from globee.adapters import todoist as todoist_adapter
 from globee.adapters.discord import open_discord
+from globee.adapters.todoist import Todoist, open_todoist
 from globee.agents.calendar import CalendarAgent
 from globee.agents.calendar.schema import SEOUL
 from globee.agents.forge import ForgeAgent
@@ -17,7 +20,7 @@ from globee.core.api import create_app
 from globee.core.auth import fixed_token
 from globee.core.connections import in_globe
 from globee.core.contract import SKIPPED, Action, Step
-from globee.core.errors import LookupUnavailable, RejectedError
+from globee.core.errors import InvalidInput, LookupUnavailable, RejectedError
 from globee.core.models import Connection, Outbox, Run, Workspace
 from globee.core.runner import Runner
 from globee.core.states import RunStatus as S
@@ -104,7 +107,7 @@ def test_other_addresses_are_refused(session, db, value):
     assert session.scalars(select(Connection)).all() == []
 
 
-def test_only_discord_and_only_my_globe(session, db):
+def test_only_known_services_and_only_my_globe(session, db):
     theirs, client = _globe(session, "user-2"), _client(db, "user-1")
     mine = _globe(session, "user-1")
     connections.save(session, theirs, "discord", HOOK)
@@ -114,8 +117,10 @@ def test_only_discord_and_only_my_globe(session, db):
     assert client.put(f"{url}/discord", json={"value": HOOK}).status_code == 403
     assert client.delete(f"{url}/discord").status_code == 403
     assert connections.linked(session, theirs) == ["discord"]
-    todoist = client.put(f"/workspaces/{mine}/connections/todoist", json={"value": "x"})
-    assert todoist.status_code == 422
+    sheet = client.put(
+        f"/workspaces/{mine}/connections/google_sheet", json={"value": "x"}
+    )
+    assert sheet.status_code == 422
 
 
 class Calendar(FakeTool):
@@ -263,3 +268,208 @@ def test_owner_still_uses_env(session, db, monkeypatch):
     monkeypatch.setenv("DISCORD_BOT_TOKEN", "")
     with in_globe(db, _globe(session, "owner")):
         assert open_discord("calendar").url == HOOK
+
+
+SECRET = "0123456789abcdef0123456789abcdef01234567"  # gitleaks:allow (시험용 가짜 값)
+CALENDAR = "me@example.com"
+
+
+class Checks:
+    """밖에 묻는 대신 적어 두고, 정해 둔 오류를 낸다."""
+
+    def __init__(self):
+        self.seen, self.error = [], None
+
+    def __call__(self, *args):
+        self.seen.append(args)
+        if self.error:
+            raise self.error
+
+
+def _app(db, user, check):
+    app = create_app(
+        Runner([], db=db),
+        fixed_token(TOKEN, user),
+        check_todoist=check,
+        check_calendar=check,
+        calendar_account=lambda: "robot@example.iam.gserviceaccount.com",
+    )
+    return TestClient(app, headers={"Authorization": f"Bearer {TOKEN}"})
+
+
+def test_todoist_and_calendar_are_checked_then_saved_encrypted(session, db, caplog):
+    caplog.set_level("DEBUG", logger="globee")
+    ws, check = _globe(session, "user-1"), Checks()
+    client = _app(db, "user-1", check)
+    url = f"/workspaces/{ws}/connections"
+
+    code = client.get(f"{url}/google_calendar/code").json()
+    body = {"value": SECRET, "project_id": "p1"}
+    assert client.put(f"{url}/todoist", json=body).status_code == 204
+    put = client.put(f"{url}/google_calendar", json={"value": CALENDAR})
+    assert put.status_code == 204
+
+    assert check.seen == [(SECRET, "p1"), (CALENDAR, code["code"])]
+    listed = client.get(url)
+    assert listed.json() == {"connected": ["google_calendar", "todoist"]}
+    stored = str(session.scalars(select(Connection.secret)).all())
+    for text in (listed.text, caplog.text, stored):
+        assert SECRET not in text and CALENDAR not in text
+    with in_globe(db, ws):
+        todoist = open_todoist()
+        assert todoist.project_id == "p1"
+        assert todoist.session.headers["Authorization"] == f"Bearer {SECRET}"
+        assert connections.lookup("google_calendar") == CALENDAR
+    assert client.delete(f"{url}/todoist").status_code == 204
+    assert client.get(url).json() == {"connected": ["google_calendar"]}
+
+
+def test_code_differs_by_globe_and_stranger_gets_none(session, db):
+    mine, theirs = _globe(session, "user-1"), _globe(session, "user-2")
+    client = _app(db, "user-1", Checks())
+
+    assert connections.proof_code(mine) != connections.proof_code(theirs)
+    path = f"/workspaces/{theirs}/connections/google_calendar/code"
+    assert client.get(path).status_code == 403
+
+
+@pytest.mark.parametrize(
+    ("service", "body"),
+    [
+        ("todoist", {"value": "short"}),
+        ("todoist", {"value": SECRET + "\r\nX: y"}),
+        ("todoist", {"value": SECRET, "project_id": "../x"}),
+        ("google_calendar", {"value": "primary"}),
+        ("google_calendar", {"value": "a@b.com/../x"}),
+        ("google_calendar", {"value": CALENDAR, "project_id": "p"}),
+    ],
+)
+def test_bad_shapes_are_not_even_checked(session, db, service, body):
+    ws, check = _globe(session, "user-1"), Checks()
+
+    response = _app(db, "user-1", check).put(
+        f"/workspaces/{ws}/connections/{service}", json=body
+    )
+
+    assert response.status_code == 422 and check.seen == []
+
+
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [(InvalidInput("틀려요"), 422), (LookupUnavailable("x"), 503), (KeyError(), 503)],
+)
+def test_failed_check_saves_nothing(session, db, error, status):
+    ws, check = _globe(session, "user-1"), Checks()
+    check.error = error
+
+    response = _app(db, "user-1", check).put(
+        f"/workspaces/{ws}/connections/todoist", json={"value": SECRET}
+    )
+
+    assert response.status_code == status and SECRET not in response.text
+    assert session.scalars(select(Connection)).all() == []
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_forge_uses_the_linked_todoist_or_skips_the_tasks(
+    session, db, install, monkeypatch, linked
+):
+    made = []
+
+    def create(self, data, marker):
+        made.append(self.session.headers["Authorization"])
+        return f"task-{len(made)}"
+
+    monkeypatch.setattr(Todoist, "create", create)
+    monkeypatch.setattr(Todoist, "find", lambda self, marker: None)
+    monkeypatch.setattr(Todoist, "exists", lambda self, external_id: True)
+    monkeypatch.setenv("TODOIST_TOKEN", "owner-token")
+    calendar = FakeTool("calendar.create_event")
+    agent = ForgeAgent(
+        calendar=lambda: calendar,
+        discord=lambda: open_discord("forge"),
+        llm=FakeLLM(),
+        db=db,
+    )
+    installation = install(agent="forge")
+    ws = session.scalars(select(Workspace.id)).one()
+    if linked:
+        connections.save(session, ws, "todoist", SECRET)
+    runner = Runner([agent], db=db)
+    runner.submit(installation, {"text": TEXT})
+    run = session.scalars(select(Run)).one()
+
+    card = runner.card(run.id)
+    assert any(x.startswith("할 일:") for x in card["planned"])
+    assert any("Todoist 연결이 없어" in x for x in card["summary"]) != linked
+    assert runner.decide(run.id, approved=True, by="user-1") == S.SUCCEEDED
+    session.refresh(run)
+    assert made == ([f"Bearer {SECRET}"] * len(made) if linked else [])
+    assert bool(made) == linked and calendar.created
+
+
+class Answer:
+    def __init__(self, status, body=None):
+        self.status_code, self.ok, self.body = status, status < 400, body
+
+    def json(self):
+        return self.body
+
+
+def _event(organizer, summary="globee-code", **more):
+    return {"summary": summary, "organizer": {"email": organizer}, **more}
+
+
+@pytest.mark.parametrize(
+    ("status", "role", "events", "error"),
+    [
+        (200, "writer", [_event(CALENDAR)], None),
+        (200, "writer", [_event("ME@example.com")], None),
+        (200, "writer", [_event("attacker@example.com")], InvalidInput),  # 초대
+        (200, "writer", [_event(CALENDAR, "globee-code 와 다른 글")], InvalidInput),
+        (200, "writer", [], InvalidInput),
+        (200, "reader", [_event(CALENDAR)], InvalidInput),
+        (404, "writer", [], InvalidInput),
+        (400, "writer", [], LookupUnavailable),
+    ],
+)
+def test_calendar_needs_an_event_of_its_own_with_the_code(
+    monkeypatch, status, role, events, error
+):
+    body = {"accessRole": role, "items": events}
+    monkeypatch.setenv("GOOGLE_SERVICE_ACCOUNT_FILE", "key.json")
+    monkeypatch.setattr(
+        google_calendar.Credentials, "from_service_account_file", lambda *a, **k: None
+    )
+    monkeypatch.setattr(google_calendar, "AuthorizedSession", lambda credentials: None)
+    monkeypatch.setattr(
+        google_calendar.GoogleCalendar,
+        "_read",
+        lambda self, *a, **k: Answer(status, body),
+    )
+
+    if error is None:
+        google_calendar.check_owner(CALENDAR, "globee-code")
+    else:
+        with pytest.raises(error):
+            google_calendar.check_owner(CALENDAR, "globee-code")
+
+
+@pytest.mark.parametrize(
+    ("status", "error"),
+    [(200, None), (401, InvalidInput), (404, InvalidInput), (503, LookupUnavailable)],
+)
+def test_todoist_token_check(monkeypatch, status, error):
+    asked = []
+
+    def get(self, url, **kwargs):
+        asked.append(url)
+        return Answer(status)
+
+    monkeypatch.setattr(todoist_adapter.Session, "get", get)
+    if error is None:
+        todoist_adapter.check_token(SECRET, "p1")
+        assert asked == ["https://api.todoist.com/api/v1/projects/p1"]
+    else:
+        with pytest.raises(error):
+            todoist_adapter.check_token(SECRET, None)

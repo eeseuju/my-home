@@ -514,6 +514,12 @@ class Runner:
             if not_linked("discord"):  # 건너뛸 일은 한다고 적지 않는다
                 planned = [x for x in card["planned"] if not _DISCORD_LINE.match(x)]
                 card = {**card, "planned": planned}
+            # 할 일 제목은 직접 하도록 그대로 보여 주고, 만들지 않는다고만 알린다
+            if any(x.startswith("할 일:") for x in card["planned"]) and not_linked(
+                "todoist"
+            ):
+                note = "Todoist 연결이 없어 할 일은 만들지 않아요. 직접 챙겨 주세요"
+                card = {**card, "summary": [*card["summary"], note]}
         return card
 
     def decide(

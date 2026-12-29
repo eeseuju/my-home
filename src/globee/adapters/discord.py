@@ -19,7 +19,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session as DbSession
 
 from globee.core import connections
-from globee.core.contract import SKIPPED, Action
+from globee.core.contract import Action, skipped_action
 from globee.core.db import transaction
 from globee.core.errors import (
     LookupUnavailable,
@@ -245,20 +245,8 @@ class _Unlinked(Discord):
     def notify(self, content: str) -> None:
         raise self.missing
 
-    def exists(self, external_id: str) -> bool:
-        raise LookupUnavailable("Discord 연결이 없어 확인하지 못했습니다")
-
-    def delete(self, external_id: str) -> None:
-        raise RejectedError("Discord 연결이 없어 올린 글을 지우지 못했습니다")
-
     def post_message_action(self) -> Action:
-        return Action(
-            name="discord.post_message",
-            do=lambda data, marker: SKIPPED,
-            undo=self.delete,
-            verify=self.exists,
-            find_existing=lambda marker: None,
-        )
+        return skipped_action("discord.post_message")
 
 
 def _message_id(response: Response) -> str | None:

@@ -8,6 +8,8 @@ in_globe 밖(명령줄 시연 등)은 .env를 쓴다. 그래서 core가 에이�
 빠짐없이 in_globe 안이어야 한다.
 """
 
+import hashlib
+import hmac
 import os
 import re
 from collections.abc import Callable, Iterator
@@ -38,10 +40,13 @@ class NotLinked(ConnectionMissing):
     """남의 글로브에 그 서비스를 연결한 적이 없다. 있는데 못 여는 것과는 다르다."""
 
 
-# 화면에서 연결할 수 있는 서비스와 값의 모양. 모양이 다른 주소로는 요청을 보내지 않는다
+# 화면에서 연결할 수 있는 서비스와 값의 모양. 모양이 다른 값으로는 요청을 보내지 않는다
 SHAPES = {
     "discord": re.compile(r"https://discord\.com/api/webhooks/\d+/[\w-]+", re.ASCII),
+    "todoist": re.compile(r"[\w-]{16,200}", re.ASCII),
+    "google_calendar": re.compile(r"[\w.+-]{1,200}@[A-Za-z0-9.-]{1,100}", re.ASCII),
 }
+TODOIST_PROJECT = re.compile(r"[\w-]{1,64}", re.ASCII)
 
 
 @contextmanager
@@ -88,6 +93,14 @@ def lookup(service: str) -> str | None:
         return _fernet().decrypt(secret.encode()).decode()
     except InvalidToken:
         raise ConnectionMissing(f"{service} 연결을 열 수 없어요") from None
+
+
+def proof_code(workspace_id: UUID) -> str:
+    """캘린더가 내 것임을 보이려고 일정 제목에 적는 글. 글로브마다 다르고 서버만 만든다."""
+    _fernet()  # 키가 없거나 틀리면 만들지 않는다
+    key = os.environ["CONNECTION_ENCRYPTION_KEY"].encode()
+    mark = hmac.new(key, f"calendar:{workspace_id}".encode(), hashlib.sha256)
+    return f"globee-{mark.hexdigest()[:16]}"
 
 
 def not_linked(service: str) -> bool:
