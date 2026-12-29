@@ -9,7 +9,7 @@ from datetime import date
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, Request, Response
+from fastapi import Depends, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import (
@@ -340,6 +340,11 @@ def create_app(
         with runner.db() as session:
             return show_settings(session)
 
+    @app.get("/admin/settings/history")
+    def settings_history(me: Admin) -> list[dict]:
+        with runner.db() as session:
+            return settings.history(session)
+
     @app.patch("/admin/settings")
     def change_settings(body: SettingsChange, me: Admin) -> dict:
         new = body.model_dump(exclude_none=True)
@@ -573,11 +578,23 @@ def create_app(
 
     @app.get("/workspaces/{ws}/runs")
     def runs(
-        ws: UUID, me: User, status: RunStatus | None = None, agent: str | None = None
+        ws: UUID,
+        me: User,
+        status: RunStatus | None = None,
+        agent: str | None = None,
+        offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
     ) -> list[dict]:
         with runner.db() as session:
             check_globe(session, ws, me)
-            return store.list_runs(session, ws, status, agent)
+            found = store.list_runs(session, ws, status, agent, offset)
+        return runner.with_card_text(ws, found)
+
+    @app.get("/workspaces/{ws}/keeps")
+    def keeps(ws: UUID, me: User) -> list[dict]:
+        """추억 물건을 받은 때. 친밀도 기록에서 센다."""
+        with runner.db() as session:
+            check_globe(session, ws, me)
+            return store.list_milestones(session, ws)
 
     @app.get("/workspaces/{ws}/counts")
     def counts(ws: UUID, me: User) -> dict[str, int]:

@@ -448,6 +448,30 @@ class Runner:
                 raise InvalidInput("운동 제안 실행을 찾지 못했어요")
             return S(run.status), False
 
+    def with_card_text(self, workspace_id: UUID, runs: list[dict]) -> list[dict]:
+        """실행마다 승인 카드의 제목(title)과 설명(summary)을 붙인다. 주인에게만 보낸다.
+
+        저장해 둔 중간 상태에서 카드를 다시 만든다. 카드까지 가지 않았거나 중간
+        상태를 지운 실행(끝나고 7일)은 None이다.
+        shortcut: 실행마다 중간 상태를 읽는다. 목록이 느리면 runs에 제목 칸을 둔다.
+        """
+        with self.db() as session:
+            rows = store.list_installations(session, workspace_id)
+        installations = {row.agent: row.id for row in rows}
+        shown = []
+        for run in runs:
+            title = summary = None
+            try:
+                agent, ctx = self._load(installations[run["agent"]], enabled_only=False)
+                with self._as_globe(ctx):
+                    graph, config = self._graph(agent, ctx, run["run_id"])
+                    card = agent.approval_card(graph.get_state(config).values)
+                title, summary = card.title, card.summary
+            except Exception as error:  # 문구에는 카드 내용이 섞일 수 있다
+                log.debug("카드 없음: %s (%s)", run["agent"], type(error).__name__)
+            shown.append({**run, "title": title, "summary": summary})
+        return shown
+
     def card(self, run_id: UUID) -> dict:
         """승인을 기다리는 실행의 승인 카드."""
         run = self._waiting_run(run_id)
