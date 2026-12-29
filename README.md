@@ -200,7 +200,7 @@
 | Discord 봇 (질문, 승인 버튼, 명령어) | ✅ 구현 |
 | core: 자동 되돌리기 (중간에 거절되면 역순으로), 멈춘 실행 정리 함수 | ✅ 완료 |
 | core: 스케줄러 (정기 실행, 승인 자동 만료, 멈춘 실행 정리) | ✅ 완료 (API 서버가 켜져 있을 때 동작) |
-| core: 로그인 토큰 검사 (Keycloak) | ✅ 완료 (`KEYCLOAK_ISSUER`가 있을 때 동작) |
+| core: 로그인 토큰 검사 (Keycloak, Supabase) | ✅ 완료 (`KEYCLOAK_ISSUER` 또는 `SUPABASE_URL`이 있을 때 동작) |
 | adapters: LLM 사용 기록 (Phoenix) | ✅ 완료 (`PHOENIX_COLLECTOR_ENDPOINT`가 있을 때 동작) |
 | core: 알림(outbox → Discord, 방해 금지, 3번까지 재시도) | ✅ 완료 (API 서버가 켜져 있을 때 동작) |
 | 웹 (글로비 하우스: 3D 글로브, 승인 카드, 대시보드) | 🚧 화면과 예시 데이터 시연 완성. `dev`에 합치기 전. 운동 기록 화면(`/workout`)은 `dev`에 있음 |
@@ -454,7 +454,7 @@ Phoenix에는 모델, 토큰 수, 걸린 시간, 결과, 실행 번호만 보냅
 <details>
 <summary><strong>API 서버와 Discord 봇</strong></summary>
 
-웹 화면이 부를 API입니다. `KEYCLOAK_ISSUER`가 있으면 Keycloak이 발급한 액세스 토큰만 받습니다(시험용 토큰은 쓸 수 없습니다). 없으면 시험용 토큰 하나로 로그인하고, 그 토큰을 가진 사람을 데모 사용자로 봅니다. Keycloak 설정 예시는 `infra/keycloak/globee-realm.json`이고, 위의 방법으로 켜면 자동으로 들어갑니다. 예시의 `demo` 계정에는 비밀번호가 없습니다. Keycloak 관리 화면에서 `globee` realm을 고르고 Users → `demo` → Credentials에서 직접 정해야 로그인할 수 있습니다.
+웹 화면이 부를 API입니다. `KEYCLOAK_ISSUER`가 있으면 Keycloak이 발급한 액세스 토큰만 받습니다(시험용 토큰은 쓸 수 없습니다). `SUPABASE_URL`이 있으면 Supabase가 발급한 액세스 토큰만 받고, 익명 로그인 토큰은 거절합니다(비대칭 서명 키를 쓰는 프로젝트여야 합니다. 둘 다 넣으면 서버가 켜지지 않습니다). 둘 다 없으면 시험용 토큰 하나로 로그인하고, 그 토큰을 가진 사람을 데모 사용자로 봅니다. Keycloak 설정 예시는 `infra/keycloak/globee-realm.json`이고, 위의 방법으로 켜면 자동으로 들어갑니다. 예시의 `demo` 계정에는 비밀번호가 없습니다. Keycloak 관리 화면에서 `globee` realm을 고르고 Users → `demo` → Credentials에서 직접 정해야 로그인할 수 있습니다.
 
 지금은 캘린더, Todoist, Discord가 서버에 하나씩만 연결되어 있어서 로그인 계정은 주인 한 명만 만듭니다. 사람마다 따로 연결하는 기능은 아직 없습니다.
 
@@ -476,7 +476,7 @@ uv run --env-file .env uvicorn globee.main:app
 
 서버가 켜져 있는 동안 에이전트는 정해 둔 시각(서울 시각)에 스스로 실행되고, 5분마다 만료된 승인과 멈춘 실행을 정리합니다. **전세사기탐지는 접수 뒤 5분 안에 실행되며, 진짜 DB, 캘린더, Todoist를 씁니다.**
 
-서버를 켠 뒤 http://localhost:8000/docs 에서 API를 직접 눌러 볼 수 있습니다. 요청에는 `Authorization: Bearer <토큰>` 헤더가 필요합니다. 오른쪽 위의 **Authorize**를 누릅니다. `KEYCLOAK_ISSUER`가 있으면 `client_id`가 `globee-web`인지 확인하고(비밀번호 칸 `client_secret`은 비워 둠) Authorize를 눌러 Keycloak에서 로그인합니다. 없으면 `API_TEST_TOKEN` 값을 넣습니다.
+서버를 켠 뒤 http://localhost:8000/docs 에서 API를 직접 눌러 볼 수 있습니다. 요청에는 `Authorization: Bearer <토큰>` 헤더가 필요합니다. 오른쪽 위의 **Authorize**를 누릅니다. `KEYCLOAK_ISSUER`가 있으면 `client_id`가 `globee-web`인지 확인하고(비밀번호 칸 `client_secret`은 비워 둠) Authorize를 눌러 Keycloak에서 로그인합니다. `SUPABASE_URL`이 있으면 Supabase 액세스 토큰을, 둘 다 없으면 `API_TEST_TOKEN` 값을 넣습니다.
 
 이미 한 번 켠 Keycloak은 realm 파일을 다시 넣지 않습니다. 파일이 바뀌면 관리 화면에서 `globee-web`의 Valid redirect URIs와 Web origins를 직접 고칩니다(Brute force detection은 Realm settings → Security defenses).
 
