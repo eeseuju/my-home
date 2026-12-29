@@ -10,7 +10,7 @@ SNACK = "snack"  # 간식을 준 기록의 이유. 이것으로는 간식이 생
 MAX_SCORE = 100  # 화면의 친밀도 막대와 같다
 # (마지막 활동 뒤 며칠째부터, 하루에 깎는 점수). 빈 값이면 떨어지지 않는다
 Decay = tuple[tuple[int, int], ...]
-DECAY: Decay = ((3, 5), (7, 10))
+DECAY: Decay = ((3, 0), (7, 0))  # 기본은 안 떨어진다. 설정으로 켤 수 있다
 
 
 def score(
