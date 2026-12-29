@@ -3,6 +3,7 @@
 import re
 from collections.abc import Callable
 from contextlib import AbstractContextManager
+from dataclasses import replace
 from datetime import datetime, timedelta
 from statistics import median
 from typing import Any, TypedDict
@@ -53,13 +54,13 @@ from globee.agents.dog.rules import (
 from globee.agents.dog.schema import ListingInfo
 from globee.agents.dog.trades import load_trades
 from globee.core.contract import (
+    ASKING,
     Action,
     AgentConfig,
     ApprovalCard,
     PlatformContext,
     Question,
     Record,
-    RestDay,
     Step,
 )
 from globee.core.db import transaction
@@ -81,10 +82,13 @@ INSTRUCTIONS = """전세 매물 글에서 값을 읽는다. 위험한지는 판�
 - building_name: 글에 적힌 건물 이름 그대로
 """
 
-ASKING = "알려 주실 것이 있어요"  # 알림으로 나가므로 고정 문구만 쓴다
 _NOT_ASKED = "지금 묻는 질문이 아니에요"
 _TIME_KEPT = "📌 이미 받은 매물이라 방문 시각은 그대로예요"
 _BAD_REQUEST = "올바른 요청이 아니에요"
+_RECHECK = "시세가 변경되었을 수 있어요. 다시 확인해볼까요?"
+_NOT_DONE = "끝난 검사만 다시 할 수 있어요"
+_ENDED = (RunStatus.SUCCEEDED, RunStatus.REJECTED)  # 다시 검사를 권하는 상태
+_REGISTERED = "이미 등록한 매물이라 일정·할 일은 새로 만들지 않아요"
 _NOT_FOUND = "매물을 찾을 수 없어요"  # 없는 것과 다른 글로브의 것을 가리지 않는다
 # ASCII까지만 링크로 본다. 뒤에 붙은 한글은 매물 글일 수 있다
 # https://가 없으면 'naver.me/abc'처럼 주소 뒤에 /가 있는 것만 본다
@@ -127,9 +131,6 @@ class DogConfig(AgentConfig):
     danger_ratio_pct: int = Field(default=80, ge=60, le=80)  # 더 엄격하게만
     caution_ratio_pct: int = Field(default=70, ge=50, le=70)
     visit_minutes: int = Field(default=60, ge=30, le=180)
-    # 집은 매일 보지 않아 친밀도가 느리게 떨어진다
-    affinity_first_day: RestDay = 7
-    affinity_second_day: RestDay = 14
 
     @model_validator(mode="after")
     def _caution_comes_first(self) -> "DogConfig":
@@ -143,6 +144,7 @@ class DogState(TypedDict, total=False):
     info: dict  # 글에서 읽은 값 (ListingInfo)
     skip_reason: str | None  # 있으면 검사하지 않고 끝낸다
     again: bool
+    registered: bool
     grade: str
     ratio: float | None
     # 시세 근거. 못 구했으면 reason만 있다. 이 칸이 생기기 전 실행에는 없다
@@ -160,7 +162,7 @@ class DogAgent:
     name = "dog"
     title = "전세사기탐지"
     schedule: str | None = "*/5 * * * *"
-    run_on_accept = False  # 접수만 하고, 실행은 5분 스케줄이 한다
+    run_on_accept = True  # 바로 검사한다. 못 끝낸 접수는 5분 스케줄이 잇는다
     # 대상에는 키와 방문 시각뿐이고 글은 다시 읽는다. 글이 없으면 카드 전에 실패한다
     retry_saved_item = True
     write_payload: dict = {}  # 매물 글
@@ -172,7 +174,6 @@ class DogAgent:
     chat_jobs = {"붙여 넣은 전월세 매물 글 검사하기": {"text": None}}
     typed_answers = True  # 질문의 답은 고르지 않고 적어도 된다
     has_overview = False  # 현황 글이 없어 `/현황`에 넣지 않는다
-    earns_on_decision = True  # 친밀도: 승인 카드에 답하면 오른다
     config_model: type[BaseModel] = DogConfig
 
     def __init__(
@@ -193,6 +194,8 @@ class DogAgent:
         if "question" in payload:
             return self._answer(ctx, payload)
         if "listing" in payload or "action" in payload:
+            if payload.get("action") == "recheck":
+                return self._recheck(ctx, payload)
             return self._delete(ctx, payload)
         text = payload.get("text")
         if not isinstance(text, str) or not text.strip() or len(text) > 5000:
@@ -238,7 +241,8 @@ class DogAgent:
                 != session.scalar(select(DogListing.visit_at).filter_by(id=listing_id))
             ):
                 raise InvalidInput(_TIME_KEPT)
-            if latest and (new or latest.status == RunStatus.FAILED):
+            again = (RunStatus.FAILED, RunStatus.EXPIRED)
+            if latest and (new or latest.status in again):
                 _next_attempt(session, key, latest.attempt, visit_at=visit_at)
             # 보증금을 모른다고 해서 닫은 질문은 같은 글을 다시 넣으면 다시 묻는다
             reopened = session.execute(
@@ -257,6 +261,86 @@ class DogAgent:
                     .execution_options(synchronize_session=False)
                 )
         ctx.earn("listing", listing_key(text))  # 같은 글은 한 번만 오른다
+        return str(listing_id)
+
+    def existing(self, ctx: PlatformContext, payload: dict) -> dict | None:
+        """같은 글로 이미 받은 검사. 새로 검사하게 될 때(처음, 실패, 만료)는 None."""
+        text = payload.get("text")
+        if set(payload) - {"text", "visit_at"} or not isinstance(text, str):
+            return None
+        with self.db() as session:
+            row = session.execute(
+                select(DogListing.id, DogListing.attempt, Run.id, Run.status)
+                .add_columns(Run.created_at, DogCheck.checked_at, DogCheck.grade)
+                .join(
+                    Run,
+                    (Run.installation_id == DogListing.installation_id)
+                    & (Run.business_key == DogListing.business_key),
+                )
+                .outerjoin(DogCheck, DogCheck.run_id == Run.id)
+                .where(
+                    DogListing.installation_id == UUID(ctx.installation_id),
+                    DogListing.business_key == listing_key(text),
+                )
+                .order_by(Run.attempt.desc())
+                .limit(1)
+            ).first()
+            if row is None:
+                return None
+            listing_id, attempt, run_id, status, created, checked, grade = row
+            ask = session.execute(
+                select(DogAsk.field, DogAsk.info).filter_by(listing_id=listing_id)
+            ).first()
+        if ask and ask.field:
+            status, grade = "ASKING", None
+        elif status in (RunStatus.FAILED, RunStatus.EXPIRED):
+            return None
+        elif ask and ask.info["deposit_manwon"] is None:
+            return None  # 접수하면 보증금을 다시 묻는다
+        ended = status in _ENDED or (
+            status == RunStatus.SKIPPED and self._registered(ctx, listing_key(text))
+        )
+        return {
+            "accepted_id": str(listing_id),
+            "run_id": str(run_id),
+            "status": str(status),
+            "checked_at": (checked or created).isoformat(),
+            "result": grade,
+            "notice": _RECHECK if ended else None,
+            "can_recheck": ended,
+        }
+
+    def _recheck(self, ctx: PlatformContext, payload: dict) -> str:
+        """성공·거절로 끝난 매물을 다음 attempt로 다시 검사한다. 승인도 새로 받는다."""
+        try:
+            listing_id = UUID(str(payload.get("listing")))
+        except ValueError:
+            raise InvalidInput(_BAD_REQUEST) from None
+        with self.db() as session:
+            listing = session.execute(
+                select(DogListing.business_key, DogListing.attempt)
+                .filter_by(id=listing_id, installation_id=UUID(ctx.installation_id))
+                .with_for_update()
+            ).first()
+            if listing is None:
+                raise InvalidInput(_NOT_FOUND)
+            key = {
+                "installation_id": UUID(ctx.installation_id),
+                "business_key": listing.business_key,
+            }
+            latest = _latest_run(session, key)
+            # SKIPPED는 등록한 매물을 다시 검사하고 결과만 남긴 것이면 끝난 검사다
+            if latest is None or not (
+                latest.status in _ENDED
+                or (
+                    latest.status == RunStatus.SKIPPED
+                    and self._registered(ctx, listing.business_key)
+                )
+            ):
+                raise InvalidInput(_NOT_DONE)
+            # 지난 방문 시각은 버리고 기본 시각으로 잡는다
+            future = case((DogListing.visit_at > func.now(), DogListing.visit_at))
+            _next_attempt(session, key, latest.attempt, visit_at=future)
         return str(listing_id)
 
     def _delete(self, ctx: PlatformContext, payload: dict) -> str:
@@ -459,11 +543,14 @@ class DogAgent:
         mountain = lot["mtYn"] == "1"
         jibun = ("산" if mountain else "") + (f"{main}-{sub}" if sub else f"{main}")
         with self.db() as session:
-            received = session.scalars(
-                select(DogListing.created_at).filter_by(
+            received = session.scalars(  # 이번 시도를 시작한 때
+                select(Run.created_at)
+                .filter_by(
                     installation_id=UUID(ctx.installation_id),
                     business_key=business_key,
                 )
+                .order_by(Run.attempt.desc())
+                .limit(1)
             ).one()
         day = received.astimezone(SEOUL).date()
         trades = load_trades(
@@ -501,6 +588,25 @@ class DogAgent:
                     installation_id=UUID(ctx.installation_id),
                     business_key=business_key,
                     status=RunStatus.SUCCEEDED,
+                )
+                .limit(1)
+            )
+        return found is not None
+
+    def _registered(self, ctx: PlatformContext, business_key: str) -> bool:
+        """지금 접수한 이 매물로 일정·할 일까지 만든 적이 있는지.
+
+        지웠다가 다시 넣으면 검사 결과가 함께 지워져 새 매물로 본다.
+        """
+        with self.db() as session:
+            found = session.scalar(
+                select(DogCheck.run_id)
+                .join(Run, Run.id == DogCheck.run_id)
+                .join(DogListing, DogListing.id == DogCheck.listing_id)
+                .where(
+                    DogListing.installation_id == UUID(ctx.installation_id),
+                    DogListing.business_key == business_key,
+                    Run.status == RunStatus.SUCCEEDED,
                 )
                 .limit(1)
             )
@@ -618,6 +724,7 @@ class DogAgent:
             )
             return {
                 "again": self._approved_before(ctx, state["item"]["business_key"]),
+                "registered": self._registered(ctx, state["item"]["business_key"]),
                 "grade": grade,
                 "ratio": ratio,
                 "verdict": verdict,
@@ -628,6 +735,10 @@ class DogAgent:
                 if self._todoist()
                 else None,
             }
+
+        def report(state: DogState) -> dict:
+            # 일정과 할 일은 처음 승인 때 만들었다. 새 결과만 남기고 끝낸다
+            return {"skip_reason": f"{_REGISTERED}. 새 결과: {state['grade']}"}
 
         def approval(state: DogState) -> dict:
             # 재개하면 이 노드는 처음부터 다시 돈다. 여기서 외부에 쓰지 않는다
@@ -659,6 +770,7 @@ class DogAgent:
         graph = StateGraph(DogState)
         graph.add_node("extract", extract)
         graph.add_node("judge", judge)
+        graph.add_node("report", report)
         graph.add_node("approval", approval)
         graph.add_node("apply", apply)
         graph.add_edge(START, "extract")
@@ -667,7 +779,12 @@ class DogAgent:
             lambda state: END if state["skip_reason"] else "judge",
             ["judge", END],
         )
-        graph.add_edge("judge", "approval")
+        graph.add_conditional_edges(
+            "judge",
+            lambda state: "report" if state["registered"] else "approval",
+            ["report", "approval"],
+        )
+        graph.add_edge("report", END)
         graph.add_edge("approval", "apply")
         graph.add_edge("apply", END)
         return graph
@@ -745,13 +862,23 @@ class DogAgent:
             .order_by(DogCheck.listing_id, DogCheck.checked_at.desc())
         )
         with self.db() as session:
-            checks = session.scalars(
-                select(DogCheck)
+            rows = session.execute(
+                select(DogCheck, Run.status)
+                .join(Run, Run.id == DogCheck.run_id)
                 .where(DogCheck.run_id.in_(latest))
                 .order_by(DogCheck.checked_at.desc())
                 .limit(50)
             ).all()
-            return [_record(check) for check in checks]
+            return [
+                replace(
+                    _record(check),
+                    # 검사 결과가 있는 SKIPPED는 등록한 매물을 다시 검사한 것이다
+                    recheck=_RECHECK
+                    if status in (*_ENDED, RunStatus.SKIPPED)
+                    else None,
+                )
+                for check, status in rows
+            ]
 
     def view(self, ctx: PlatformContext, query: dict[str, str]) -> dict:
         """동네 시세 보기. 읽기만 하고 판정에 쓰지 않는다."""

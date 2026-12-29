@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy import func, update
 
 from globee.agents.organizer import rules
+from globee.core import words
 from globee.core.errors import RetryableError
 from globee.core.models import Approval, Run
 
@@ -67,7 +68,7 @@ def test_friend_meal_ends_in_the_calendar(world):
     ask = world.card()
     assert "적어 주세요" in world.press(ask, "적기", fields={"area": "을지로"})
     assert world.press(ask, "적기", fields={"area": "을지로", "budget": "3만"}) == (
-        "답을 받았어요"
+        "💌 답 받았어요!"
     )
 
     offer = world.card()
@@ -277,7 +278,7 @@ def test_same_question_cannot_be_answered_twice(world):
     world.press(ask, "적기", fields={"note": "한강 피크닉"})
     assert world.press(ask, "적기", fields={"note": "영화"}) in (
         "⚠️ 이미 지나간 질문이에요",
-        "이미 끝난 카드예요",
+        "🔒 이미 끝난 카드예요",
     )
     world.press(world.card(), "캘린더에 넣기")
     assert world.calendar.items["meet"].title == "민지 만나기 · 한강 피크닉"
@@ -387,7 +388,7 @@ def test_scan_says_so_when_there_is_nothing_new(world):
     quiet(world)
     assert "새로 물어볼 일정이 없어요" in scan(world)
     world.calendar.add("meet", "민지 만나기", in_days(world, 3), 2)
-    assert "카드가 올라와요" in scan(world)
+    assert words.ACCEPTED in scan(world)
     world.cards()
     assert "새로 물어볼 일정이 없어요" in scan(world)
 
@@ -402,7 +403,7 @@ def test_scan_closes_an_expired_card_and_asks_again(world):
         update(Approval).values(expires_at=func.now() - timedelta(hours=1))
     )
     world.session.execute(update(Run).values(created_at=Run.created_at - timedelta(2)))
-    assert "카드가 올라와요" in scan(world)
+    assert words.ACCEPTED in scan(world)
     again = world.card()
     assert again.id != old.id and "민지 만나기" in again.title
-    assert world.press(old, "식사") == "이미 끝난 카드예요"
+    assert world.press(old, "식사") == words.CLOSED

@@ -23,6 +23,10 @@ DayLoss = Annotated[int, Field(ge=0, le=MAX_SCORE)]  # 하루에 깎는 점수. 
 _HHMM = r"([01]\d|2[0-3]):[0-5]\d"
 
 
+# 물어보느라 건너뛴 실행의 skip_reason. 알림 문구가 "진행하지 않았어요"가 되지 않게 구분한다
+ASKING = "알려 주실 것이 있어요"
+
+
 class AgentConfig(BaseModel):
     """모든 에이전트 설정의 공통 칸. config_model이 물려받는다."""
 
@@ -112,6 +116,7 @@ class Record:
     at: AwareDatetime  # 시간대가 있는 datetime
     items: list[str] = field(default_factory=list)  # 자세한 줄
     link: str | None = None  # http나 https 주소만
+    recheck: str | None = None  # 다시 검사를 권하는 안내. 있으면 화면이 버튼을 둔다
 
 
 @dataclass
@@ -196,8 +201,8 @@ class Agent(Protocol):
     # 지난번 대상으로 돌린다. 옛 대상으로 돌려도 되는 에이전트만 켠다. 기본은 안 함
     # 선택: 봇의 `/쓰기`로 글을 받으려면 `write_payload: dict`를 적는다.
     # accept에는 {**write_payload, "text": 적은 글}이 들어온다
-    # 선택: 친밀도는 오를 때 ctx.earn을 부른다. `earns_on_decision = True`면 승인 카드에
-    # 답할 때(승인과 거절 모두) core가 올린다. 점수와 떨어지는 기본값을 바꾸려면
+    # 선택: 친밀도는 오를 때 ctx.earn을 부른다. 승인 카드를 승인할 때는 core가 올리니
+    # 에이전트가 따로 부르지 않는다. 점수와 떨어지는 값을 바꾸려면
     # config_model에서 AgentConfig의 affinity_ 칸을 다시 선언한다(타입은 그대로)
     # 선택: 입력 창을 바로 여는 슬래시 명령을 두려면 `write_payload`와 함께
     # `write_command = {"name": 명령 이름, "description": 설명,

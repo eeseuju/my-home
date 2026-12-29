@@ -11,7 +11,7 @@ from uuid import UUID
 import pytest
 from cryptography.fernet import Fernet
 from langgraph.checkpoint.memory import InMemorySaver
-from sqlalchemy import func, select, update
+from sqlalchemy import event, func, select, update
 
 from globee.agents.forge import ForgeAgent, ForgeConfig
 from globee.agents.forge.models import ForgeReport, ForgeSubmission
@@ -581,7 +581,7 @@ def test_bot_card_hides_titles_and_diary(session, db, install):
     web = json.dumps(runner.card(run_id), ensure_ascii=False)
     assert "목차 세 줄 적기" in web and "핑계 비중" in web  # 웹은 그대로다
 
-    assert desk.answer(card.id, 0, "discord:1").startswith("✅")
+    assert desk.answer(card.id, 0, "discord:1").startswith("✨")
     desk.pending()  # 결과 글도 bot_prompts에 적힌다
     saved = json.dumps(
         list(session.scalars(select(BotPrompt.payload))), ensure_ascii=False
@@ -637,14 +637,71 @@ def test_turned_off_forge_still_deletes_old_text(session, db, install):
     assert session.query(Run).count() == before  # 지우기만 하고 실행하지 않는다
 
 
-def test_affinity_once_a_day_and_never_drops(session, db, install):
+def test_affinity_once_per_submission_and_never_drops(session, db, install):
     runner, agent, saver, tools = make_runner(db)
     inst_id = install(agent="forge")
 
     runner.submit(inst_id, {"text": TEXT})
     runner.submit(inst_id, {"text": f"{TEXT} 또 적었어."})
+    runner.submit(inst_id, {"text": TEXT})  # 같은 접수는 다시 안 오른다
 
-    [event] = session.query(AffinityEvent)
-    assert event.reason == "write" and RAW_MARKER not in event.dedup_key
-    config = agent.config_model()
-    assert (config.affinity_first_loss, config.affinity_second_loss) == (0, 0)
+    events = session.query(AffinityEvent).filter_by(reason="write").all()
+    assert len(events) == 2
+    assert not any(RAW_MARKER in event.dedup_key for event in events)
+    for config in (
+        agent.config_model(),
+        agent.config_model(affinity_first_loss=5, affinity_second_loss=10),  # 켜도 0
+    ):
+        assert (config.affinity_first_loss, config.affinity_second_loss) == (0, 0)
+
+
+@pytest.mark.parametrize("mode", ["action", "neutral"])
+def test_rejected_bill_stays_viewable_and_encrypted(session, db, install, mode):
+    runner, _, saver, _ = make_runner(db)
+    inst_id = install(agent="forge")
+    runner.configure(inst_id, {"todo_title_mode": mode})
+    runner.submit(inst_id, {"text": TEXT})
+    run = session.scalars(select(Run).filter_by(installation_id=inst_id)).one()
+    titles = [
+        line.removeprefix("할 일: ")
+        for line in runner.card(run.id)["planned"]
+        if line.startswith("할 일: ")
+    ]
+    runner.decide(run.id, False, "user-1")
+
+    report = session.scalars(select(ForgeReport)).one()
+    found = runner.view(inst_id, {"report_id": str(report.id)})
+
+    assert found["run_status"] == "REJECTED"
+    assert found["bill"] == {"titles": titles, "blocks": len(titles)}
+    assert titles == (["제련 1/1"] if mode == "neutral" else ["목차 세 줄 적기"])
+    assert "목차".encode() not in report.body_enc
+    state = str(list(saver.list({"configurable": {"thread_id": f"forge:{run.id}"}})))
+    assert RAW_MARKER not in state and REPORT_MARKER not in state
+    assert "'bill'" not in state
+
+
+def test_view_list_has_run_status_in_one_query(session, db, install):
+    runner, _, _, _ = make_runner(db)
+    inst_id = install(agent="forge")
+    runner.submit(inst_id, {"text": TEXT})
+    first = session.scalars(select(Run).filter_by(installation_id=inst_id)).one()
+    runner.decide(first.id, False, "user-1")
+    runner.submit(inst_id, {"text": TEXT.replace("어제", "그제")})
+
+    queries = []
+
+    def count(conn, cursor, statement, *args):
+        if "forge_reports" in statement:
+            queries.append(statement)
+
+    event.listen(session.get_bind(), "before_cursor_execute", count)
+    listing = runner.view(inst_id, {})
+    event.remove(session.get_bind(), "before_cursor_execute", count)
+
+    assert [r["run_status"] for r in listing["reports"]].count("REJECTED") == 1
+    assert {r["run_status"] for r in listing["reports"]} == {
+        "REJECTED",
+        "WAITING_APPROVAL",
+    }
+    assert len(queries) == 1

@@ -1,0 +1,4 @@
+# 시험 코드에 적었던 가짜 키(실제 값 아님). 옛 커밋 기록의 그 줄만 건너뛴다
+a750e9987d17028a66d2621e86a7a16c7caafee4:tests/test_signup.py:generic-api-key:40
+fb957ee7872b412f95630df2fd032fce8150109c:tests/test_signup.py:generic-api-key:40
+5bc664dfdba3fdd74a9dfefb0962347b29753024:tests/test_signup.py:generic-api-key:40

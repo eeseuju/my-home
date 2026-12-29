@@ -90,6 +90,7 @@ def test_cards_are_mixed_newest_first(client, fake, other, ws):
         "at": "2026-12-24T14:00:00Z",
         "items": ["줄"],
         "link": "https://a.kr/1",
+        "recheck": None,
     }
 
 

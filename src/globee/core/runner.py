@@ -18,8 +18,9 @@ from langgraph.types import Command, interrupt
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from sqlalchemy.orm import Session
 
-from globee.core import outbox, store
+from globee.core import outbox, settings, store
 from globee.core.affinity import SEOUL, score
+from globee.core.connections import in_globe
 from globee.core.contract import (
     Action,
     Agent,
@@ -172,12 +173,15 @@ class Runner:
         approval_base_url: str = "",
         bot_agents: tuple[str, ...] = (),
         bot_owner: str = "",
+        feedback: Callable[[str, bool], object] | None = None,
     ) -> None:
         self.agents = {agent.name: agent for agent in agents}
         self.db = db
         # 안 주면 메모리에 둔다. 그러면 서버를 껐다 켠 뒤에는 이어 갈 수 없다
         self.checkpointer = checkpointer or InMemorySaver()
         self.send = send  # 없으면 알림은 outbox에 쌓이기만 한다
+        # ("dog:<실행 번호>", 승인했는지). 사람의 결정을 LLM 기록에 표시한다
+        self.feedback = feedback
         self.approval_base_url = approval_base_url
         self.bot_agents = bot_agents  # 봇 글로브를 고르는 기준. 비면 봇을 안 쓴다
         self.bot_owner = bot_owner  # 봇이 맡는 글로브의 주인
@@ -187,10 +191,28 @@ class Runner:
         agent, ctx = self._load(installation_id)
         # 넘기기는 사용자가 보낸 입력을 처리할 때만 연다. 보내는 곳은 서버가 정한다
         ctx = replace(ctx, handoff=partial(self._handoff, installation_id))
-        accepted_id = agent.accept(ctx, payload)
+        with self._as_globe(ctx):
+            accepted_id = agent.accept(ctx, payload)
         if agent.run_on_accept:
-            self.run_pending(installation_id)
+            try:
+                self.run_pending(installation_id)
+            except Exception as error:  # 접수는 됐다. 스케줄이 다시 집는다
+                log.error(
+                    "접수한 일 실행 실패: %s (%s)", agent.name, type(error).__name__
+                )
         return accepted_id
+
+    def existing(self, installation_id: UUID, payload: dict) -> dict | None:
+        """같은 것을 이미 받았으면 그 기록. 알려 주지 않는 에이전트면 None.
+
+        접수하기 전에 불러야 이번에 만든 실행과 섞이지 않는다.
+        """
+        agent, ctx = self._load(installation_id)
+        find = getattr(agent, "existing", None)
+        if find is None:
+            return None
+        with self._as_globe(ctx):
+            return find(ctx, payload)
 
     def configure(
         self, installation_id: UUID, config: dict, enabled: bool | None = None
@@ -233,7 +255,8 @@ class Runner:
             raise NoView
         _, ctx = self._load(installation_id, enabled_only=False)
         try:
-            found = show(ctx, query)
+            with self._as_globe(ctx):
+                found = show(ctx, query)
             if not isinstance(found, dict):
                 raise TypeError
             sent = json.dumps(found, ensure_ascii=False, allow_nan=False)
@@ -263,7 +286,8 @@ class Runner:
             raise HandoffRefused("넘길 수 없는 곳이에요") from None
         try:
             # 이 ctx에는 handoff가 없어 두 글로브가 한 번에 주고받지 못한다
-            accepted_id = agent.accept(ctx, dict(payload))
+            with self._as_globe(ctx):
+                accepted_id = agent.accept(ctx, dict(payload))
         except InvalidInput:
             raise HandoffRefused("받는 곳에서 접수하지 않았어요") from None
         except Exception as error:
@@ -292,7 +316,8 @@ class Runner:
                 continue
             try:
                 _, ctx = self._load(row.id, enabled_only=False)
-                checked = _check_records(list(islice(ask(ctx), MAX_RECORDS)))
+                with self._as_globe(ctx):
+                    checked = _check_records(list(islice(ask(ctx), MAX_RECORDS)))
             except Exception as error:
                 # 오류 문구에는 카드 내용이 섞일 수 있어 종류만 남긴다
                 log.error("기록 읽기 실패: %s (%s)", row.agent, type(error).__name__)
@@ -305,7 +330,8 @@ class Runner:
     def questions(self, installation_id: UUID) -> list[Question]:
         """답을 기다리는 질문. 질문하지 않는 에이전트면 비어 있다."""
         agent, ctx = self._load(installation_id)
-        return agent.questions(ctx) if isinstance(agent, Asks) else []
+        with self._as_globe(ctx):
+            return agent.questions(ctx) if isinstance(agent, Asks) else []
 
     def home(self, workspace_id: UUID) -> dict:
         """글로브의 할 일과 최근 기록. 원문과 카드 내용은 넣지 않는다.
@@ -364,7 +390,8 @@ class Runner:
 
     def overview(self, installation_id: UUID) -> list[str]:
         agent, ctx = self._load(installation_id)
-        return agent.overview(ctx) if isinstance(agent, Asks) else []
+        with self._as_globe(ctx):
+            return agent.overview(ctx) if isinstance(agent, Asks) else []
 
     def run_pending(
         self,
@@ -384,13 +411,16 @@ class Runner:
             if scheduled
             else agent.collect
         )
-        for item in collect(ctx):
-            try:
-                started.append(self._start(agent, ctx, item, failed))
-            except Exception as error:
-                if failed is not None:
-                    failed.append(item)
-                log.error("실행 시작 실패: %s (%s)", agent.name, type(error).__name__)
+        with self._as_globe(ctx):
+            for item in collect(ctx):
+                try:
+                    started.append(self._start(agent, ctx, item, failed))
+                except Exception as error:
+                    if failed is not None:
+                        failed.append(item)
+                    log.error(
+                        "실행 시작 실패: %s (%s)", agent.name, type(error).__name__
+                    )
         return started
 
     def run_requested(self, installation_id: UUID) -> tuple[S, bool]:
@@ -422,7 +452,8 @@ class Runner:
         """승인을 기다리는 실행의 승인 카드."""
         run = self._waiting_run(run_id)
         agent, ctx = self._load(run.installation_id)
-        return self._waiting_card(run_id, *self._graph(agent, ctx, run_id))
+        with self._as_globe(ctx):
+            return self._waiting_card(run_id, *self._graph(agent, ctx, run_id))
 
     def decide(
         self,
@@ -437,8 +468,9 @@ class Runner:
         if approved:  # 거절은 에이전트가 꺼져 있어도 할 수 있다
             agent, ctx = self._load(run.installation_id)
             journal = _Journal()
-            graph, config = self._graph(agent, ctx, run_id, journal)
-            card = self._waiting_card(run_id, graph, config)
+            with self._as_globe(ctx):
+                graph, config = self._graph(agent, ctx, run_id, journal)
+                card = self._waiting_card(run_id, graph, config)
             if choice not in (card["choices"] or [None]):
                 raise InvalidInput("고를 수 없는 값입니다")
 
@@ -461,27 +493,46 @@ class Runner:
             actor = "core" if decision == "expired" else by
             store.set_status(session, run_id, S.WAITING_APPROVAL, new, actor=actor)
 
-        if decision != "expired":  # 승인과 거절의 점수는 같다
-            self._earn_answer(run.installation_id, run_id)
+        if new != S.EXPIRED:  # 만료는 사람의 판단이 아니다
+            self._mark(run, approved)
+
+        if decision == "approved":  # 거절과 만료는 안 오른다
+            self._earn(run.installation_id, "answer", f"answer:{run_id}")
         if new != S.EXECUTING:
             return new  # 그래프를 이어서 돌리지 않으므로 외부는 바뀌지 않는다
-        return self._resume(agent, graph, config, run_id, choice, journal)
+        with self._as_globe(ctx):
+            return self._resume(agent, graph, config, run_id, choice, journal)
 
-    def _earn_answer(self, installation_id: UUID, run_id: UUID) -> None:
-        try:  # 결정은 이미 저장했다. 여기서 실패하면 실행이 EXECUTING에 멈춘다
+    def _mark(self, run: Run, approved: bool) -> None:
+        if self.feedback is None:
+            return
+        try:
             with self.db() as session:
-                row = store.get_installation(session, installation_id)
-            if row and getattr(self.agents.get(row.agent), "earns_on_decision", False):
-                self._earn(installation_id, "answer", f"answer:{run_id}")
-        except Exception as error:
-            log.error("친밀도를 올리지 못했습니다 (%s)", type(error).__name__)
+                row = store.get_installation(session, run.installation_id)
+            if row is not None:
+                self.feedback(f"{row.agent}:{run.id}", approved)
+        except Exception as error:  # 결정은 이미 저장했다
+            log.warning("결정 표시 실패 (%s)", type(error).__name__)
 
     def affinity_rule(self, installation: AgentInstallation) -> AgentConfig:
-        """이 설치의 친밀도 설정. 저장한 설정이 틀리면 그 에이전트의 기본값."""
+        """이 설치의 친밀도 설정. 설치 설정 > 요정이 따로 정한 값 > 관리자 기본값 순이다.
+
+        저장한 설정이 틀리면 뒤의 것으로 넘어간다.
+        """
         model = getattr(
             self.agents.get(installation.agent), "config_model", AgentConfig
         )
-        for values in (installation.config, {}):
+        with self.db() as session:
+            chosen = settings.value(session, settings.AFFINITY, {})
+        base = AgentConfig.model_fields
+        shared = {
+            name: value
+            for name, value in chosen.items()
+            if name in base
+            and getattr(model, "model_fields", base)[name].default == base[name].default
+        }
+        own = installation.config
+        for values in ({**shared, **own}, own, shared, {}):
             try:
                 loaded = model(**values)
             except Exception as error:
@@ -502,9 +553,10 @@ class Runner:
             log.error("친밀도를 올리지 못했습니다 (%s)", type(error).__name__)
 
     def affinity(self, installation: AgentInstallation) -> dict:
-        """지금 점수와 마지막 활동 시각."""
+        """지금 점수, 마지막 활동 시각, 함께한 횟수(간식 뺀 기록 수)."""
         with self.db() as session:
             events = store.list_affinity(session, installation.id)
+            together = store.count_together(session, installation.id)
         rule = self.affinity_rule(installation)
         decay = (
             (rule.affinity_first_day, rule.affinity_first_loss),
@@ -513,6 +565,7 @@ class Runner:
         return {
             "score": score(events, datetime.now(SEOUL), decay),
             "last_active_at": events[-1][0] if events else None,
+            "together": together,
         }
 
     def retry(self, run_id: UUID) -> UUID:
@@ -533,24 +586,25 @@ class Runner:
             )
         if latest and latest.id != run_id:
             return latest.id
-        # collect가 돌려준 일을 다시 한다(탐지견의 새 방문 시각도 여기로 온다).
-        # 없으면 에이전트가 허락한 때에만 멈춘 지점의 지난번 대상을 쓴다.
-        # 끝난 일을 스스로 닫는 에이전트를 옛 대상으로 돌리면 닫은 일이 되살아난다
-        item = next(
-            (
-                found
-                for found in agent.collect(ctx)
-                if agent.business_key(found) == run.business_key
-            ),
-            None,
-        )
-        if item is None and getattr(agent, "retry_saved_item", False):
-            graph, config = self._graph(agent, ctx, run_id)
-            item = graph.get_state(config).values.get("item")
-        if item is None:
-            raise RetryUnavailable
-        # 동시에 두 번 눌러도 attempt가 같아 실행은 하나만 생긴다
-        return self._start(agent, ctx, {**item, "attempt": run.attempt + 1})
+        with self._as_globe(ctx):
+            # collect가 돌려준 일을 다시 한다(탐지견의 새 방문 시각도 여기로 온다).
+            # 없으면 에이전트가 허락한 때에만 멈춘 지점의 지난번 대상을 쓴다.
+            # 끝난 일을 스스로 닫는 에이전트를 옛 대상으로 돌리면 닫은 일이 되살아난다
+            item = next(
+                (
+                    found
+                    for found in agent.collect(ctx)
+                    if agent.business_key(found) == run.business_key
+                ),
+                None,
+            )
+            if item is None and getattr(agent, "retry_saved_item", False):
+                graph, config = self._graph(agent, ctx, run_id)
+                item = graph.get_state(config).values.get("item")
+            if item is None:
+                raise RetryUnavailable
+            # 동시에 두 번 눌러도 attempt가 같아 실행은 하나만 생긴다
+            return self._start(agent, ctx, {**item, "attempt": run.attempt + 1})
 
     def run_scheduled(self, name: str) -> None:
         """에이전트의 켜진 설치를 모두 실행한다. 하나가 실패해도 나머지는 계속한다.
@@ -571,7 +625,9 @@ class Runner:
             off = store.find_enabled_installations(session, name, enabled=False)
         for installation_id in off:
             try:
-                cleanup(self._load(installation_id, enabled_only=False)[1])
+                _, ctx = self._load(installation_id, enabled_only=False)
+                with self._as_globe(ctx):
+                    cleanup(ctx)
             except Exception as error:
                 log.error("정기 정리 실패: %s (%s)", name, type(error).__name__)
 
@@ -722,9 +778,14 @@ class Runner:
             raise RejectedError("맡길 에이전트가 이 글로브에 없습니다")
         try:
             agent, ctx = self._load(row.id)
-            return agent.accept(ctx, payload)
+            with self._as_globe(ctx):
+                return agent.accept(ctx, payload)
         except InvalidInput as error:  # 접수하지 않은 것이 분명하다
             raise RejectedError(str(error)) from None
+
+    def _as_globe(self, ctx: PlatformContext) -> AbstractContextManager[None]:
+        """에이전트를 부르는 곳은 모두 이 안이어야 주인의 .env가 남에게 열리지 않는다."""
+        return in_globe(self.db, UUID(ctx.workspace_id))
 
     def _graph(
         self,
