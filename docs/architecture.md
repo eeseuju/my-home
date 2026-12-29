@@ -19,7 +19,7 @@
 | 멈춘 실행 정리 | API 서버의 스케줄러가 5분마다 `Runner.close_stale()`을 부름 | 같음 |
 | 승인 만료 | 24시간이 지난 승인 대기를 스케줄러가 5분마다 `EXPIRED`로 바꿈 | 같음 |
 | 캘린더 어댑터 | `adapters/google_calendar.py` 한 파일 | `adapters/calendar/`(`port.py`, `google.py`) |
-| 등록된 에이전트 | `dog`, `calendar`, `organizer`, `fridge`, `forge` | `dog`, `workout`, `fridge`, `reviver`, `forge` |
+| 등록된 에이전트 | `dog`, `calendar`, `organizer`, `fridge`, `forge`, `workout`, `translator` | `dog`, `workout`, `fridge`, `reviver`, `forge` |
 | 방해 금지 | `AgentConfig`를 물려받은 설정(`dog`, `forge`)은 `quiet_hours`, 세 요정은 기본 23:00~08:00. 알림(봇 토큰과 채널이 있으면 봇, 없으면 웹훅)은 API 서버가 1분마다 보냄. 봇 토큰이 있으면 봇 글로브에 설치된 모든 에이전트의 승인 요청과, 봇 카드가 있는 실행의 결과는 웹훅으로 보내지 않음. 봇이 3분 넘게 조용하면 웹훅으로도 보냄. 봇이 스스로 올리는 글도 `quiet_hours`를 지키고(명령·버튼 뒤에는 바로), 결과는 올렸던 카드를 고쳐 알림 | 에이전트별 `quiet_hours` (운동은 23:00~06:30) |
 | 날씨 | 없음 | `adapters/open_meteo.py`, `core/weather.py`, `GET /workspaces/{ws}/weather` |
 
@@ -41,8 +41,11 @@
 | 2 | 모임코스매니저 | | 원정린 | | |
 | 2 | 프로젝트소생기 | `reviver` | 이승주 | 매일 09:00 또는 직접 실행 | GitHub(활동 읽기, 기록 쓰기), Linear, Discord (초안) |
 | 2 | 멘탈리티제련소 | `forge` | 이승주 | 웹에서 글 제출 | Todoist, Calendar, Discord 고지서 (초안) |
+| 2 | 번역 요정 | `translator` | 원정린 | 노트북의 별도 프로그램이 5분마다 새 메일 확인 | Gmail·Google Drive·Dropbox·네이버 대용량 첨부(읽기) |
 
 제련소(`forge`)는 설정값 `FORGE_ENCRYPTION_KEY`, `FORGE_HMAC_KEY`로 글을 잠가 저장한다. 원문은 24시간 안에, 정리 결과는 `report_days`(기본 7일) 뒤에 지우고, 일기로 보관한 것은 직접 지울 때까지 남긴다. 제련소를 꺼도 기한이 지난 것은 지운다. 지우면 끝난 실행의 checkpoint도 지운다. 캘린더 일정, Todoist 할 일, 실행 기록, 감사로그는 남는다. 실제 서비스로는 아직 확인하지 않았다.
+
+번역 요정(`translator`)은 메일로 온 영상과 음성을 받아써서 한국어 ↔ 영어 자막으로 만든다. 밖에 쓰지 않아서 `Action`과 승인 카드가 없고, 질문 카드로만 답을 받는다. 받기, 받아쓰기, 번역은 오래 걸려서 스케줄러 대신 `python -m globee.agents.translator`가 맡는다. 공용 DB(`translator_jobs`)에는 메일 ID, 진행 상태, 파일의 종류와 개수만 두고 고객 정보와 원문은 노트북에만 둔다. 켜는 방법은 [runbook](runbook.md#번역-요정)에 있다.
 
 ### 에이전트 통합 전체 흐름
 
@@ -65,6 +68,7 @@ flowchart LR
     A3["fridge"]
     A4["reviver"]
     A5["forge"]
+    A6["translator"]
   end
   RUN --> Agents
   Agents -->|ctx로만 접근| APR & CMP & OUT & AUD
@@ -124,9 +128,11 @@ my-home/
 │   │   ├── organizer/       # 정리 요정
 │   │   ├── fridge/          # 냉장고지킴이
 │   │   ├── forge/           # 멘탈리티제련소
-│   │   └── workout/         # 운동 (만드는 중)
+│   │   ├── translator/      # 번역 요정. worker.py는 따로 켠다
+│   │   └── workout/         # 운동
 │   ├── adapters/            # 외부 도구 연결 (공유): google_calendar, google_sheets,
-│   │                        # todoist, discord, llm, public_data, tracing
+│   │                        # todoist, discord, llm, public_data, tracing,
+│   │                        # gmail, shared_files, speech, media
 │   ├── bot/                 # Discord 봇: app.py(화면), desk.py(창구)
 │   ├── main.py              # API 서버
 │   ├── install.py           # 봇 글로브와 요정 설치
