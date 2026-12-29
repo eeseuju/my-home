@@ -35,3 +35,13 @@ def value(session: Session, name: str, default: Any) -> Any:
 def change(session: Session, name: str, new: Any, by: str) -> None:
     session.add(SettingChange(name=name, value=new, changed_by=by))
     session.flush()
+
+
+def history(session: Session) -> list[dict]:
+    """누가 언제 무엇을 바꿨는지, 새 것부터 50개. 바꾼 값은 담지 않는다."""
+    rows = session.execute(
+        select(SettingChange.name, SettingChange.changed_by, SettingChange.changed_at)
+        .order_by(SettingChange.id.desc())
+        .limit(50)
+    )
+    return [dict(row) for row in rows.mappings()]

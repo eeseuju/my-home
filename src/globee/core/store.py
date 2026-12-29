@@ -1,5 +1,6 @@
 """실행과 승인을 저장하고 읽는다. core 테이블의 읽기·쓰기는 이 파일에만 둔다."""
 
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -42,6 +43,9 @@ NOTIFY_RESULT = {
     RunStatus.COMPENSATED,
     RunStatus.MANUAL_REQUIRED,
 }
+
+# 화면의 추억 물건이 생기는 함께한 횟수
+MILESTONES = (1, 5)
 
 
 def _jsonb(value: dict | list):
@@ -441,15 +445,22 @@ def list_all_globes(session: Session) -> list[dict]:
             Workspace.owner_user_id,
             AgentInstallation.agent,
             AgentInstallation.enabled,
+            AgentInstallation.installed_at,
         )
         .outerjoin(AgentInstallation, AgentInstallation.workspace_id == Workspace.id)
         .order_by(Workspace.owner_user_id, Workspace.id, AgentInstallation.agent)
     )
     globes: dict[UUID, dict] = {}
-    for globe, owner, agent, enabled in rows:
-        found = globes.setdefault(globe, {"id": globe, "owner": owner, "agents": []})
+    for globe, owner, agent, enabled, at in rows:
+        found = globes.setdefault(
+            globe,
+            {"id": globe, "owner": owner, "first_installed_at": None, "agents": []},
+        )
         if agent is not None:
             found["agents"].append({"name": agent, "enabled": enabled})
+            # 글로브를 만든 시각은 저장하지 않아, 처음 요정을 깐 때로 대신한다
+            first = found["first_installed_at"]
+            found["first_installed_at"] = min(first or at, at)
     return list(globes.values())
 
 
@@ -461,7 +472,14 @@ def count_runs_by_status(session: Session) -> dict[str, int]:
 def list_failed_runs(session: Session) -> list[dict]:
     """관리자용. 모든 글로브의 실패와 직접 확인 실행 최근 50개. 오류는 종류만 저장돼 있다."""
     rows = session.execute(
-        select(AgentInstallation.agent, Run.created_at, Run.status, Run.errors)
+        select(
+            Run.id,
+            AgentInstallation.workspace_id,
+            AgentInstallation.agent,
+            Run.created_at,
+            Run.status,
+            Run.errors,
+        )
         .join(AgentInstallation, AgentInstallation.id == Run.installation_id)
         .where(Run.status.in_([RunStatus.FAILED, RunStatus.MANUAL_REQUIRED]))
         .order_by(Run.created_at.desc())
@@ -469,12 +487,14 @@ def list_failed_runs(session: Session) -> list[dict]:
     )
     return [
         {
+            "run_id": run_id,
+            "workspace_id": workspace_id,
             "agent": agent,
             "at": at,
             "status": status,
             "error": errors[-1] if errors else None,
         }
-        for agent, at, status, errors in rows
+        for run_id, workspace_id, agent, at, status, errors in rows
     ]
 
 
@@ -829,19 +849,50 @@ def list_runs(
     workspace_id: UUID,
     status: RunStatus | None = None,
     agent: str | None = None,
+    offset: int = 0,
 ) -> list[dict]:
-    """최근 실행 50개."""
+    """최근 것부터 50개. offset만큼 건너뛴다. error는 마지막 오류의 종류."""
     query = (
         select(
-            Run.id.label("run_id"), AgentInstallation.agent, Run.status, Run.created_at
+            Run.id.label("run_id"),
+            AgentInstallation.agent,
+            Run.status,
+            Run.created_at,
+            Run.errors,
         )
         .join(AgentInstallation, AgentInstallation.id == Run.installation_id)
         .where(AgentInstallation.workspace_id == workspace_id)
-        .order_by(Run.created_at.desc())
+        .order_by(Run.created_at.desc(), Run.id)  # 같은 시각이어도 순서가 같게
+        .offset(offset)
         .limit(50)
     )
     if status is not None:
         query = query.where(Run.status == status)
     if agent is not None:
         query = query.where(AgentInstallation.agent == agent)
-    return [dict(row) for row in session.execute(query).mappings()]
+    found = []
+    for row in session.execute(query).mappings():
+        run = dict(row)
+        errors = run.pop("errors")
+        found.append({**run, "error": errors[-1] if errors else None})
+    return found
+
+
+def list_milestones(session: Session, workspace_id: UUID) -> list[dict]:
+    """요정마다 함께한 횟수가 1번, 5번이 된 때. 간식은 세지 않는다."""
+    rows = session.execute(
+        select(AgentInstallation.agent, AffinityEvent.at)
+        .join(AgentInstallation, AgentInstallation.id == AffinityEvent.installation_id)
+        .where(
+            AgentInstallation.workspace_id == workspace_id,
+            AffinityEvent.reason != SNACK,
+        )
+        .order_by(AffinityEvent.at, AffinityEvent.id)
+    )
+    done: Counter[str] = Counter()
+    reached = []
+    for agent, at in rows:
+        done[agent] += 1
+        if done[agent] in MILESTONES:
+            reached.append({"agent": agent, "need": done[agent], "at": at})
+    return reached

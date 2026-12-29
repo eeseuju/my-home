@@ -8,7 +8,12 @@ from fastapi.testclient import TestClient
 
 from globee.core.api import create_app
 from globee.core.auth import fixed_token
-from globee.core.models import AgentInstallation, Run, Workspace
+from globee.core.models import (
+    AgentInstallation,
+    Run,
+    SettingChange,
+    Workspace,
+)
 from globee.core.runner import Runner
 from globee.core.states import RunStatus as S
 
@@ -75,13 +80,16 @@ def test_shows_counts_and_states_only(session, client):
     boss = client("boss")
 
     globes = boss.get("/admin/workspaces")
+    installed = globes.json()[0]["first_installed_at"]
+    assert installed
     assert globes.json() == [
         {
             "id": globe,
             "owner": "user-1",
+            "first_installed_at": installed,
             "agents": [{"name": "dog", "enabled": False}],
         },
-        {"id": empty, "owner": "user-2", "agents": []},
+        {"id": empty, "owner": "user-2", "first_installed_at": None, "agents": []},
     ]
     counts = boss.get("/admin/runs/counts")
     assert counts.json()["SUCCEEDED"] == 1 and counts.json()["REJECTED"] == 0
@@ -92,7 +100,18 @@ def test_shows_counts_and_states_only(session, client):
         "MANUAL_REQUIRED",
     ]
     for row in failed.json():
-        assert set(row) == {"agent", "at", "status", "error"}
+        assert set(row) == {"run_id", "workspace_id", "agent", "at", "status", "error"}
+        assert row["workspace_id"] == globe
         assert row["error"] == "RejectedError"
     for response in (globes, counts, failed):
         assert SECRET not in response.text
+
+
+def test_settings_history_has_no_values(session, client):
+    session.add(SettingChange(name="llm_model", value=SECRET, changed_by="boss"))
+    session.flush()
+    assert client("user-1").get("/admin/settings/history").status_code == 403
+    found = client("boss").get("/admin/settings/history")
+    [row] = found.json()
+    assert set(row) == {"name", "changed_by", "changed_at"}
+    assert SECRET not in found.text

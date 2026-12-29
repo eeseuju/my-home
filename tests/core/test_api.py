@@ -6,6 +6,8 @@ from fastapi.testclient import TestClient
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import func, select, update
 
+from globee.core import store
+from globee.core.affinity import SNACK
 from globee.core.api import create_app
 from globee.core.auth import fixed_token
 from globee.core.contract import AgentConfig, Question
@@ -557,3 +559,23 @@ def test_question_errors_do_not_leak(client, agent, ws, caplog, error):
     check(response, 500, "INTERNAL")
     assert "비밀" not in response.text + caplog.text
     assert error.__name__ in caplog.text
+
+
+def test_run_list_has_card_text_and_pages(client, ws, run_id):
+    url = f"/workspaces/{ws}/runs"
+    [run] = client.get(url).json()
+    assert (run["title"], run["error"]) == ("연습 승인", None)
+    assert run["summary"]
+    assert client.get(f"{url}?offset=1").json() == []
+    assert client.get(f"{url}?offset=-1").status_code == 422
+
+
+def test_keeps_come_from_work_not_snacks(session, client, ws):
+    installation = session.scalar(select(AgentInstallation.id))
+    store.add_affinity(session, installation, SNACK, "snack", 1)
+    assert client.get(f"/workspaces/{ws}/keeps").json() == []
+    for n in range(6):
+        store.add_affinity(session, installation, "done", f"done:{n}", 1)
+    found = client.get(f"/workspaces/{ws}/keeps").json()
+    assert [(k["agent"], k["need"]) for k in found] == [("fake", 1), ("fake", 5)]
+    assert all(k["at"] for k in found)
