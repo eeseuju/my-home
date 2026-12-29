@@ -69,6 +69,11 @@ class Action:
     find_existing: Callable[[str], str | None]  # 표식 -> external_id. 읽기만 한다
 
 
+# Action의 do가 이 값을 돌려주면 건너뛴 단계다. 외부에 만든 것이 없어
+# core는 그 ID로 verify와 undo를 부르지 않는다. 기록에는 이 값이 남는다
+SKIPPED = "skipped"
+
+
 @dataclass
 class Step:
     """실행할 Action 한 번. 예를 들어, 할 일 3개를 만들면 Step도 3개다."""

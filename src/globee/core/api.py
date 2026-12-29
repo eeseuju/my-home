@@ -21,6 +21,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    SecretStr,
     StrictBool,
     StrictInt,
     StringConstraints,
@@ -28,11 +29,11 @@ from pydantic import (
 )
 from sqlalchemy.exc import DataError
 
-from globee.core import settings, store, words
+from globee.core import connections, settings, store, words
 from globee.core.affinity import MAX_SCORE
 from globee.core.auth import CheckToken, LoginUnavailable
 from globee.core.chat import MAX_CHAT, SEVERAL, Choice, choose
-from globee.core.connections import in_globe
+from globee.core.connections import ConnectionMissing, in_globe
 from globee.core.contract import AgentConfig
 from globee.core.errors import Busy, InvalidInput
 from globee.core.models import AgentInstallation, Memo, Run, Workspace
@@ -86,6 +87,12 @@ class Install(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     config: dict = Field(default_factory=dict)
+
+
+class Connect(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    value: SecretStr  # 웹훅 주소는 비밀번호다
 
 
 class AgentChange(BaseModel):
@@ -653,6 +660,33 @@ def create_app(
         if entry is None:
             raise ApiError(409, "GUESTBOOK_FULL", "방명록을 더 남길 수 없어요")
         return {"id": entry}
+
+    @app.get("/workspaces/{ws}/connections")
+    def list_connections(ws: UUID, me: User) -> dict:
+        """연결한 서비스 이름만. 값은 어디에도 돌려주지 않는다."""
+        with runner.db() as session:
+            check_globe(session, ws, me)
+            return {"connected": connections.linked(session, ws)}
+
+    @app.put("/workspaces/{ws}/connections/{service}", status_code=204)
+    def connect(ws: UUID, service: Literal["discord"], body: Connect, me: User) -> None:
+        value = body.value.get_secret_value()
+        with runner.db() as session:
+            check_globe(session, ws, me)
+            if not connections.SHAPES[service].fullmatch(value):
+                raise InvalidInput("Discord 웹훅 주소를 그대로 붙여 넣어 주세요")
+            try:
+                connections.save(session, ws, service, value)
+            except ConnectionMissing:  # 암호화 키가 없다
+                raise ApiError(
+                    503, "CONNECTION_UNAVAILABLE", "지금은 연결할 수 없어요"
+                ) from None
+
+    @app.delete("/workspaces/{ws}/connections/{service}", status_code=204)
+    def disconnect(ws: UUID, service: Literal["discord"], me: User) -> None:
+        with runner.db() as session:
+            check_globe(session, ws, me)
+            connections.remove(session, ws, service)
 
     @app.get("/workspaces/{ws}/guestbook")
     def guestbook(ws: UUID, me: User) -> list[dict]:

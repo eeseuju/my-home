@@ -87,11 +87,21 @@ THEIRS = ["their-calendar", "their-sheet", "their-todoist", HOOK + "2/theirs"]
 SERVICES = ["google_calendar", "google_sheet", "todoist", "discord"]
 
 
-@pytest.mark.parametrize("opener", OPENERS)
+@pytest.mark.parametrize("opener", [calendar_id, sheet_id, todoist_token])
 def test_stranger_cannot_open_owner_tools(session, db, opener):
     stranger, _ = globe(session, "stranger")
     with in_globe(db, stranger), pytest.raises(ConnectionMissing):
         opener()
+
+
+def test_stranger_gets_a_discord_without_the_owner_address(session, db):
+    """글 올리기를 건너뛰는 빈 것을 받는다. 주인의 웹훅은 들어 있지 않다."""
+    stranger, _ = globe(session, "stranger")
+    with in_globe(db, stranger):
+        opened = open_discord("fake")
+    assert not hasattr(opened, "url") and not hasattr(opened, "session")
+    with pytest.raises(ConnectionMissing):
+        opened.notify("x")
 
 
 @pytest.mark.parametrize("who", ["demo-user", "login-id"])

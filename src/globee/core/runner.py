@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager, contextmanager
@@ -20,8 +21,9 @@ from sqlalchemy.orm import Session
 
 from globee.core import outbox, settings, store
 from globee.core.affinity import SEOUL, score
-from globee.core.connections import in_globe
+from globee.core.connections import in_globe, not_linked
 from globee.core.contract import (
+    SKIPPED,
     Action,
     Agent,
     AgentConfig,
@@ -162,6 +164,10 @@ def _check_records(records: list[Record]) -> list[Record]:
 
 def _request_approval(card: ApprovalCard) -> str | None:
     return interrupt(asdict(card))["choice"]
+
+
+# 승인 카드의 '할 일' 중 Discord에 올리는 줄. 요정의 문구는 이 말로 시작해야 한다
+_DISCORD_LINE = re.compile(r"(discord|디스코드)\b", re.IGNORECASE)
 
 
 class Runner:
@@ -504,7 +510,11 @@ class Runner:
         run = self._waiting_run(run_id)
         agent, ctx = self._load(run.installation_id)
         with self._as_globe(ctx):
-            return self._waiting_card(run_id, *self._graph(agent, ctx, run_id))
+            card = self._waiting_card(run_id, *self._graph(agent, ctx, run_id))
+            if not_linked("discord"):  # 건너뛸 일은 한다고 적지 않는다
+                planned = [x for x in card["planned"] if not _DISCORD_LINE.match(x)]
+                card = {**card, "planned": planned}
+        return card
 
     def decide(
         self,
@@ -997,6 +1007,8 @@ class Runner:
 
         left = False
         for key, (action, external_id) in reversed(list(journal.made.items())):
+            if external_id == SKIPPED:
+                continue
             item = key.split(":", 1)[1]
             call = partial(self._call, run_id, action.name, item)
             try:
@@ -1164,6 +1176,8 @@ class Runner:
                 store.save_external_id(session, run_id, key, external_id)
 
         for key, (action, step) in plan.items():
+            if made[key] == SKIPPED:
+                continue
             verify = partial(action.verify, made[key])
             if not self._call(
                 run_id, action.name, step.item, "verify", verify, made[key]

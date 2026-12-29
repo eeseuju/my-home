@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy.orm import Session
 
 from globee.core import store, words
-from globee.core.connections import in_globe
+from globee.core.connections import NotLinked, in_globe
 from globee.core.contract import ASKING, Agent, AgentConfig
 from globee.core.errors import RetryableError
 from globee.core.states import RunStatus as S
@@ -137,6 +137,8 @@ def _send_one(
             RetryableError
         ):  # 몰려서 안 받은 것은 실패로 세지 않고 다음 회차에 보낸다
             return
+        except NotLinked:  # 이 글로브는 받을 곳을 정한 적이 없다. 실패가 아니다
+            session.delete(notice)
         except Exception as error:
             failure = type(error).__name__
             log.error("알림 보내기 실패: %s (%s)", name, failure)
