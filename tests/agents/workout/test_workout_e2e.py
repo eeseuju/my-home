@@ -19,10 +19,12 @@ from globee.adapters.open_meteo import SlotForecast
 from globee.agents.workout import WorkoutAgent
 from globee.agents.workout.models import WorkoutLog, WorkoutSessionItem
 from globee.agents.workout.seed_exercises import save
+from globee.core import words
 from globee.core.api import create_app
 from globee.core.auth import fixed_token
 from globee.core.models import AgentInstallation, Outbox, Workspace
 from globee.core.runner import Runner
+from globee.core.states import RunStatus as S
 from globee.web.workout import router
 from tests.fairies_world import FakeLLM
 
@@ -192,7 +194,10 @@ def test_workout_record_answer_and_one_scheduled_approval(
         runner.send_notifications(now=NOW)
         assert not notifications
         runner.send_notifications(now=NOW.replace(hour=8, minute=0))
-        assert len(notifications) == 1 and "승인을 기다려요" in notifications[0]
+        assert (
+            len(notifications) == 1
+            and words.NOTICE[S.WAITING_APPROVAL] in notifications[0]
+        )
         assert (
             session.scalar(
                 select(Outbox.status).where(Outbox.kind == "approval_request")
