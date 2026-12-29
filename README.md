@@ -2,42 +2,58 @@
 
 <p align="right"><strong>한국어</strong> | <a href="README.en.md">English</a></p>
 
-[![Contributors][contributors-shield]][contributors-url]
-[![Issues][issues-shield]][issues-url]
-[![License][license-shield]][license-url]
-
-<br />
 <div align="center">
-  <a href="https://github.com/mjlee0914/my-home">
-    <img src="images/logo.png" alt="글로비 로고" width="96" height="96">
+  <a href="https://github.com/eeseuju/my-home">
+    <img src="images/logo.png" alt="글로비 하우스 스노우글로브" width="220">
   </a>
 
-  <h1 align="center">🔮 글로비 (Globee)</h1>
+  <h1>글로비 하우스</h1>
 
-  <p align="center">
-    스노우글로브 안의 요정에게 생활 속 반복 업무를 맡기는 개인 라이프스타일 매니저.
+  <p>
+    <strong>내 하루를 챙겨 주는 작은 친구들, 글로비(Globee)</strong>
     <br />
-    요정(에이전트)은 일을 준비하고, 외부를 바꾸기 전에는 반드시 사람에게 먼저 묻습니다.
+    스노우글로브 안의 글로비에게 생활 속 반복되는 일을 맡기는 개인 라이프스타일 매니저입니다.
     <br />
-    <br />
-    <a href="docs/architecture.md"><strong>아키텍처 문서 »</strong></a>
-    <br />
-    <br />
-    <a href="#usage">데모 실행</a>
+    일은 글로비가 준비하고, 정하는 것은 언제나 사람입니다.
+  </p>
+
+[![Contributors][contributors-shield]][contributors-url]
+[![Issues][issues-shield]][issues-url]
+[![Python][Python-badge]][Python-url]
+[![LangGraph][LangGraph-badge]][LangGraph-url]
+[![FastAPI][FastAPI-badge]][FastAPI-url]
+[![PostgreSQL][Postgres-badge]][Postgres-url]
+
+  <p>
+    <a href="#demo">시연 보기</a>
     &middot;
-    <a href="https://github.com/mjlee0914/my-home/issues/new?labels=bug">버그 제보</a>
+    <a href="#agents">글로비 소개</a>
     &middot;
-    <a href="https://github.com/mjlee0914/my-home/issues/new?labels=enhancement">기능 제안</a>
+    <a href="#getting-started">시작하기</a>
+    &middot;
+    <a href="docs/architecture.md">아키텍처 문서</a>
   </p>
 </div>
+
+<a id="demo"></a>
+
+<div align="center">
+  <img src="images/demo.gif" alt="글로비 하우스 시연: 글로비를 켜고, 제안을 허락하면 캘린더와 디스코드에 남고, 실패하면 되돌리는 모습" width="100%">
+  <br />
+  <sub>글로비 하우스 웹 화면 시연입니다. 예시 데이터로 움직이고, 캘린더·투두이스트·디스코드 화면은 실제 앱을 따라 만든 것입니다.</sub>
+</div>
+
+<br />
 
 <details>
   <summary>목차</summary>
   <ol>
+    <li><a href="#demo">시연</a></li>
     <li>
       <a href="#about-the-project">프로젝트 소개</a>
       <ul>
-        <li><a href="#agents">에이전트</a></li>
+        <li><a href="#agents">글로비(에이전트)</a></li>
+        <li><a href="#approval">먼저 묻고, 실패하면 되돌리기</a></li>
         <li><a href="#current-status">진행 상황</a></li>
         <li><a href="#built-with">사용 기술</a></li>
       </ul>
@@ -75,19 +91,15 @@
 <a id="about-the-project"></a>
 ## 프로젝트 소개
 
-[![프로토타입 화면][product-screenshot]](images/main.png)
-
-> 🚧 **초안:** 이 화면은 이전 컨셉("우리 집")으로 만든 초기 프로토타입입니다. 3D 스노우글로브 화면으로 바뀔 예정입니다.
-
 생활 속 반복 업무는 여러 앱에 흩어져 있습니다. 전세 매물 하나를 확인하려면 실거래가 사이트, 메모장, 캘린더를 오가야 하고, 냉장고 속 유통기한은 기억에만 의존하고, 새로 시작한 운동은 사흘을 넘기기 어렵습니다.
 
-**글로비**는 이런 일을 스노우글로브 안의 요정에게 맡깁니다. 집, 회사처럼 생활 공간마다 글로브를 하나 두고, 그 안에 필요한 에이전트를 설치합니다.
+**글로비 하우스**는 이런 일을 스노우글로브 안의 요정, 글로비에게 맡깁니다. 집, 회사처럼 생활 공간마다 글로브를 하나 두고, 그 안에 필요한 에이전트를 설치합니다.
 
 | 화면의 말 | 코드 이름 | 뜻 |
 | --- | --- | --- |
 | 스노우글로브 | `Workspace` | 집, 회사 같은 공간 |
 | 에이전트 종류 | `Agent` | 계약을 구현한 코드. 한 번만 만든다 |
-| 글로브 안의 요정 | `AgentInstallation` | 특정 글로브에 설치된 에이전트와 그 설정 |
+| 글로브 안의 글로비(요정) | `AgentInstallation` | 특정 글로브에 설치된 에이전트와 그 설정 |
 
 * **각자 실제로 쓸 에이전트:** 팀원마다 자기 생활에 필요한 에이전트를 만듭니다.
 * **플랫폼이 공통 기능을 책임집니다:** 승인, 알림, 감사로그, 실패 시 되돌리기는 `core`가 제공하고, 에이전트는 정해진 계약만 지키면 붙습니다.
@@ -95,18 +107,79 @@
 * **개인용입니다:** 글로브 하나는 한 사람만 씁니다.
 
 <a id="agents"></a>
-### 에이전트
+### 글로비(에이전트)
 
-| 단계 | 에이전트 | 코드 이름 | 담당 | 실행 시점 | 외부 도구 |
-| --- | --- | --- | --- | --- | --- |
-| 1 | 전세사기탐지 | `dog` | 이승주 | 매물 접수 즉시(남은 것은 5분 스케줄) | 공공데이터(읽기), Google Calendar, Todoist |
-| 1 | [운동 에이전트](src/globee/agents/workout/README.md) | `workout` | 이명지 | 매일 06:30 | Open-Meteo(읽기), Google Calendar, 메신저(시험: Discord) |
-| 1 | 냉장고지킴이 | `fridge` | 원정린 | 18:00쯤 레시피 제안, 유통기한 임박 | 미정 |
-| 2 | 모임코스매니저 | 미정 | 원정린 | 미정 | 미정 |
-| 2 | 프로젝트소생기 | `reviver` | 이승주 | 매일 09:00 또는 직접 실행 | GitHub, Linear, Discord (초안) |
-| 2 | 멘탈리티제련소 | `forge` | 이승주 | 웹에서 글 제출 | Todoist, Google Calendar, Discord (초안) |
+필요한 글로비만 켜서 씁니다. 구성은 사람마다 다릅니다.
 
-> 발표에서는 대표 Use Case를 따로 두지 않고, 에이전트마다 자기 흐름을 짧게 소개합니다. 에이전트별 자세한 설계는 각 에이전트의 README에 있습니다.
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="images/globies/calendar.webp" alt="캘린더 글로비" height="180"><br />
+      <strong>캘린더 글로비</strong> <code>calendar</code><br />
+      <sub>날짜가 있는 약속을 일정에 넣고, 겹치면 알려 줍니다</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="images/globies/workout.webp" alt="핏 글로비" height="180"><br />
+      <strong>핏 글로비</strong> <code>workout</code><br />
+      <sub>기록을 보고 필요할 때만 운동을 제안합니다</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="images/globies/fridge.webp" alt="냉장고 글로비" height="180"><br />
+      <strong>냉장고 글로비</strong> <code>fridge</code><br />
+      <sub>산 재료를 기억하고, 있는 재료로 저녁을 골라 줍니다</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33%">
+      <img src="images/globies/organizer.webp" alt="나들이 글로비" height="180"><br />
+      <strong>나들이 글로비</strong> <code>organizer</code><br />
+      <sub>다가오는 약속을 보고 갈 곳과 선물을 추천합니다</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="images/globies/forge.webp" alt="다이어리 글로비" height="180"><br />
+      <strong>다이어리 글로비</strong> <code>forge</code><br />
+      <sub>일기 속 핑계를 10분짜리 할 일로 바꿔 줍니다</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="images/globies/dog.webp" alt="탐정 글로비" height="180"><br />
+      <strong>탐정 글로비</strong> <code>dog</code><br />
+      <sub>전세 매물 글을 읽고 전세사기 위험 신호를 찾습니다</sub>
+    </td>
+  </tr>
+</table>
+
+| 에이전트 | 코드 이름 | 담당 | 실행 시점 | 외부 도구 |
+| --- | --- | --- | --- | --- |
+| 캘린더 요정 | `calendar` | 원정린 | 요청 즉시(남은 것은 5분 스케줄) | Google Calendar, Discord |
+| [운동 에이전트](src/globee/agents/workout/README.md) | `workout` | 이명지 | 매일 06:30, 직접 요청 | Open-Meteo(읽기), Google Calendar, Discord |
+| 냉장고지킴이 | `fridge` | 원정린 | 재료를 적을 때, 저녁 메뉴 제안(18:00쯤) | Google Sheets·식품안전나라 레시피(읽기), Discord |
+| 모임코스매니저 | `organizer` | 원정린 | 매일 09:00, 직접 요청 | Google Calendar·Google Sheets·서울 음식관광 DB·웹 검색(읽기) |
+| 멘탈리티제련소 | `forge` | 이승주 | 글을 낼 때 | Todoist, Google Calendar, Discord |
+| 전세사기탐지 | `dog` | 이승주 | 매물 접수 즉시(남은 것은 5분 스케줄) | 공공데이터(읽기), Google Calendar, Todoist |
+
+나들이 글로비는 캘린더를 직접 바꾸지 않습니다. 정해진 계획을 캘린더 글로비에게 맡기고, 승인도 거기서 받습니다.
+
+<a id="approval"></a>
+### 먼저 묻고, 실패하면 되돌리기
+
+<table>
+  <tr>
+    <td width="50%"><img src="images/step-ask.webp" alt="핏 글로비가 상체 운동 60분을 제안하고 캘린더에 추가, 오늘은 가볍게, 오늘은 패스 중에서 고르게 하는 화면"></td>
+    <td width="50%"><img src="images/step-done.webp" alt="캘린더 글로비가 허락을 받은 뒤 구글 캘린더 일정과 디스코드 카드를 남긴 화면"></td>
+  </tr>
+  <tr>
+    <td valign="top"><strong>1. 먼저 물어봅니다.</strong> 무엇을 만들지 보여 주고 기다립니다. 거절하면 아무것도 바뀌지 않습니다.</td>
+    <td valign="top"><strong>2. 허락하면 남깁니다.</strong> 그때 캘린더, 투두이스트, 디스코드에 쓰고 다시 조회해 확인합니다.</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="images/step-undo.webp" alt="디스코드가 실패하자 먼저 만든 할 일과 일정을 거꾸로 지운 화면"></td>
+    <td width="50%"><img src="images/step-warn.webp" alt="탐정 글로비가 매물의 전세가율과 위험한 이유를 보여 주는 화면"></td>
+  </tr>
+  <tr>
+    <td valign="top"><strong>3. 실패하면 되돌립니다.</strong> 하나가 거절되면 먼저 만든 것도 거꾸로 지웁니다. 지우지 못하면 사람에게 넘깁니다.</td>
+    <td valign="top"><strong>4. 이유를 함께 보여 줍니다.</strong> 위험하다고 판단하면 근거를 적습니다. 갈지 말지는 사람이 정합니다.</td>
+  </tr>
+</table>
 
 <a id="current-status"></a>
 ### 진행 상황
@@ -120,16 +193,18 @@
 | core: 웹용 API (글로브 목록, 접수, 실행 목록, 승인 카드, 승인 결정) | ✅ 완료 (Keycloak 설정이 없으면 시험용 토큰 1개로 로그인, 글로브 주인이 아니면 403) |
 | Google Calendar 어댑터 | ✅ 완료 |
 | CI (Ruff, import 방향 검사, pytest·커버리지, Gitleaks) | ✅ 완료 |
-| 전세사기탐지 (매물 글 읽기 → 실거래가로 전세가율 판정 → 승인 → 캘린더 일정과 Todoist 할 일) | 🚧 구현 중 |
-| 운동 에이전트 | 🚧 설계 완료, 구현 전 |
-| 냉장고지킴이 | ⏳ 예정 |
+| 캘린더 요정, 모임코스매니저, 냉장고지킴이 | ✅ 구현. 자동 시험은 가짜 외부 서비스 |
+| 운동 에이전트 (기록 → 빠진 부위와 빈 시간으로 제안 → 승인 → 캘린더 일정과 루틴 카드) | ✅ 기본 제안 구현. 시험용 캘린더·Discord에서 승인까지 확인 ([#108](https://github.com/eeseuju/my-home/issues/108)) |
+| 전세사기탐지 (매물 글 읽기 → 실거래가로 전세가율 판정 → 승인 → 캘린더 일정과 Todoist 할 일) | ✅ 구현. 자동 시험은 가짜 외부 서비스 |
+| 멘탈리티제련소 (글 정리 → 할 일 고지서 → 승인 → Todoist, 캘린더, Discord) | ✅ 구현. 자동 시험은 가짜 외부 서비스 |
+| Discord 봇 (질문, 승인 버튼, 명령어) | ✅ 구현 |
 | core: 자동 되돌리기 (중간에 거절되면 역순으로), 멈춘 실행 정리 함수 | ✅ 완료 |
 | core: 스케줄러 (정기 실행, 승인 자동 만료, 멈춘 실행 정리) | ✅ 완료 (API 서버가 켜져 있을 때 동작) |
 | core: 로그인 토큰 검사 (Keycloak, Supabase) | ✅ 완료 (`KEYCLOAK_ISSUER` 또는 `SUPABASE_URL`이 있을 때 동작) |
 | adapters: LLM 사용 기록 (Phoenix) | ✅ 완료 (`PHOENIX_COLLECTOR_ENDPOINT`가 있을 때 동작) |
 | core: 알림(outbox → Discord, 방해 금지, 3번까지 재시도) | ✅ 완료 (API 서버가 켜져 있을 때 동작) |
-| 웹 (3D 글로브, 승인함, 종합 대시보드) | ⏳ 예정 (이전 컨셉 프로토타입 화면만 있음) |
-| T1~T8 시나리오 시험 | 🚧 전세사기탐지만 자동 시험 (외부 서비스는 가짜). 실제 서비스 증빙 전 |
+| 웹 (글로비 하우스: 3D 글로브, 승인 카드, 대시보드) | 🚧 화면과 예시 데이터 시연 완성. `dev`에 합치기 전. 운동 기록 화면(`/workout`)은 `dev`에 있음 |
+| T1~T8 시나리오 시험 | 🚧 전세사기탐지, 멘탈리티제련소, 캘린더 요정 흐름은 자동 시험 (외부 서비스는 가짜). 실제 서비스 결과는 [시험 계획](docs/test-plan.md)에 채우는 중 |
 
 <a id="built-with"></a>
 ### 사용 기술
@@ -139,7 +214,8 @@
 * [![FastAPI][FastAPI-badge]][FastAPI-url]
 * [![PostgreSQL][Postgres-badge]][Postgres-url] [Neon](https://neon.tech), [SQLAlchemy 2.0](https://docs.sqlalchemy.org/) (드라이버: psycopg)
 * [Pydantic](https://docs.pydantic.dev/): 설정과 LLM 출력 검증
-* 예정: [![React][React-badge]][React-url] [![Three.js][Three-badge]][Three-url] [React Three Fiber](https://r3f.docs.pmnd.rs/), Keycloak
+* [Keycloak](https://www.keycloak.org/) (로그인), [Phoenix](https://phoenix.arize.com/) (LLM 사용 기록), [discord.py](https://discordpy.readthedocs.io/) (봇)
+* [![Three.js][Three-badge]][Three-url] 글로비 하우스 3D 웹 화면 (`dev`에 합치기 전)
 
 <p align="right">(<a href="#readme-top">맨 위로</a>)</p>
 
@@ -165,9 +241,12 @@ flowchart LR
     AUD["audit 감사로그"]
   end
   subgraph Agents["agents/"]
-    A1["dog"]
+    A1["calendar"]
     A2["workout"]
     A3["fridge"]
+    A4["organizer"]
+    A5["forge"]
+    A6["dog"]
   end
   RUN --> Agents
   Agents -->|ctx로만 접근| APR & CMP & OUT & AUD
@@ -206,7 +285,10 @@ flowchart LR
 | --- | --- | --- |
 | 전세사기탐지 | 공공데이터포털 (국토부 실거래가 등) | Google Calendar 집보기 일정, Todoist 계약 전 할 일 |
 | 운동 에이전트 | Open-Meteo 날씨 | Google Calendar 운동 일정, 메신저 루틴 카드 |
-| 냉장고지킴이 | 미정 | 미정 |
+| 냉장고지킴이 | Google Sheets와 식품안전나라 레시피 | Discord 레시피 카드 |
+| 캘린더 요정 | Google Calendar 겹치는 일정 | Google Calendar 일정, Discord 계획 카드 |
+| 모임코스매니저 | Google Calendar, Google Sheets, 서울 음식관광 DB, 웹 검색 | 없음 (캘린더 요정에게 맡김) |
+| 멘탈리티제련소 | Google Calendar 빈 시간 | Todoist 할 일, Google Calendar 일정, Discord 고지서 |
 
 * **알림과 업무 메시지는 다릅니다.** Discord 웹훅으로 보내는 승인 요청·결과 알림은 되돌리지 않고 외부 도구 수에 넣지 않습니다. 운동 에이전트의 루틴 카드처럼 승인 후 게시하는 업무 결과는 `Action`이고 되돌리기 대상입니다.
 * **캘린더는 서비스 계정 하나를 함께 씁니다.** 서비스 계정 이메일을 각자의 캘린더에 초대하고, 실제 캘린더 ID는 `.env`에만 둡니다. 같은 캘린더에서는 제목 앞에 `[전세]`, `[운동]`처럼 표시합니다.
@@ -249,7 +331,7 @@ flowchart LR
 
 1. 레포를 클론합니다.
    ```sh
-   git clone https://github.com/mjlee0914/my-home.git
+   git clone https://github.com/eeseuju/my-home.git
    cd my-home
    ```
 2. 의존성을 설치합니다.
@@ -292,7 +374,17 @@ flowchart LR
 <a id="usage"></a>
 ## 사용법
 
-### 터미널 데모
+처음이면 아래 두 가지로 시작합니다. 각각의 자세한 설명은 제목을 누르면 펼쳐집니다.
+
+```sh
+uv run --env-file .env uvicorn globee.main:app   # API 서버. http://localhost:8000/docs
+uv run --env-file .env python -m globee.bot      # Discord 봇 (질문과 승인 버튼)
+```
+
+> 진짜 DB, 캘린더, Todoist, Discord를 쓰니 시험용 계정으로만 켭니다.
+
+<details>
+<summary><strong>터미널 데모 (전세사기탐지)</strong></summary>
 
 전세사기탐지의 접수부터 승인까지 터미널에서 해 볼 수 있습니다. **진짜 DB, 캘린더, Todoist를 쓰니** 시험용 캘린더와 프로젝트로만 돌립니다.
 
@@ -311,7 +403,10 @@ uv run --env-file .env python -m globee.demo "매물 글"
 
 넣은 글은 API의 `POST /workspaces/{ws}/agents/dog/trigger`에 `{"listing": "<매물 번호>", "action": "delete"}`를 보내 지웁니다. 매물 번호는 글을 넣을 때의 응답(`accepted_id`)이나 기록 카드의 `id`입니다. 접수한 글, 질문, 검사 결과가 함께 지워집니다. 승인 카드, 캘린더 일정, Todoist 할 일은 남습니다. 끝난 실행의 멈춘 지점 자료(checkpoint)도 바로 지웁니다. 사람이 확인해야 하는 `MANUAL_REQUIRED` 실행의 자료는 남고, 실행 기록과 감사로그도 남습니다. 지우지 않은 글의 자료는 실행이 끝나고 7일 뒤에 지웁니다.
 
-### 동네 시세 보기
+</details>
+
+<details>
+<summary><strong>동네 시세 보기</strong></summary>
 
 동 이름과 집 종류를 넣으면 최근 12개월에 신고된 매매·새 전세 계약과, 같은 건물끼리 견준 전세가율을 보여 줍니다. `.env`에 `DATABASE_URL`, `DATA_GO_KR_SERVICE_KEY`, `JUSO_CONFM_KEY`가 필요하고, `uv run --env-file .env python -m globee.core.db`로 테이블을 먼저 만듭니다. 처음 조회하는 구는 1분쯤 걸립니다.
 
@@ -319,7 +414,10 @@ uv run --env-file .env python -m globee.demo "매물 글"
 uv run --env-file .env python -m globee.agents.dog 천호동 빌라
 ```
 
-### 멘탈리티제련소
+</details>
+
+<details>
+<summary><strong>멘탈리티제련소</strong></summary>
 
 하소연 글을 정리해 할 일 세금 고지서를 만듭니다. 자동 시험은 가짜 외부 서비스를 쓰며, **실제 서비스로는 아직 확인하지 않았습니다.**
 
@@ -330,7 +428,10 @@ uv run --env-file .env python -m globee.agents.dog 천호동 빌라
 - 보관, 보관 풀기, 지우기는 같은 `trigger`에 `{"report": "<정리 번호>", "action": "keep"}`(`unkeep`, `delete`)를 보냅니다. 승인을 기다리는 고지서는 먼저 거절해야 지울 수 있습니다.
 - 지우면 원문, 정리 결과, 끝난 실행의 멈춘 지점 자료(checkpoint)가 지워집니다. 캘린더 일정, Todoist 할 일, 실행 기록, 감사로그는 남습니다. `MANUAL_REQUIRED` 실행의 자료도 남습니다.
 
-### Keycloak과 Phoenix 켜기 (선택)
+</details>
+
+<details>
+<summary><strong>Keycloak과 Phoenix 켜기 (선택)</strong></summary>
 
 내 컴퓨터에서만 쓰는 로그인 서버(Keycloak)와 LLM 사용 기록 화면(Phoenix)입니다. 없어도 에이전트는 동작합니다. Docker를 켠 뒤 실행합니다.
 
@@ -348,7 +449,10 @@ Podman을 쓰면 `docker compose` 대신 `uvx podman-compose`를 씁니다.
 
 Phoenix에는 모델, 토큰 수, 걸린 시간, 결과, 실행 번호만 보냅니다. 글, 사진, 답은 보내지 않습니다. 지금은 API 서버에서 부른 LLM만 기록하고, Discord 봇과 터미널 시연은 기록하지 않습니다.
 
-### API 서버
+</details>
+
+<details>
+<summary><strong>API 서버와 Discord 봇</strong></summary>
 
 웹 화면이 부를 API입니다. `KEYCLOAK_ISSUER`가 있으면 Keycloak이 발급한 액세스 토큰만 받습니다(시험용 토큰은 쓸 수 없습니다). `SUPABASE_URL`이 있으면 Supabase가 발급한 액세스 토큰만 받고, 익명 로그인 토큰은 거절합니다(비대칭 서명 키를 쓰는 프로젝트여야 합니다. 둘 다 넣으면 서버가 켜지지 않습니다). 둘 다 없으면 시험용 토큰 하나로 로그인하고, 그 토큰을 가진 사람을 데모 사용자로 봅니다. Keycloak 설정 예시는 `infra/keycloak/globee-realm.json`이고, 위의 방법으로 켜면 자동으로 들어갑니다. 예시의 `demo` 계정에는 비밀번호가 없습니다. Keycloak 관리 화면에서 `globee` realm을 고르고 Users → `demo` → Credentials에서 직접 정해야 로그인할 수 있습니다.
 
@@ -413,13 +517,11 @@ POST /workspaces/{ws}/chat   {"text": "저녁 뭐 먹지"}
 
 `status`는 `accepted`(접수함), `sleeping`(그 요정이 꺼져 있어 접수하지 않음. `PATCH`로 켠 뒤 다시 보냅니다), `none`(시킨 말이 아니거나 애매함), `several`(두 가지 이상)입니다. `none`과 `several`은 `agent`, `job`, `accepted_id`가 `null`입니다. `accepted`인데 같은 매물 글이면 `trigger`처럼 `existing`도 함께 옵니다. LLM을 부를 수 없으면 503(`CHAT_UNAVAILABLE`), 요정이 글을 거절하면 422입니다.
 
+</details>
+
 ### 웹 화면
 
-웹 화면은 준비 중입니다. 아래는 이전 컨셉으로 만든 프로토타입 화면입니다.
-
-| 메인 | 전세사기탐지 | 냉장고지킴이 | 운동 |
-| --- | --- | --- | --- |
-| ![메인](images/main.png) | ![전세사기탐지](images/dog.png) | ![냉장고지킴이](images/fridge.png) | ![운동](images/workout.png) |
+[맨 위 시연](#demo)이 글로비 하우스 웹 화면입니다. 아직 `dev`에 합치기 전이라 이 레포에서는 켤 수 없습니다. 운동 기록 화면은 API 서버를 켠 뒤 http://localhost:8000/workout 에서 볼 수 있습니다.
 
 <p align="right">(<a href="#readme-top">맨 위로</a>)</p>
 
@@ -453,7 +555,11 @@ DB 테스트는 실행할 때마다 임시 schema를 만들고 끝나면 전부 
 | T7 | 첫 번째 쓰기 성공 후 두 번째 쓰기 실패 | 첫 번째를 되돌린 뒤 재조회, COMPENSATED |
 | T8 | 되돌리기도 실패 | MANUAL_REQUIRED, 남은 외부 ID와 복구 절차 기록 |
 
-결과와 실제 호출 / 오류 주입 구분은 `tests/scenarios/RESULTS.md`에 기록할 예정입니다. 전세사기탐지의 자동 시험은 `tests/agents/dog/test_scenarios.py`에 있고, 외부 서비스는 가짜라 실제 증빙을 대신하지 않습니다.
+예상 결과와 실제 호출 / 오류 주입 구분은 [docs/test-plan.md](docs/test-plan.md)에 있습니다. 자동 시험은 아래 파일에 있고, 외부 서비스는 가짜라 실제 증빙을 대신하지 않습니다.
+
+* 전세사기탐지: `tests/agents/dog/test_scenarios.py`
+* 멘탈리티제련소: `tests/agents/forge/test_scenarios.py`
+* 캘린더 요정 흐름: `tests/integration/test_fairies_scenarios.py`
 
 <p align="right">(<a href="#readme-top">맨 위로</a>)</p>
 
@@ -477,9 +583,13 @@ DB 테스트는 실행할 때마다 임시 schema를 만들고 끝나면 전부 
     - [x] 로그인 토큰 검사(Keycloak)
     - [ ] 웹 로그인 화면
     - [x] Postgres Checkpointer로 재시작 후 복구
-- [ ] 1단계 에이전트: 전세사기탐지, 운동, 냉장고지킴이 + 각자 T1~T8
-- [ ] 웹: 3D 글로브, 승인함, 종합 대시보드
-- [ ] 2단계 에이전트: 모임코스매니저, 프로젝트소생기, 멘탈리티제련소
+- [x] 에이전트: 캘린더 요정, 운동, 냉장고지킴이, 모임코스매니저, 멘탈리티제련소, 전세사기탐지
+- [x] Discord 봇: 질문, 승인 버튼, 명령어
+- [ ] 에이전트마다 실제 서비스로 T1~T8 확인
+- [ ] 웹 (글로비 하우스)
+    - [x] 3D 글로브, 승인 카드, 대시보드 화면과 예시 데이터 시연
+    - [ ] `dev`에 합치고 실제 서비스로 확인
+- [ ] 다음 에이전트: 프로젝트소생기
 
 <p align="right">(<a href="#readme-top">맨 위로</a>)</p>
 
@@ -492,17 +602,18 @@ DB 테스트는 실행할 때마다 임시 schema를 만들고 끝나면 전부 
 ```text
 ├── src/globee/
 │   ├── core/          # 계약, 상태, 실행기, 저장소, DB·모델(SQLAlchemy), API, 로그, 스케줄러, 알림
-│   ├── agents/        # 에이전트 코드. 각자 자기 폴더만 (dog/, fridge/, forge/, workout/ ...)
+│   ├── agents/        # 에이전트 코드. 각자 자기 폴더만 (calendar/, dog/, forge/, fridge/, organizer/, workout/)
 │   ├── adapters/      # 외부 도구 연결 (google_calendar.py, llm.py, todoist.py, discord.py ...)
 │   ├── bot/           # Discord 봇 (python -m globee.bot)
+│   ├── web/           # 운동 기록 화면 (/workout)
 │   ├── main.py        # API 서버 (uvicorn globee.main:app)
 │   ├── install.py     # 봇 글로브와 요정 설치
 │   └── demo.py        # 터미널 데모
 ├── infra/             # Keycloak·Phoenix 실행 설정
 ├── tests/             # core/, adapters/, agents/{name}/, bot/, integration/
 ├── docs/              # architecture, test-plan, runbook 등
-├── images/            # README 스크린샷
-└── web/               # (예정) 3D 글로브, 승인함, 대시보드
+├── evals/             # 전세사기탐지 LLM 평가
+└── images/            # README 그림과 시연 GIF
 ```
 
 <p align="right">(<a href="#readme-top">맨 위로</a>)</p>
@@ -522,7 +633,6 @@ DB 테스트는 실행할 때마다 임시 schema를 만들고 끝나면 전부 
 * 에이전트 코드는 자기 `src/globee/agents/{name}/` 폴더 안에서만 고칩니다.
 * `core/`를 고치는 PR은 FakeAgent 테스트가 통과해야 합니다.
 * 키, 토큰, `.env`, 실제 개인정보는 커밋하지 않습니다. CI의 Gitleaks가 커밋 이력에서 키를 찾습니다.
-* 개인별 코드·PR·시험·리뷰 기록은 `contributions.md`에 남깁니다.
 
 <p align="right">(<a href="#readme-top">맨 위로</a>)</p>
 
@@ -535,7 +645,7 @@ DB 테스트는 실행할 때마다 임시 schema를 만들고 끝나면 전부 
 | 이름 | 에이전트 |
 | --- | --- |
 | 이명지 | 운동 에이전트 |
-| 원정린 | 냉장고지킴이, 모임코스매니저 |
+| 원정린 | 캘린더 요정, 냉장고지킴이, 모임코스매니저 |
 | 이승주 | 전세사기탐지, 프로젝트소생기, 멘탈리티제련소 |
 
 <p align="right">(<a href="#readme-top">맨 위로</a>)</p>
@@ -558,8 +668,8 @@ DB 테스트는 실행할 때마다 임시 schema를 만들고 끝나면 전부 
 
 * [HOUSE-SAFE-PRJ](https://github.com/Jyundev/HOUSE-SAFE-PRJ): 전세사기 검사 항목 기획과 데이터 출처를 참고했습니다. 코드는 가져오지 않았습니다.
 * [공공데이터포털](https://www.data.go.kr): 국토교통부 실거래가 데이터
-* [Open-Meteo](https://open-meteo.com) (CC BY 4.0): 운동 에이전트의 날씨 데이터 (예정)
-* [React Three Fiber](https://github.com/pmndrs/react-three-fiber), [drei](https://github.com/pmndrs/drei)
+* [Open-Meteo](https://open-meteo.com) (CC BY 4.0): 운동 에이전트의 날씨 데이터
+* [Three.js](https://threejs.org/): 글로비 하우스 3D 화면
 * [Best-README-Template](https://github.com/othneildrew/Best-README-Template)
 * [Shields.io](https://shields.io)
 
@@ -568,13 +678,10 @@ DB 테스트는 실행할 때마다 임시 schema를 만들고 끝나면 전부 
 
 
 <!-- MARKDOWN LINKS & IMAGES -->
-[contributors-shield]: https://img.shields.io/github/contributors/mjlee0914/my-home.svg?style=for-the-badge
-[contributors-url]: https://github.com/mjlee0914/my-home/graphs/contributors
-[issues-shield]: https://img.shields.io/github/issues/mjlee0914/my-home.svg?style=for-the-badge
-[issues-url]: https://github.com/mjlee0914/my-home/issues
-[license-shield]: https://img.shields.io/github/license/mjlee0914/my-home.svg?style=for-the-badge
-[license-url]: https://github.com/mjlee0914/my-home/blob/main/LICENSE
-[product-screenshot]: images/main.png
+[contributors-shield]: https://img.shields.io/github/contributors/eeseuju/my-home.svg?style=for-the-badge
+[contributors-url]: https://github.com/eeseuju/my-home/graphs/contributors
+[issues-shield]: https://img.shields.io/github/issues/eeseuju/my-home.svg?style=for-the-badge
+[issues-url]: https://github.com/eeseuju/my-home/issues
 [Python-badge]: https://img.shields.io/badge/Python-3776AB?style=for-the-badge&logo=python&logoColor=white
 [Python-url]: https://www.python.org/
 [LangGraph-badge]: https://img.shields.io/badge/LangGraph-1C3C3C?style=for-the-badge&logo=langchain&logoColor=white
@@ -583,7 +690,5 @@ DB 테스트는 실행할 때마다 임시 schema를 만들고 끝나면 전부 
 [Postgres-url]: https://www.postgresql.org/
 [FastAPI-badge]: https://img.shields.io/badge/FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white
 [FastAPI-url]: https://fastapi.tiangolo.com/
-[React-badge]: https://img.shields.io/badge/React-20232A?style=for-the-badge&logo=react&logoColor=61DAFB
-[React-url]: https://react.dev/
 [Three-badge]: https://img.shields.io/badge/Three.js-000000?style=for-the-badge&logo=threedotjs&logoColor=white
 [Three-url]: https://threejs.org/
