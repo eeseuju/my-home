@@ -8,6 +8,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import time
+from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel
@@ -305,6 +306,15 @@ class Desk:
             if nothing := getattr(self.runner.agents[agent], "nothing_new", None):
                 return nothing
         return words.ACCEPTED
+
+    def recommend_workout(self) -> str:
+        installation = self.installations().get("workout")
+        if installation is None:
+            return "이 글로브에 핏 글로비를 먼저 설치하고 켜 주세요."
+        self.runner.expire_approvals()
+        status, existing = self.runner.run_requested(installation)
+        workout: Any = self.runner.agents["workout"]
+        return workout.requested_says(status, existing)
 
     def _runs(self, installation: UUID) -> dict[UUID, tuple[str, list[str]]]:
         with self.db() as session:

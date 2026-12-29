@@ -18,7 +18,7 @@ import discord
 from discord import app_commands
 from discord.ext import tasks
 
-from globee.adapters.tracing import start_tracing
+from globee.adapters.tracing import decision_feedback, start_tracing
 from globee.agents import AGENTS
 from globee.bot.desk import Desk, Prompt
 from globee.core import words
@@ -368,6 +368,12 @@ def add_commands(bot: Bot) -> None:
         payload = {"kind": "text", "text": 내용}
         await run(interaction, bot.desk.submit, "calendar", payload)
 
+    @bot.tree.command(
+        name="루틴추천", description="핏 글로비에게 운동 루틴을 추천받아요"
+    )
+    async def recommend_workout(interaction: discord.Interaction) -> None:
+        await run(interaction, bot.desk.recommend_workout)
+
     @bot.tree.command(name="저녁", description="있는 재료로 저녁 메뉴를 정해요")
     async def cook(interaction: discord.Interaction) -> None:
         await run(interaction, bot.desk.submit, "fridge", {"cook": True})
@@ -469,7 +475,9 @@ def main() -> None:
     # 봇에서 부른 LLM도 남긴다. 글, 사진, 답은 보내지 않는다
     if endpoint := os.environ.get("PHOENIX_COLLECTOR_ENDPOINT"):
         start_tracing(endpoint)
-    runner = Runner(AGENTS, checkpointer=open_checkpointer())
+    runner = Runner(
+        AGENTS, checkpointer=open_checkpointer(), feedback=decision_feedback()
+    )
     desk = Desk(runner, install())
     run_bot(desk, token, int(guild), int(channel), approvers)
 
