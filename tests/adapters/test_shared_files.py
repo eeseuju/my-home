@@ -56,6 +56,25 @@ def test_drive_folder_takes_only_media(tmp_path):
     assert [p.name for p in found] == ["a.mp3"]
 
 
+def test_drive_folder_reads_every_page():
+    folder = "application/vnd.google-apps.folder"
+    google = FakeSession(
+        answer({"id": "abcdefghijk123", "name": "자료", "mimeType": folder}),
+        answer({"files": [{"id": "1", "name": "a.mp3"}], "nextPageToken": "T2"}),
+        answer({"files": [{"id": "2", "name": "b.mp3"}]}),
+    )
+    link = "https://drive.google.com/drive/folders/abcdefghijk123"
+    assert SharedFiles(lambda: google, None).names(link) == ["a.mp3", "b.mp3"]
+    assert "pageToken" not in google.calls[1][1]
+    assert google.calls[2][1]["pageToken"] == "T2"
+
+
+@pytest.mark.parametrize("name", ["CON.mp4", "nul.wav", "COM1.mp3", "aux.a.mp4"])
+def test_windows_device_names_are_changed(name):
+    assert safe_name(name) == f"_{name}"
+    assert safe_name("Conference.mp4") == "Conference.mp4"
+
+
 def test_names_without_downloading():
     google = FakeSession(
         answer({"id": "abcdefghijk123", "name": "회의.mp4"}), answer({}, 404)

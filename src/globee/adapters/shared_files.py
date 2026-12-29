@@ -30,6 +30,8 @@ TIMEOUT = 60
 MAX_BYTES = 10 * 1024**3
 CHUNK = 1024 * 1024
 MAX_HOPS = 5
+# 확장자가 붙어도 윈도우가 파일 이름으로 받지 않는 말
+_RESERVED = re.compile(r"(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]) *(\.|$)", re.I)
 _DRIVE_ID = re.compile(r"/(?:file/d|folders)/([\w-]{10,})")
 
 
@@ -91,16 +93,24 @@ class SharedFiles:
     def _drive_files(self, session: Session, link: str) -> list[dict]:
         """파일 하나, 또는 폴더 바로 안의 파일들."""
         first = self._drive_json(session, f"/{drive_id(link)}", "id,name,mimeType")
-        if first.get("mimeType") == FOLDER:
-            return self._drive_json(
+        if first.get("mimeType") != FOLDER:
+            return [first]
+        files: list[dict] = []
+        more = {}
+        while True:
+            page = self._drive_json(
                 session,
                 "",
-                "files(id,name,mimeType)",
+                "nextPageToken,files(id,name,mimeType)",
                 q=f"'{first['id']}' in parents and trashed = false",
                 pageSize=1000,
                 includeItemsFromAllDrives="true",
-            ).get("files", [])
-        return [first]
+                **more,
+            )
+            files += page.get("files", [])
+            if not page.get("nextPageToken"):
+                return files
+            more = {"pageToken": page["nextPageToken"]}
 
     def _drive_json(self, session: Session, path: str, fields: str, **more) -> dict:
         params = {"fields": fields, "supportsAllDrives": "true", **more}
@@ -202,6 +212,8 @@ def _file_name(response: Response) -> str:
 def safe_name(name: str, limit: int = 80) -> str:
     """윈도우 파일 이름으로 쓸 수 있게 고친다. 폴더를 벗어나는 글자도 여기서 없어진다."""
     cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .")
+    if _RESERVED.match(cleaned):
+        cleaned = f"_{cleaned}"
     stem, dot, end = cleaned.rpartition(".")
     if dot and len(end) <= 5:
         return f"{stem[: limit - len(end) - 1].strip(' .') or '파일'}.{end}"
