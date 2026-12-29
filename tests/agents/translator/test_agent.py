@@ -1,4 +1,4 @@
-"""메일 찾기부터 자막 txt까지. Gmail, 음성 인식, LLM만 가짜다."""
+"""메일 찾기부터 자막 파일까지. Gmail, 음성 인식, LLM만 가짜다."""
 
 import zipfile
 from contextlib import contextmanager
@@ -13,7 +13,16 @@ from globee.adapters.google_login import LoginNeeded
 from globee.adapters.speech import Heard, Turn, Word
 from globee.agents.translator import TranslatorAgent, TranslatorConfig, local
 from globee.agents.translator.models import TranslatorJob
-from globee.agents.translator.schema import TranslatedSegment, TranslationBatch
+from globee.agents.translator.schema import (
+    Checked,
+    Issue,
+    IssueBatch,
+    Pick,
+    Polished,
+    PolishedBatch,
+    TranslatedSegment,
+    TranslationBatch,
+)
 from globee.agents.translator.worker import Worker
 from globee.core.contract import PlatformContext
 from globee.core.errors import InvalidInput, LookupUnavailable, RetryableError
@@ -76,11 +85,22 @@ class FakeLLM:
 
         if self.broken:
             raise RetryableError("x")
+        sent = json.loads(text)
+        if schema is PolishedBatch:
+            now = {one["id"]: one["lines"] for one in sent["subtitles"]}
+            todo = [one["id"] for one in sent["todo"]]
+            return schema(segments=[Polished(id=i, lines=now[i]) for i in todo])
+        if schema is Checked:
+            picks = [Pick(id=one["id"], option=1) for one in sent["options"]]
+            return schema(problems=[], breaks=picks)
+        if schema is IssueBatch:
+            found = [Issue(id=s["id"], issue=s["memo"]) for s in sent["subtitles"]]
+            return schema(issues=found)
         self.calls.append(text)
         got = TranslationBatch(
             segments=[
                 TranslatedSegment(id=s["id"], text=f"옮김{s['id']}", note="이름 확인")
-                for s in json.loads(text)["segments"]
+                for s in sent["segments"]
             ]
         )
         assert check(got) is None
@@ -165,14 +185,17 @@ def test_from_mail_to_subtitle_files(world):
     job = world.job()
     assert job.status == "done", job.error
     folder = world.where()
-    when = "1\n00:00:00,000 --> 00:00:04,000\n"
-    assert {p.name for p in folder.glob("*.*")} == {"회의_원문.txt", "회의_번역.txt"}
-    assert text(folder / "회의_원문.txt") == when + "안녕하세요 반갑습니다\n"
-    assert text(folder / "회의_번역.txt") == when + "옮김1\n"  # 메모는 섞이지 않는다
-    assert "이름 확인" in text(folder / "작업자료" / "회의_번역_확인할 곳.txt")
+    when = "00:00:00,000 --> 00:00:04,000\n"
+    said = {"원문": "안녕하세요 반갑습니다\n", "번역": "옮김1\n"}
+    for kind, line in said.items():
+        marked = f"1 [❓ 이름 확인]\n{when}{line}"
+        assert text(folder / f"회의_{kind}.txt") == marked
+        # 자막 프로그램에 넣는 파일에는 이슈가 없다
+        assert text(folder / f"회의_{kind}.srt") == f"1\n{when}{line}"
+    assert len(list(folder.glob("*.*"))) == 4
 
     [card] = world.agent.questions(world.ctx)
-    assert "확인할 메모 1개" in "".join(card.lines)
+    assert "확인할 곳 1개" in "".join(card.lines)
     world.answer("seen")
     assert world.agent.questions(world.ctx) == []
     assert len(world.earned) == 1
@@ -338,10 +361,10 @@ def test_mixed_languages_ask_first(world, choice, files):
     assert world.job().status == "done", world.job().error
     assert world.speech.calls == 1  # 받아쓰기를 다시 하지 않는다
     folder = world.where()
-    assert sorted(p.name for p in folder.glob("*번역*")) == files
+    assert sorted(p.name for p in folder.glob("*번역*.txt")) == files
     assert text(folder / files[-1]) == (
         "1\n00:00:00,000 --> 00:00:04,000\n안녕하세요 반갑습니다\n"  # 이미 한국어인 말
-        "\n2\n00:00:06,000 --> 00:00:09,000\n옮김2\n"
+        "\n2 [❓ 이름 확인]\n00:00:06,000 --> 00:00:09,000\n옮김2\n"
     )
 
 

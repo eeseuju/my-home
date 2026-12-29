@@ -21,6 +21,10 @@ PAUSE = 0.7  # 초. 이보다 오래 쉬면 자막을 나눈다
 SHORT = 1.0  # 초. 이보다 짧은 문장은 다음 문장과 한 장에 둔다
 LONG = 6.0  # 초. 자막 한 장의 가장 긴 시간
 LINE: dict[Language, int] = {"ko": 20, "en": 42}  # 한 줄의 글자 수. 한 장은 두 줄까지
+# 꾸미는 말과 꾸밈받는 말이 떨어질 때만 LINE을 넘어 여기까지 쓴다
+LINE_MOST: dict[Language, int] = {"ko": 24, "en": 42}
+ISSUE_MOST = 60  # 이슈가 이보다 길면 자른다
+ALONE = 3  # 이보다 길어야 한 줄로 따로 둔다
 MIXED = 0.2  # 적게 쓴 말이 이만큼이면 어느 말로 번역할지 묻는다
 BATCH_CHARS = 3000
 BATCH_SEGMENTS = 60
@@ -161,6 +165,42 @@ def wrap(text: str) -> list[str]:
         (" ".join(words[:at]), " ".join(words[at:])) for at in range(1, len(words))
     ]
     return list(min(pairs, key=lambda pair: max(map(len, pair))))
+
+
+def tidy(lines: list[str], target: Language) -> list[str]:
+    """빈 줄을 빼고, 한 줄에 들어가는 자막은 나누지 않는다."""
+    lines = [" ".join(line.split()) for line in lines if line.strip()]
+    whole = " ".join(lines)
+    return [whole] if len(whole) <= LINE[target] else lines
+
+
+def check_lines(lines: list[str], target: Language) -> str | None:
+    """자막 한 장의 모양이 틀렸으면 그 이유."""
+    if len(lines) > 2:
+        return "두 줄까지만 쓸 수 있습니다"
+    if len(lines) == 1 and len(lines[0]) > LINE[target]:
+        return f"{LINE[target]}자가 넘으면 두 줄로 나눠야 합니다"
+    most = LINE_MOST[target]
+    if long := [len(line) for line in lines if len(line) > most]:
+        return f"한 줄은 {most}자까지인데 {max(long)}자입니다"
+    return None
+
+
+def breaks(text: str, target: Language) -> list[list[str]]:
+    """두 줄로 나눌 수 있는 모든 자리."""
+    words = text.split()
+    pairs = [
+        [" ".join(words[:at]), " ".join(words[at:])] for at in range(1, len(words))
+    ]
+    fit = [pair for pair in pairs if check_lines(pair, target) is None]
+    # "이제"처럼 짧은 말만 홀로 남는 자리는 다른 자리가 없을 때만 쓴다
+    return [pair for pair in fit if min(map(len, pair)) > ALONE] or fit
+
+
+def plain_issue(text: str) -> str:
+    """번호 옆의 대괄호 안에 한 줄로 들어가게 한다."""
+    text = " ".join(text.replace("[", "(").replace("]", ")").split())
+    return text if len(text) <= ISSUE_MOST else text[: ISSUE_MOST - 1] + "…"
 
 
 def language_of(text: str) -> Language | None:

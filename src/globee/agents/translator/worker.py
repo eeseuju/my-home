@@ -41,10 +41,13 @@ from globee.agents.translator import (
 )
 from globee.agents.translator.local import base_folder
 from globee.agents.translator.models import TranslatorJob
+from globee.agents.translator.review import review
 from globee.agents.translator.schema import (
     LANGUAGE_NAME,
     TRANSLATE,
     Language,
+    ReviewedBatch,
+    ReviewedSegment,
     Segment,
     Transcript,
     TranslatedSegment,
@@ -256,9 +259,9 @@ class Worker:
             _write(saved, transcript.model_dump_json(indent=1))
             wav.unlink()
         transcript = Transcript.model_validate_json(saved.read_text(encoding="utf-8"))
-        document = folder / f"{_label(path)}_원문.txt"
-        if not document.exists():
-            subtitles.write(document, transcript.segments)
+        name = f"{_label(path)}_원문"
+        if not (folder / f"{name}.srt").exists():
+            subtitles.write(folder / name, transcript.segments)
         return transcript
 
     # ---------- 번역 ----------
@@ -271,22 +274,30 @@ class Worker:
         transcript: Transcript,
         where: str,
     ) -> int:
-        """번역 파일을 만들고 확인할 메모 수를 돌려준다."""
+        """번역 파일을 만들고 확인할 곳의 수를 돌려준다."""
         targets = rules.targets_for(transcript, job.targets)
-        notes = 0
+        issues: dict[int, str] = {}
         for target in targets:
             self._note(job, step=f"{LANGUAGE_NAME[target]}로 번역하는 중 ({where})")
             saved = folder / WORK / f"{path.name}.{target}.json"
             translated = self._sentences(transcript.segments, target, saved)
-            notes += sum(1 for one in translated.values() if one.note)
+            self._note(job, step=f"번역문을 다듬는 중 ({where})")
+            saved = folder / WORK / f"{path.name}.{target}.검토.json"
+            reviewed = self._review(transcript.segments, translated, target, saved)
+            found = {i: one.issue for i, one in reviewed.items() if one.issue}
+            issues |= found
             tail = f"_{LANGUAGE_NAME[target]}" if len(targets) > 1 else ""
             name = f"{_label(path)}_번역{tail}"
-            subtitles.write(folder / f"{name}.txt", transcript.segments, translated)
-            # 자막에 섞이지 않게 따로 둔다
-            memo = _memo(transcript.segments, translated)
-            if memo:
-                subtitles.save(folder / WORK / f"{name}_확인할 곳.txt", memo)
-        return notes
+            subtitles.write(
+                folder / name,
+                transcript.segments,
+                {i: one.lines for i, one in reviewed.items()},
+                found,
+            )
+        subtitles.write(
+            folder / f"{_label(path)}_원문", transcript.segments, issues=issues
+        )
+        return len(issues)
 
     def _sentences(
         self, segments: list[Segment], target: Language, saved: Path
@@ -327,6 +338,33 @@ class Worker:
             _write(saved, so_far.model_dump_json(indent=1))
         return done
 
+    def _review(
+        self,
+        segments: list[Segment],
+        translated: dict[int, TranslatedSegment],
+        target: Language,
+        saved: Path,
+    ) -> dict[int, ReviewedSegment]:
+        """번역과 같은 묶음으로 다듬고, 묶음마다 저장한다."""
+        done: dict[int, ReviewedSegment] = {}
+        if saved.exists():
+            batch = ReviewedBatch.model_validate_json(saved.read_text(encoding="utf-8"))
+            done = {one.id: one for one in batch.segments}
+        todo = [s for s in segments if s.id in translated and s.id not in done]
+        if not todo:
+            return done
+        llm = self.llm()
+        llm.timeout = LLM_TIMEOUT
+        for sent in rules.batches(todo):
+            ids = range(sent[0].id - CONTEXT, sent[0].id)
+            before = [done[i].lines for i in ids if i in done]
+            noted = [one.issue for one in done.values() if one.issue]
+            got = review(llm, sent, translated, target, before, noted)
+            done |= {one.id: one for one in got}
+            so_far = ReviewedBatch(segments=list(done.values()))
+            _write(saved, so_far.model_dump_json(indent=1))
+        return done
+
     # ---------- 기록 ----------
 
     def _note(self, job: TranslatorJob, **values) -> None:
@@ -340,19 +378,6 @@ class Worker:
 
 def _line(segment: Segment) -> dict:
     return {"id": segment.id, "speaker": segment.speaker, "text": segment.text}
-
-
-def _memo(segments: list[Segment], translated: dict[int, TranslatedSegment]) -> str:
-    lines = []
-    for segment in segments:
-        done = translated.get(segment.id)
-        if done and done.note:
-            when = subtitles.timecode(segment.start)
-            lines.append(
-                f"{segment.id}번 {when}\n원문: {segment.text}\n번역: {done.text}"
-                f"\n확인: {done.note}\n"
-            )
-    return "\n".join(lines)
 
 
 def _empty_in(folder: Path) -> list[Path]:
@@ -399,7 +424,7 @@ def _summary(transcripts: list[Transcript], notes: int) -> list[str]:
     who = f"화자 {voices}명" if voices else "화자 구분 없음"
     lines = [f"파일 {len(transcripts)}개 · {length} · {who}"]
     if notes:
-        lines.append(f"확인할 메모 {notes}개 ({WORK} 폴더의 확인할 곳.txt)")
+        lines.append(f"확인할 곳 {notes}개 (txt에서 ❓를 찾아보세요)")
     return lines
 
 
