@@ -5,6 +5,7 @@
 from datetime import timedelta
 
 import pytest
+from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select, update
 
@@ -134,3 +135,21 @@ def test_missing_or_bad_key_is_a_422_not_a_500(
     assert response.status_code == 422
     assert "암호화 키" in response.text and "wrong-secret" not in response.text
     assert session.scalar(select(func.count()).select_from(DogListing)) == 0
+
+
+@pytest.mark.parametrize("key", [None, "other"])
+def test_old_raw_text_is_cleared_after_the_key_changes_or_is_gone(
+    session, runner, installation, monkeypatch, key
+):
+    _finish(runner, installation)
+    _age(session)
+    agent, ctx = runner._load(installation)
+    if key is None:
+        monkeypatch.delenv("DOG_ENCRYPTION_KEY")
+    else:
+        monkeypatch.setenv("DOG_ENCRYPTION_KEY", Fernet.generate_key().decode())
+        session.execute(update(DogListing).values(key_id="old-key"))
+
+    agent.cleanup(ctx)
+
+    assert _row(session, installation).raw_text_enc is None

@@ -400,11 +400,8 @@ class DogAgent:
         """7일 지난 원문을 비운다. 읽은 값과 판정은 남는다.
 
         답을 기다리거나 아직 처리 중인 매물, 암호화 전에 넣은 글은 건드리지 않는다.
+        지우는 데는 키가 필요 없어서, 키를 바꾸거나 없애도 옛 글이 남지 않는다.
         """
-        try:
-            key_id = Key().key_id
-        except RejectedError:  # 키가 없으면 암호화한 글도 없다
-            return
         mine = (
             Run.installation_id == DogListing.installation_id,
             Run.business_key == DogListing.business_key,
@@ -414,7 +411,6 @@ class DogAgent:
                 update(DogListing)
                 .where(
                     DogListing.installation_id == UUID(ctx.installation_id),
-                    DogListing.key_id == key_id,
                     DogListing.raw_text_enc.is_not(None),
                     DogListing.raw_saved_at < func.now() - RAW_KEPT,
                     select(Run.id).where(*_THIS_ATTEMPT).exists(),

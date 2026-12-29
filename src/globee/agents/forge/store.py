@@ -477,15 +477,16 @@ def manage(
 
 
 def purge(installation_id: str, db: DB = transaction) -> None:
-    """기한 지난 원문과 정리를 지운다. 일기(kept)와 넘긴 기록은 남긴다."""
-    key_id = Keys().key_id
+    """기한 지난 원문과 정리를 지운다. 일기(kept)와 넘긴 기록은 남긴다.
+
+    지우는 데는 키가 필요 없어서, 키를 바꾸거나 없애도 옛 글이 남지 않는다.
+    """
     installation = UUID(installation_id)
     with db() as session:
         session.execute(
             update(ForgeSubmission)
             .where(
                 ForgeSubmission.installation_id == installation,
-                ForgeSubmission.key_id == key_id,
                 ForgeSubmission.created_at < func.now() - timedelta(hours=RAW_HOURS),
             )
             .values(raw_text_enc=None)
@@ -495,7 +496,6 @@ def purge(installation_id: str, db: DB = transaction) -> None:
             update(ForgeReport)
             .where(
                 ForgeReport.installation_id == installation,
-                ForgeReport.key_id == key_id,
                 ForgeReport.move_state.in_(["asked", "moving"]),
                 ForgeReport.move_at < datetime.now(UTC) - ANSWER_WAIT,
             )
@@ -506,7 +506,6 @@ def purge(installation_id: str, db: DB = transaction) -> None:
             delete(ForgeReport)
             .where(
                 ForgeReport.installation_id == installation,
-                ForgeReport.key_id == key_id,
                 ~ForgeReport.kept,
                 ForgeReport.move_state.is_distinct_from("moved"),
                 ForgeReport.delete_after < func.now(),
