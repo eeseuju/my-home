@@ -127,11 +127,11 @@ def test_gift_is_found_by_web_search_and_marked_only_after_it_is_ready(world):
                 "reason": "겨울에 쓰기 좋아요",
                 "supplies": [],
             },
-            {  # 예산이 있는데 가격을 모르면 그렇다고 적는다
+            {  # 예산이 있는데 가격을 모르면(음수 포함) 그렇다고 적는다
                 "title": "립밤",
                 "place": "",
                 "url": "",
-                "price_won": None,
+                "price_won": -500,
                 "reason": "무난해요",
                 "supplies": [],
             },
@@ -149,6 +149,7 @@ def test_gift_is_found_by_web_search_and_marked_only_after_it_is_ready(world):
     assert "향수 세트" not in " ".join(offer.lines)
     assert "웹 검색" in offer.lines[0]
     assert "가격 미확인" in offer.lines[1] and "가격 미확인" not in offer.lines[0]
+    assert "-500" not in " ".join(offer.lines)
     world.press(offer, "1. 핸드크림")
 
     buy = world.card()

@@ -507,13 +507,14 @@ class OrganizerAgent:
             title = f.title.strip()
             if not title or title in titles:
                 continue
-            if plan.budget_won and f.price_won and f.price_won > plan.budget_won:
+            won = None if (f.price_won or 0) < 0 else f.price_won  # 음수는 모르는 값
+            if plan.budget_won and won and won > plan.budget_won:
                 continue  # 예산은 LLM 말을 믿지 않고 여기서 다시 본다
             url = rules.safe_url(f.url.strip())
             if not url and plan.kind == "gift":
                 url = rules.shop_link(title)
-            price = f" · 약 {f.price_won:,}원" if f.price_won else ""
-            if plan.budget_won and f.price_won is None:  # 예산 안인지 모른다
+            price = f" · 약 {won:,}원" if won else ""
+            if plan.budget_won and won is None:  # 예산 안인지 모른다
                 price = " · 가격 미확인"
             found.append(
                 {
