@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import sys
+from collections.abc import Mapping
 from datetime import datetime, time
 from uuid import UUID
 
@@ -18,6 +19,7 @@ import discord
 from discord import app_commands
 from discord.ext import tasks
 
+from globee.adapters.discord import channel_for
 from globee.adapters.tracing import decision_feedback, start_tracing
 from globee.agents import AGENTS
 from globee.bot.desk import Desk, Prompt
@@ -126,13 +128,15 @@ class Bot(discord.Client):
         channel: int,
         approvers: int | frozenset[int],
         chat: bool = True,
+        channels: Mapping[str, int] | None = None,
     ) -> None:
         intents = discord.Intents.none()
         # 적은 말을 읽는 권한. 개발자 화면에서 켜지 않았으면 Discord가 접속을 끊는다
         intents.guild_messages = intents.message_content = chat
         super().__init__(intents=intents)
         self.desk, self.guild_id = desk, guild
-        self.channel_id = channel
+        self.channel_id = channel  # 공용 채널
+        self.channels = dict(channels or {})  # 따로 정한 요정의 채널
         self.approvers = (
             frozenset({approvers}) if isinstance(approvers, int) else approvers
         )
@@ -142,11 +146,22 @@ class Bot(discord.Client):
         self.connected = True  # 끊겨도 is_ready()는 참으로 남아서 따로 적는다
         add_commands(self)
 
-    def allowed(self, interaction: discord.Interaction) -> bool:
-        """누른 사람은 Discord가 확인해 준 ID로 본다. 이름은 보지 않는다."""
+    def listens(self, channel: int | None) -> bool:
+        return channel == self.channel_id or channel in self.channels.values()
+
+    def allowed(
+        self, interaction: discord.Interaction, posted: int | None = None
+    ) -> bool:
+        """누른 사람은 Discord가 확인해 준 ID로 본다. 이름은 보지 않는다.
+
+        posted는 누른 카드를 올린 채널. 설정을 바꾸기 전에 올린 카드도 누를 수 있다.
+        """
         return (
             interaction.guild_id == self.guild_id
-            and interaction.channel_id == self.channel_id
+            and (
+                self.listens(interaction.channel_id)
+                or (posted is not None and interaction.channel_id == posted)
+            )
             and interaction.user.id in self.approvers
         )
 
@@ -186,34 +201,41 @@ class Bot(discord.Client):
     async def post_now(self, quiet_at: time | None = None) -> None:
         # 올렸다고 적기 전에 또 읽으면 같은 카드가 두 번 올라간다. busy와는 다른 잠금이다
         async with self.posting:
-            channel = self.get_partial_messageable(
-                self.channel_id, guild_id=self.guild_id
-            )
             try:
                 args = () if quiet_at is None else (quiet_at,)
-                for prompt in await self.call(self.desk.pending, *args):
-                    sent = await self.put(channel, prompt)
-                    # 올린 직후 꺼지면 같은 카드가 한 번 더 올라올 수 있다. 답은 한 번만 받는다
-                    await self.call(self.desk.mark_posted, prompt.id, sent)
+                prompts = await self.call(self.desk.pending, *args)
             except Exception as error:  # 한 번 실패해도 다음 차례에 다시 한다
                 log.error("카드를 올리지 못했습니다 (%s)", type(error).__name__)
+                return
+            for prompt in prompts:
+                try:  # 한 채널의 권한 문제가 다른 채널의 카드를 막지 않는다
+                    sent, channel = await self.put(prompt)
+                    # 올린 직후 꺼지면 같은 카드가 한 번 더 올라올 수 있다. 답은 한 번만 받는다
+                    await self.call(self.desk.mark_posted, prompt.id, sent, channel)
+                except Exception as error:
+                    log.error("카드를 올리지 못했습니다 (%s)", type(error).__name__)
 
-    async def put(
-        self, channel: discord.PartialMessageable, prompt: Prompt
-    ) -> int | None:
-        """고칠 글이 있으면 고치고, 없거나 못 고치면 새로 올린다. 글 ID를 돌려준다."""
+    def channel(self, channel_id: int) -> discord.PartialMessageable:
+        return self.get_partial_messageable(channel_id, guild_id=self.guild_id)
+
+    async def put(self, prompt: Prompt) -> tuple[int | None, int]:
+        """고칠 글이 있으면 고치고, 없거나 못 고치면 새로 올린다. (글 ID, 채널 ID)."""
         if prompt.message:
+            posted = prompt.channel or self.channel_id
             try:
-                await channel.get_partial_message(prompt.message).edit(
-                    content=make_text(prompt), view=None, allowed_mentions=NOBODY
+                await (
+                    self.channel(posted)
+                    .get_partial_message(prompt.message)
+                    .edit(content=make_text(prompt), view=None, allowed_mentions=NOBODY)
                 )
-                return prompt.message
+                return prompt.message, posted
             except discord.HTTPException:  # 누가 지웠을 수 있다
                 pass
-        sent = await channel.send(
+        target = self.channels.get(prompt.agent, self.channel_id)
+        sent = await self.channel(target).send(
             make_text(prompt), view=make_view(prompt), allowed_mentions=NOBODY
         )
-        return getattr(sent, "id", None)
+        return getattr(sent, "id", None), target
 
     async def tell(self, interaction: discord.Interaction, text: str) -> None:
         """본인에게만 답한다. 못 보내도 일은 이미 끝났으니 다음 처리를 이어 간다."""
@@ -253,9 +275,9 @@ class Bot(discord.Client):
         await interaction.response.send_modal(make_write_modal(agent, title, fields))
 
     async def on_message(self, message: discord.Message) -> None:
-        """정해 둔 채널에 정해 둔 사람이 적은 말. 채널 ID는 서버가 달라도 겹치지 않는다."""
+        """정해 둔 채널들에 정해 둔 사람이 적은 말. 채널 ID는 서버가 달라도 겹치지 않는다."""
         if (
-            message.channel.id != self.channel_id
+            not self.listens(message.channel.id)
             or message.author.id not in self.approvers
             or message.author.bot
             or message.webhook_id
@@ -308,12 +330,12 @@ class Bot(discord.Client):
         found = BUTTON.fullmatch(custom_id)
         if not found:
             return  # 명령어는 tree가 처리한다
-        if not self.allowed(interaction):
+        kind, prompt_id, number = found[1], UUID(found[2]), int(found[3])
+        prompt = await asyncio.to_thread(self.desk.prompt, prompt_id)
+        if not self.allowed(interaction, prompt.channel if prompt else None):
             log.warning("허가되지 않은 사람이 카드를 눌렀습니다")
             await interaction.response.send_message(words.NO_CARD, ephemeral=True)
             return
-        kind, prompt_id, number = found[1], UUID(found[2]), int(found[3])
-        prompt = await asyncio.to_thread(self.desk.prompt, prompt_id)
         if prompt is None:
             await interaction.response.send_message(words.CLOSED, ephemeral=True)
             return
@@ -479,7 +501,10 @@ def main() -> None:
         AGENTS, checkpointer=open_checkpointer(), feedback=decision_feedback()
     )
     desk = Desk(runner, install())
-    run_bot(desk, token, int(guild), int(channel), approvers)
+    default = int(channel)
+    own = {a.name: int(channel_for(a.name)) for a in AGENTS}
+    channels = {name: id_ for name, id_ in own.items() if id_ != default}
+    run_bot(desk, token, int(guild), default, approvers, channels)
 
 
 def read_ids(value: str) -> frozenset[int]:
@@ -491,13 +516,20 @@ def read_ids(value: str) -> frozenset[int]:
 
 
 def run_bot(
-    desk: Desk, token: str, guild: int, channel: int, approvers: int | frozenset[int]
+    desk: Desk,
+    token: str,
+    guild: int,
+    channel: int,
+    approvers: int | frozenset[int],
+    channels: Mapping[str, int] | None = None,
 ) -> None:
     try:
-        Bot(desk, guild, channel, approvers).run(token, log_handler=None)
+        bot = Bot(desk, guild, channel, approvers, channels=channels)
+        bot.run(token, log_handler=None)
     except discord.PrivilegedIntentsRequired:
         log.warning(
             "말로 시키기를 끄고 켭니다. Discord 개발자 화면에서 "
             "Message Content Intent를 켜면 쓸 수 있어요"
         )
-        Bot(desk, guild, channel, approvers, chat=False).run(token, log_handler=None)
+        bot = Bot(desk, guild, channel, approvers, chat=False, channels=channels)
+        bot.run(token, log_handler=None)

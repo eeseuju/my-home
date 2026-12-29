@@ -29,6 +29,7 @@ from globee.core.errors import (
 from globee.core.models import MessagePost
 from globee.core.retry import retry_read
 
+log = logging.getLogger(__name__)
 READ_TIMEOUT = 10
 WRITE_TIMEOUT = 15
 MAX_CONTENT = 2000
@@ -251,14 +252,32 @@ def _is_missing_message(response: Response) -> bool:
         return False
 
 
+def channel_for(name: str) -> str:
+    """그 요정의 채널 번호. DISCORD_CHANNEL_ID_<NAME>이 없거나 숫자가 아니면 공용 채널.
+
+    organizer는 calendar의 채널을 같이 쓰고, forge는 늘 공용 채널이다.
+    """
+    if name == "forge":
+        return os.environ.get("DISCORD_CHANNEL_ID", "")
+    name = "calendar" if name == "organizer" else name
+    own = os.environ.get(f"DISCORD_CHANNEL_ID_{name.upper()}", "")
+    if own.isdecimal() and int(own):
+        return own
+    if own:
+        log.warning(
+            "DISCORD_CHANNEL_ID_%s가 숫자가 아니라 공용 채널을 씁니다", name.upper()
+        )
+    return os.environ.get("DISCORD_CHANNEL_ID", "")
+
+
 def open_discord(name: str) -> Discord:
-    """DISCORD_BOT_TOKEN과 DISCORD_CHANNEL_ID가 있으면 봇이 그 채널에 올린다.
+    """DISCORD_BOT_TOKEN과 채널 번호(channel_for)가 있으면 봇이 그 채널에 올린다.
     없으면 name(dog, fridge...)의 DISCORD_WEBHOOK_<NAME>을 읽는다."""
     key = f"DISCORD_WEBHOOK_{name.upper()}"
     url = os.environ.get(key, "")
     webhook = Discord(Session(), url) if WEBHOOK_URL.fullmatch(url) else None
     token = os.environ.get("DISCORD_BOT_TOKEN", "")
-    channel = os.environ.get("DISCORD_CHANNEL_ID", "")
+    channel = channel_for(name)
     # .env.example의 예시 값은 없는 것으로 본다
     if (
         token != "your-bot-token"

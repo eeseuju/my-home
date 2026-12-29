@@ -6,7 +6,7 @@ Discord 라이브러리를 모른다. 그래서 봇 없이도 시험할 수 있�
 import logging
 from collections.abc import Callable
 from contextlib import AbstractContextManager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import time
 from typing import Any
 from uuid import UUID
@@ -56,6 +56,8 @@ class Prompt:
     fields: dict[str, str] = field(default_factory=dict)  # 누르면 뜨는 입력 칸
     picks: list[str] = field(default_factory=list)  # 여러 개 고르기
     message: int | None = None  # 새로 올리지 않고 고칠 Discord 글
+    agent: str = ""  # 올릴 채널을 고른다
+    channel: int | None = None  # message가 있는 채널. 없으면 공용 채널
 
 
 class Desk:
@@ -115,7 +117,7 @@ class Desk:
                 .order_by(BotPrompt.created_at)
             )
             return [
-                _prompt(row)
+                replace(_prompt(row), agent=name)
                 for row, name, config in rows
                 if now is None
                 or "message" in row.payload
@@ -123,13 +125,17 @@ class Desk:
                 or not is_quiet(self.runner.agents[name], config, now)
             ]
 
-    def mark_posted(self, prompt_id: UUID, message: int | None = None) -> None:
+    def mark_posted(
+        self, prompt_id: UUID, message: int | None = None, channel: int | None = None
+    ) -> None:
         with self.db() as session:
             row = session.get(BotPrompt, prompt_id)
             assert row is not None
             row.posted = True
             if message is not None:
-                row.payload = {**row.payload, "message": message}
+                # 채널 설정을 바꿔도 이 글을 찾아 고칠 수 있게 채널도 적는다
+                where = {"channel": channel} if channel else {}
+                row.payload = {**row.payload, "message": message, **where}
 
     def _gather(self, installation: UUID, agent: Agent) -> None:
         with self.db() as session:
@@ -202,6 +208,8 @@ class Desk:
                         kept = row.payload["lines"]
                         result["lines"] += [x for x in kept if not x.startswith("▶")]
                         result["message"] = card
+                        if "channel" in row.payload:
+                            result["channel"] = row.payload["channel"]
                     _insert(session, installation, f"result:{run.id}", result)
 
     # ---------- 답 받기 ----------
@@ -465,4 +473,5 @@ def _prompt(row: BotPrompt) -> Prompt:
         p.get("fields", {}),
         p.get("picks", []),
         p.get("message"),
+        channel=p.get("channel"),
     )
