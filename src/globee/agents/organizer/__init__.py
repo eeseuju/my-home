@@ -5,6 +5,9 @@
 - scan: 일정 종류를 나누고 첫 질문을 한다
 - pick: 후보를 추천하고 하나를 고르게 한다. 다시 추천하면 다음 회차로 새로 실행한다
 그 사이의 질문(동네, 예산, 시간, 선물 준비)은 organizer_plans.status가 단계를 기억한다.
+
+선물은 '준비 완료'나 '준비 안 하기'를 고를 때까지 끝나지 않는다. '다음에 알림 받기'를
+누르거나 답하지 않으면 멈춘 단계부터 일정 전날까지 다시 묻는다.
 """
 
 import logging
@@ -53,6 +56,7 @@ from globee.core.errors import (
     RejectedError,
     RetryableError,
 )
+from globee.core.models import Run
 from globee.core.states import RunStatus
 
 log = logging.getLogger(__name__)
@@ -61,7 +65,12 @@ DAYS = "월화수목금토일"
 MAX_ATTEMPTS = 3
 FOOD_DB = "서울 음식관광 DB"
 MAX_LISTED = 40  # LLM에 한 번에 보여 줄 관심 목록
-MAX_SEARCH_ROUND = 5  # 웹 검색은 다시 추천을 눌러도 이 회차까지만 한다
+MAX_SEARCH_ROUND = 5  # 같은 조건으로는 다시 추천을 눌러도 웹 검색을 이만큼만 한다
+READY = "준비할래요"
+OTHER_GIFT = "다른 선물 추천받기"
+NEW_TERMS = "종류와 예산 다시 적기"
+LATER = "다음에 알림 받기"
+NO_GIFT = "선물 준비 안 하기"
 WANT = {"meal": "식사 장소", "gift": "선물", "out": "외출", "home": "실내 활동"}
 SEARCH_WANT = {
     "meal": "식사 장소 (음식점)",
@@ -88,6 +97,7 @@ class OrganizerState(TypedDict, total=False):
     answer: str
     candidates: list[dict]
     choice: str
+    last_search: bool  # 이 조건으로는 웹 검색을 더 하지 않는다
 
 
 class OrganizerAgent:
@@ -134,6 +144,10 @@ class OrganizerAgent:
 
         if answer == "stop":
             self._move(plan, "stopped")
+        elif answer == "later" and plan.kind == "gift":
+            self._snooze(plan)
+        elif answer == "other" and step == "preparing":
+            self._move(plan, _reroll_to(plan), round=plan.round + 1)
         elif step == "asking" and plan.answer == "other":
             note = fields.get("note", "").strip()
             if not note:
@@ -146,7 +160,11 @@ class OrganizerAgent:
                 raise InvalidInput("빈칸 없이, 예산은 30000이나 3만처럼 적어 주세요")
             where = "area" if plan.answer == "meal" else "category"
             self._move(
-                plan, "recommending", budget_won=budget, **{where: about.strip()}
+                plan,
+                "recommending",
+                budget_won=budget,
+                terms_round=plan.round,
+                **{where: about.strip()},
             )
         elif step == "timing" and chosen is not None:
             try:
@@ -171,9 +189,21 @@ class OrganizerAgent:
         return str(plan_id)
 
     def _move(self, plan: OrganizerPlan, new: str, **values: Any) -> None:
+        if plan.kind == "gift":  # 답이 없으면 내일 다시 묻는다
+            tomorrow = self.now().date() + timedelta(days=1)
+            values = {"remind_on": tomorrow, "snoozed": False} | values
         with self.db() as session:
             if not store.move_plan(session, plan.id, plan.status, new, **values):
                 raise InvalidInput("이미 지나간 질문이에요")
+
+    def _snooze(self, plan: OrganizerPlan) -> None:
+        """단계는 그대로 두고 다시 알릴 날만 적는다."""
+        remind = rules.remind_day(self.now(), plan.target_date)
+        self._move(plan, plan.status, remind_on=remind, snoozed=True)
+
+    def _can_wait(self, target: date) -> bool:
+        """다시 알릴 날이 남았는지. 당일에는 알리지 않는다."""
+        return self.now().date() + timedelta(days=1) < target
 
     def _hand_over(
         self,
@@ -223,17 +253,22 @@ class OrganizerAgent:
     def collect(self, ctx: PlatformContext) -> list[dict]:
         mine, today = UUID(ctx.installation_id), self.now().date()
         with self.db() as session:
-            waiting = store.list_plans(session, mine, today, "recommending")
-            keys = {p.id: f"pick:{p.id}:{p.round}" for p in waiting}
-            runs = core_store.latest_runs(session, mine, list(keys.values()))
-            for plan in list(waiting):  # 추천에서 그만두면 계획도 끝낸다
-                run = runs.get(keys[plan.id])
+            waiting = store.list_plans(session, mine, today, "deciding", "recommending")
+            planned = [(plan, _plan_item(plan)) for plan in waiting]
+            runs = core_store.latest_runs(
+                session, mine, [self.business_key(item) for _, item in planned]
+            )
+            items: list[dict] = []
+            gifts: list[dict] = []
+            for plan, item in planned:
+                run = runs.get(self.business_key(item))
                 if run is not None and run.status == RunStatus.REJECTED:
-                    store.move_plan(session, plan.id, "recommending", "stopped")
-                    waiting.remove(plan)
-        items: list[dict] = [
-            {"stage": "pick", "plan_id": str(p.id), "round": p.round} for p in waiting
-        ]
+                    # 준비하지 않거나 추천에서 그만두면 계획도 끝낸다
+                    store.move_plan(session, plan.id, plan.status, "stopped")
+                elif plan.kind != "gift" or run is None:
+                    items.append(item)
+                elif _ask_again(plan, run, today):
+                    gifts.append({**item, "attempt": run.attempt + 1, "again": True})
         try:
             items += self._scan(ctx, mine, today)
         except LookupUnavailable as error:  # 고르던 계획은 캘린더 없이도 이어 간다
@@ -243,7 +278,7 @@ class OrganizerAgent:
             runs = core_store.latest_runs(
                 session, mine, [self.business_key(item) for item in items]
             )
-        ready = []
+        ready = gifts
         for item in items:
             last = runs.get(self.business_key(item))
             if last is None:
@@ -299,16 +334,69 @@ class OrganizerAgent:
             if event is None or not event.title.strip():
                 return {"kind": "", "event_title": ""}
             sorted_ = self.llm().extract(SORT_EVENT, event.title[:200], EventKind)
-            kind = {"friend": "friend", "anniversary": "gift", "other": ""}
-            return {"kind": kind[sorted_.kind], "event_title": event.title[:150]}
+            kinds = {"friend": "friend", "anniversary": "gift", "other": ""}
+            kind, title = kinds[sorted_.kind], event.title[:150]
+            if kind == "gift":
+                # 묻기 전에 적어 둔다. 그래야 답이 없어도 내일 다시 묻는다
+                item = state["item"]
+                with self.db() as session:
+                    store.open_plan(
+                        session,
+                        mine,
+                        item["source_key"],
+                        kind=kind,
+                        calendar_event_id=event_id,
+                        event_title=title,
+                        target_date=date.fromisoformat(item["date"]),
+                        answer="gift",
+                        status="deciding",
+                        remind_on=self.now().date() + timedelta(days=1),
+                    )
+            return {"kind": kind, "event_title": title}
+
+        def resume(state: OrganizerState) -> dict:
+            """알릴 날이 된 선물. 그 사이 일정이 없어졌거나 옮겨졌으면 끝낸다."""
+            plan = find(state)
+            event = self.calendar().event(plan.calendar_event_id or "")
+            if (
+                event is None
+                or event.start.astimezone(SEOUL).date() != plan.target_date
+            ):
+                self._move(plan, "stopped")
+                return {"kind": ""}
+            return {"kind": plan.kind, "event_title": plan.event_title}
+
+        def find(state: OrganizerState) -> OrganizerPlan:
+            item = state["item"]
+            with self.db() as session:
+                plan = (
+                    store.find_plan(session, mine, item["source_key"])
+                    if item["stage"] == "scan"
+                    else store.get_plan(session, mine, UUID(item["plan_id"]))
+                )
+            if plan is None or plan.status not in ("deciding", "recommending"):
+                raise RejectedError("없거나 이미 지나간 계획입니다")
+            return plan
+
+        def snooze(state: OrganizerState) -> dict:
+            self._snooze(find(state))
+            return {}
 
         def ask_first(state: OrganizerState) -> dict:
             choice = ctx.request_approval(self.approval_card(state))
             answers = FIRST.get(state["kind"])
-            return {"answer": answers[choice or ""] if answers else "gift"}
+            return {
+                "answer": answers[choice or ""] if answers else "gift",
+                "choice": choice or "",
+            }
 
         def open_plan(state: OrganizerState) -> dict:
             item = state["item"]
+            with self.db() as session:
+                waiting = store.find_plan(session, mine, item["source_key"])
+            if waiting is not None and waiting.status == "deciding":
+                self._move(waiting, "asking")  # 선물은 classify가 적어 두었다
+                return {}
             with self.db() as session:
                 store.open_plan(
                     session,
@@ -332,35 +420,36 @@ class OrganizerAgent:
                     raise RejectedError("없는 계획입니다")
                 before = store.seen(session, plan_id)
             titles = {c.title for c in before if c.round < round_}
+            last = _last_search(plan, round_)
+            shown = {
+                "kind": plan.kind,
+                "event_title": plan.event_title,
+                "answer": plan.answer,
+                "last_search": last,
+            }
+            # 이 회차에 이미 찾은 것이 있으면 그대로 다시 보여 준다. 새로 찾으면
+            # 저장된 것과 화면이 달라져 고르지 않은 것이 남는다
+            if again := [c for c in before if c.round == round_]:
+                return {**shown, "candidates": [_shown(c) for c in again]}
             # 모임 식사와 빈 주말은 시트가 첫 필터다. 선물은 시트를 보지 않는다
             found = [] if plan.kind == "gift" else self._from_sheet(ctx, plan, titles)
             if not found and plan.answer == "meal":  # 웹 검색 전에 음식관광 DB
                 found = self._nearby(plan, titles)
-            if not found and round_ <= MAX_SEARCH_ROUND:
+            if not found and round_ - plan.terms_round < MAX_SEARCH_ROUND:
                 found = self._search(plan, titles)
             with self.db() as session:
                 store.save_candidates(session, plan_id, round_, found)
-            shown = [{k: v for k, v in c.items() if k != "interest_id"} for c in found]
-            return {
-                "kind": plan.kind,
-                "event_title": plan.event_title,
-                "answer": plan.answer,
-                "candidates": shown,
-            }
+            candidates = [
+                {k: v for k, v in c.items() if k != "interest_id"} for c in found
+            ]
+            return {**shown, "candidates": candidates}
 
         def choose(state: OrganizerState) -> dict:
             return {"choice": ctx.request_approval(self.approval_card(state)) or REROLL}
 
         def next_round(state: OrganizerState) -> dict:
-            item = state["item"]
-            with self.db() as session:
-                store.move_plan(
-                    session,
-                    UUID(item["plan_id"]),
-                    "recommending",
-                    "recommending",
-                    round=item["round"] + 1,
-                )
+            new = "asking" if state["choice"] == NEW_TERMS else "recommending"
+            self._move(find(state), new, round=state["item"]["round"] + 1)
             return {}
 
         def keep(state: OrganizerState) -> dict:
@@ -381,7 +470,9 @@ class OrganizerAgent:
 
         graph = StateGraph(OrganizerState)
         graph.add_node("classify", classify)
+        graph.add_node("resume", resume)
         graph.add_node("ask_first", ask_first)
+        graph.add_node("snooze", snooze)
         graph.add_node("open_plan", open_plan)
         graph.add_node("recommend", recommend)
         graph.add_node("choose", choose)
@@ -389,22 +480,50 @@ class OrganizerAgent:
         graph.add_node("keep", keep)
         graph.add_conditional_edges(
             START,
-            lambda state: "classify" if state["item"]["stage"] == "scan" else "pick",
-            {"classify": "classify", "pick": "recommend"},
+            lambda state: (
+                "resume"
+                if state["item"].get("again")
+                else "classify"
+                if state["item"]["stage"] == "scan"
+                else "recommend"
+            ),
+            ["resume", "classify", "recommend"],
+        )
+        graph.add_conditional_edges(
+            "resume",
+            lambda state: (
+                END
+                if not state["kind"]
+                else "ask_first"
+                if state["item"]["stage"] == "scan"
+                else "recommend"
+            ),
+            ["ask_first", "recommend", END],
         )
         graph.add_conditional_edges(
             "classify",
             lambda state: "ask" if state["kind"] else "none",
             {"ask": "ask_first", "none": END},
         )
-        graph.add_edge("ask_first", "open_plan")
+        graph.add_conditional_edges(
+            "ask_first",
+            lambda state: "snooze" if state["choice"] == LATER else "open_plan",
+            ["snooze", "open_plan"],
+        )
         graph.add_edge("open_plan", END)
         graph.add_edge("recommend", "choose")
         graph.add_conditional_edges(
             "choose",
-            lambda state: "next_round" if state["choice"] == REROLL else "keep",
-            ["next_round", "keep"],
+            lambda state: (
+                "next_round"
+                if state["choice"] in (REROLL, OTHER_GIFT, NEW_TERMS)
+                else "snooze"
+                if state["choice"] == LATER
+                else "keep"
+            ),
+            ["next_round", "snooze", "keep"],
         )
+        graph.add_edge("snooze", END)
         graph.add_edge("next_round", END)
         graph.add_edge("keep", END)
         return graph
@@ -558,6 +677,22 @@ class OrganizerAgent:
         if state["item"]["stage"] == "scan":
             return self._first_card(state)
         found = state["candidates"]
+        gift = state["kind"] == "gift"
+        if gift:
+            # 이 조건으로 더 찾지 않으면 종류와 예산을 새로 받는다
+            more = [] if state.get("last_search") else [OTHER_GIFT]
+            if not found or not more:
+                more.append(NEW_TERMS)
+            more += self._later(state)
+        if gift and not found:
+            return ApprovalCard(
+                title=f"🎁 어울리는 선물을 찾지 못했어요 · {state['event_title']}",
+                summary=["웹에서 종류와 예산에 맞는 선물을 찾지 못했어요"],
+                planned=["다시 찾거나, 종류와 예산을 바꿀 수 있어요"],
+                approve_label="고르기",
+                reject_label=NO_GIFT,
+                choices=more,
+            )
         if not found:
             return ApprovalCard(
                 title="어울리는 것을 찾지 못했어요",
@@ -579,10 +714,15 @@ class OrganizerAgent:
             summary=lines,
             planned=["고르면 다음 단계로 가요. 캘린더는 아직 바뀌지 않아요"],
             approve_label="고르기",
-            reject_label="이번엔 그만할래요",
+            reject_label=NO_GIFT if gift else "이번엔 그만할래요",
             choices=[f"{n}. {c['title']}"[:75] for n, c in enumerate(found, start=1)]
-            + [REROLL],
+            + (more if gift else [REROLL]),
         )
+
+    def _later(self, state: OrganizerState) -> list[str]:
+        """전날에는 다시 알릴 날이 없어 미루는 버튼을 빼고 보여 준다."""
+        day = state["item"].get("date")
+        return [LATER] if day and self._can_wait(date.fromisoformat(day)) else []
 
     def _first_card(self, state: OrganizerState) -> ApprovalCard:
         day = f"{date.fromisoformat(state['item']['date']):%m월 %d일}"
@@ -592,8 +732,9 @@ class OrganizerAgent:
                 title=f"🎁 {day} {state['event_title']}",
                 summary=["선물을 준비할까요?"],
                 planned=planned,
-                approve_label="네, 준비할래요",
-                reject_label="아니요",
+                approve_label="고르기",
+                reject_label=NO_GIFT,
+                choices=[READY, *self._later(state)],
             )
         friend = state["kind"] == "friend"
         return ApprovalCard(
@@ -616,11 +757,20 @@ class OrganizerAgent:
             )
             for plan in plans:
                 chosen = store.selected(session, plan.id)
-                found.append(_question(plan, chosen))
+                if plan.kind != "gift":
+                    found.append(_question(plan, chosen))
+                    continue
+                day = rules.asked_day(
+                    self.now(), _remind_on(plan), plan.target_date, plan.snoozed
+                )
+                if day is not None:  # 미뤄 둔 것은 알릴 날까지 묻지 않는다
+                    later = self._can_wait(plan.target_date)
+                    found.append(_gift_question(plan, chosen, day, later))
         return found
 
     def overview(self, ctx: PlatformContext) -> list[str]:
         words = {
+            "deciding": "선물을 준비할지 답을 기다려요",
             "asking": "답을 기다려요",
             "recommending": "추천하는 중",
             "timing": "시간을 정해 주세요",
@@ -631,13 +781,72 @@ class OrganizerAgent:
             plans = store.list_plans(
                 session, UUID(ctx.installation_id), self.now().date(), *words
             )
+            said = {}
+            for p in plans:
+                if p.snoozed and p.remind_on and p.remind_on > self.now().date():
+                    said[p.id] = f"{p.remind_on:%m/%d}에 다시 알려 드려요"
             return [
-                f"{p.target_date:%m/%d} {p.event_title or '빈 주말'}: {words[p.status]}"
+                f"{p.target_date:%m/%d} {p.event_title or '빈 주말'}:"
+                f" {said.get(p.id, words[p.status])}"
                 for p in plans
             ] or ["챙기고 있는 계획이 없어요"]
 
     def actions(self, ctx: PlatformContext) -> dict[str, Action]:
         return {}  # 외부에 직접 쓰지 않는다
+
+
+def _plan_item(plan: OrganizerPlan) -> dict:
+    """진행 중인 계획을 실행할 대상으로 바꾼다."""
+    if plan.status == "deciding":
+        return _item(plan.source_key, plan.target_date, plan.calendar_event_id)
+    return {
+        "stage": "pick",
+        "plan_id": str(plan.id),
+        "round": plan.round,
+        "date": plan.target_date.isoformat(),
+    }
+
+
+def _remind_on(plan: OrganizerPlan) -> date:
+    """다시 물을 날. 이 칸이 생기기 전의 계획은 만든 다음 날로 본다."""
+    return plan.remind_on or plan.created_at.astimezone(SEOUL).date() + timedelta(1)
+
+
+def _ask_again(plan: OrganizerPlan, run: Run, today: date) -> bool:
+    """멈춘 선물 카드를 오늘 다시 올릴지. 하루 한 번, 일정 전날까지만 묻는다."""
+    if today >= plan.target_date:
+        return False
+    if run.status in (RunStatus.EXPIRED, RunStatus.FAILED):  # 답이 없었거나 고장
+        return run.created_at.astimezone(SEOUL).date() < today
+    # 미루면 실행은 성공으로 끝나고 계획은 그 단계에 남는다
+    return run.status == RunStatus.SUCCEEDED and _remind_on(plan) <= today
+
+
+def _last_search(plan: OrganizerPlan, round_: int) -> bool:
+    return round_ - plan.terms_round >= MAX_SEARCH_ROUND - 1
+
+
+def _reroll_to(plan: OrganizerPlan) -> str:
+    """다른 선물을 찾을 단계. 이 조건으로 다 찾아봤으면 조건부터 다시 묻는다."""
+    return "asking" if _last_search(plan, plan.round) else "recommending"
+
+
+def _shown(candidate) -> dict:
+    names = ("title", "place", "url", "supplies", "reason")
+    return {name: getattr(candidate, name) for name in names}
+
+
+def _gift_question(plan: OrganizerPlan, chosen, day: date, later: bool) -> Question:
+    """선물 질문. 회차와 날이 바뀌면 새 카드로 올라온다."""
+    question = _question(plan, chosen)
+    question.id += f":{plan.round}-{day}"
+    options = {}
+    if plan.status == "preparing":
+        options = {"ready": "선물 준비 완료", "other": OTHER_GIFT}
+    if later:
+        options["later"] = LATER
+    question.options = {**options, "stop": NO_GIFT}
+    return question
 
 
 def _question(plan: OrganizerPlan, chosen) -> Question:
@@ -672,7 +881,8 @@ def _question(plan: OrganizerPlan, chosen) -> Question:
 
 def _read_question(value: Any) -> tuple[UUID, str]:
     try:
-        kind, plan_id, step = value.split(":")
+        # 선물 질문은 뒤에 회차와 날이 더 붙는다
+        kind, plan_id, step = value.split(":")[:3]
         if kind != "plan":
             raise ValueError
         return UUID(plan_id), step

@@ -76,10 +76,11 @@ class OrganizerPlan(Base):
         CheckConstraint("kind in ('friend', 'gift', 'weekend')"),
         CheckConstraint("budget_won >= 0"),
         CheckConstraint(
-            "status in ('asking', 'recommending', 'timing', 'preparing',"
-            " 'handed', 'stopped')"
+            "status in ('deciding', 'asking', 'recommending', 'timing',"
+            " 'preparing', 'handed', 'stopped')"
         ),
         CheckConstraint("round >= 1"),
+        CheckConstraint("terms_round >= 1"),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, server_default=NEW_ID)
@@ -95,6 +96,9 @@ class OrganizerPlan(Base):
     budget_won: Mapped[int | None]
     status: Mapped[str]
     round: Mapped[int] = mapped_column(server_default=text("1"))
+    remind_on: Mapped[date | None]
+    snoozed: Mapped[bool] = mapped_column(server_default=text("false"))
+    terms_round: Mapped[int] = mapped_column(server_default=text("1"))
     created_at: Mapped[datetime] = mapped_column(server_default=NOW)
 
 
