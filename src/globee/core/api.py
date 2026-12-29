@@ -1,6 +1,7 @@
 """웹이 부르는 API. 누구인지는 auth.py가, 그 사람의 글로브인지는 여기서 확인한다."""
 
 import logging
+import os
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -16,15 +17,26 @@ from fastapi.security import (
     HTTPBearer,
     OAuth2AuthorizationCodeBearer,
 )
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    StringConstraints,
+    model_validator,
+)
 from sqlalchemy.exc import DataError
 
-from globee.core import store
+from globee.core import settings, store, words
 from globee.core.affinity import MAX_SCORE
 from globee.core.auth import CheckToken, LoginUnavailable
 from globee.core.chat import MAX_CHAT, SEVERAL, Choice, choose
+from globee.core.connections import in_globe
+from globee.core.contract import AgentConfig
 from globee.core.errors import InvalidInput
-from globee.core.models import AgentInstallation, Memo, Run
+from globee.core.models import AgentInstallation, Memo, Run, Workspace
+from globee.core.quota import QuotaExceeded
 from globee.core.runner import (
     AlreadyDecided,
     NotRetryable,
@@ -40,7 +52,15 @@ from globee.core.states import RunStatus
 
 log = logging.getLogger(__name__)
 MAX_MEMOS = 60  # 화면이 한 판에 보여 주는 수
+MAX_GUEST_ENTRIES = 100  # 글로브 하나의 방명록
+MAX_PER_GUEST = 5  # 한 사람이 한 글로브에 남기는 수
 Scope = Literal["team", "mine"]  # 팀 메모, 나의 메모
+
+
+def _is_admin(user: str) -> bool:
+    """ADMIN_IDS에 적힌 로그인 사용자 ID. 비어 있으면 관리자가 없다."""
+    listed = os.environ.get("ADMIN_IDS", "").split(",")
+    return user in {one.strip() for one in listed if one.strip()}
 
 
 class ApiError(Exception):
@@ -75,6 +95,38 @@ class AgentChange(BaseModel):
     config: dict = Field(default_factory=dict)  # 바꿀 칸만
 
 
+class AffinityDefaults(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # 다섯 칸을 함께 보낸다
+
+    affinity_points: StrictInt
+    affinity_first_day: StrictInt
+    affinity_first_loss: StrictInt
+    affinity_second_day: StrictInt
+    affinity_second_loss: StrictInt
+
+    @model_validator(mode="after")
+    def _same_limits_as_agents(self) -> "AffinityDefaults":
+        AgentConfig(**dict(self))
+        return self
+
+
+class SettingsChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # 보낸 것만 바꾼다
+
+    auto_create_globe: StrictBool | None = None
+    daily_llm_limit: (
+        Annotated[StrictInt, Field(ge=0, le=settings.MAX_DAILY_LLM_LIMIT)] | None
+    ) = None
+    starter_agents: Annotated[list[str], Field(min_length=1)] | None = None
+    affinity: AffinityDefaults | None = None
+    words: dict[str, str | None] | None = None  # null이면 기본 글로
+    # OpenAI 모델 이름 모양만 본다. 빈 글이면 .env의 값으로 돌아간다
+    llm_model: (
+        Annotated[str, StringConstraints(pattern=r"^([a-z][A-Za-z0-9._:-]{1,63})?$")]
+        | None
+    ) = None
+
+
 class NewMemo(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -91,6 +143,20 @@ class ChatText(BaseModel):
     text: Annotated[
         str,
         StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_CHAT),
+    ]
+
+
+class Visiting(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    visitable: StrictBool
+
+
+class NewGuestEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # 남긴 사람은 본문으로 받지 않는다
+
+    text: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
     ]
 
 
@@ -123,11 +189,16 @@ def create_app(
     runner: Runner,
     check_token: CheckToken,
     login_url: str | None = None,
+    starter: tuple[str, ...] = (),
+    auto_create: bool = False,
+    first: tuple[str, ...] = (),
     llm: Callable[[], Any] | None = None,
 ) -> FastAPI:
     """login_url은 Keycloak realm 주소. /docs의 로그인 화면에만 쓴다.
 
-    llm은 말로 시키기에 쓸 LLM을 여는 함수. 없으면 그 주소는 503이다.
+    starter는 새 글로브에 깔 수 있는 요정. auto_create는 글로브가 없는 계정에 만들어 줄지의
+    기본값이고, 관리자가 화면에서 바꾸면 그 값을 쓴다. first는 관리자가 고르기 전에 새 글로브에
+    까는 요정. 비우면 starter 전부다. llm은 말로 시키기에 쓸 LLM을 여는 함수. 없으면 그 주소는 503이다.
     """
 
     @asynccontextmanager
@@ -164,6 +235,34 @@ def create_app(
 
     User = Annotated[str, Depends(current_user)]
 
+    def current_admin(me: User) -> str:
+        if not _is_admin(me):
+            raise ApiError(403, "FORBIDDEN", "관리자만 볼 수 있어요")
+        return me
+
+    Admin = Annotated[str, Depends(current_admin)]
+
+    # 관리자 주소는 설정 말고는 읽기만 한다. 글, 카드, 설정값, 키, 연결 값은 내보내지 않는다
+    @app.get("/admin/me")
+    def admin_me(me: User) -> dict[str, bool]:
+        return {"admin": _is_admin(me)}
+
+    @app.get("/admin/workspaces")
+    def admin_globes(me: Admin) -> list[dict]:
+        with runner.db() as session:
+            return store.list_all_globes(session)
+
+    @app.get("/admin/runs/counts")
+    def admin_counts(me: Admin) -> dict[str, int]:
+        with runner.db() as session:
+            found = store.count_runs_by_status(session)
+        return {status: found.get(status, 0) for status in RunStatus}
+
+    @app.get("/admin/runs/failed")
+    def admin_failed(me: Admin) -> list[dict]:
+        with runner.db() as session:
+            return store.list_failed_runs(session)
+
     def check_globe(session, ws: UUID, owner: str) -> None:
         globe = store.get_globe(session, ws)
         if globe is None:
@@ -186,12 +285,87 @@ def create_app(
     @app.get("/workspaces")
     def globes(me: User) -> list[dict]:
         with runner.db() as session:
-            return store.list_globes(session, me)
+            found = store.list_globes(session, me)
+            if (
+                not found
+                and starter
+                and settings.value(session, settings.AUTO_CREATE_GLOBE, auto_create)
+            ):
+                store.create_first_globe(session, me, chosen_starter(session))
+                found = store.list_globes(session, me)
+            return found
 
     @app.post("/workspaces", status_code=201)
     def create_globe(body: NewGlobe, me: User) -> dict:
         with runner.db() as session:
             return {"id": store.create_globe(session, me, body.name), "name": body.name}
+
+    first_agents = [name for name in first if name in starter] or list(starter)
+
+    def chosen_starter(session) -> tuple[str, ...]:
+        chosen = settings.value(session, settings.STARTER_AGENTS, first_agents)
+        # 고른 뒤에 키가 없어져 못 까는 요정은 뺀다
+        return tuple(name for name in chosen if name in starter) or starter
+
+    def show_settings(session) -> dict:
+        defaults = {
+            settings.AUTO_CREATE_GLOBE: auto_create,
+            settings.DAILY_LLM_LIMIT: settings.DEFAULT_DAILY_LLM_LIMIT,
+            settings.STARTER_AGENTS: first_agents,
+            settings.AFFINITY: AgentConfig().model_dump(
+                include=set(AffinityDefaults.model_fields)
+            ),
+            settings.WORDS: {},
+            settings.LLM_MODEL: os.environ.get("LLM_MODEL", ""),
+        }
+        shown = {}
+        for name, default in defaults.items():
+            last = settings.latest(session, name)
+            shown[name] = {
+                "value": default if last is None else last.value,
+                "default": default,
+                "changed_by": last and last.changed_by,
+                "changed_at": last and last.changed_at,
+            }
+        shown[settings.STARTER_AGENTS]["value"] = list(chosen_starter(session))
+        shown[settings.STARTER_AGENTS]["choices"] = list(starter)
+        shown[settings.WORDS]["default"] = words.DEFAULTS
+        shown[settings.LLM_MODEL]["value"] = (
+            shown[settings.LLM_MODEL]["value"] or defaults[settings.LLM_MODEL]
+        )
+        return shown
+
+    @app.get("/admin/settings")
+    def admin_settings(me: Admin) -> dict:
+        with runner.db() as session:
+            return show_settings(session)
+
+    @app.patch("/admin/settings")
+    def change_settings(body: SettingsChange, me: Admin) -> dict:
+        new = body.model_dump(exclude_none=True)
+        if not set(new.get(settings.STARTER_AGENTS, [])) <= set(starter):
+            raise InvalidInput("깔 수 없는 요정이 있어요")
+        if settings.STARTER_AGENTS in new:
+            new[settings.STARTER_AGENTS] = list(
+                dict.fromkeys(new[settings.STARTER_AGENTS])
+            )
+        with runner.db() as session:
+            if settings.WORDS in new:
+                merged = settings.value(session, settings.WORDS, {})
+                for key, text in (body.words or {}).items():
+                    if key not in words.DEFAULTS:
+                        raise InvalidInput(f"없는 문구예요: {key}")
+                    if text is None:
+                        merged = {k: v for k, v in merged.items() if k != key}
+                        continue
+                    try:
+                        merged = {**merged, key: words.check(key, text)}
+                    except ValueError as error:
+                        raise InvalidInput(str(error)) from None
+                new[settings.WORDS] = merged
+            for name, value in new.items():
+                settings.change(session, name, value, me)
+            return show_settings(session)
 
     def find_installation(ws: UUID, name: str, owner: str) -> AgentInstallation:
         with runner.db() as session:
@@ -207,6 +381,9 @@ def create_app(
         if agent:
             try:  # 직접 정하지 않은 칸은 기본값으로 채워 보여 준다
                 config = check_config(agent, config).model_dump(mode="json")
+                rule = runner.affinity_rule(row)  # 관리자 기본값까지 반영한 값
+                shared = rule.model_dump(include=set(AffinityDefaults.model_fields))
+                config |= {k: v for k, v in shared.items() if k in config}
             except InvalidInput:  # 꼭 필요한 설정을 아직 안 넣었다
                 pass
         return {
@@ -363,7 +540,11 @@ def create_app(
         if llm is None:
             raise unavailable
         try:
-            choice = choose(runner.agents, rows, body.text, llm)
+            # 글로브 안에서 불러야 관리자가 고른 모델과 하루 AI 횟수가 적용된다
+            with in_globe(runner.db, ws):
+                choice = choose(runner.agents, rows, body.text, llm)
+        except QuotaExceeded:  # 다 썼다는 말은 그대로 알려 준다
+            raise
         except Exception as error:  # 오류 문구에는 적은 말이 섞일 수 있어 종류만 남긴다
             log.error("말 알아듣기 실패 (%s)", type(error).__name__)
             raise unavailable from None
@@ -381,6 +562,15 @@ def create_app(
         found = {"existing": existing} if existing else {}
         return answer | {"status": "accepted", "accepted_id": accepted_id} | found
 
+    @app.post("/workspaces/{ws}/agents/workout/recommend")
+    def recommend_workout(ws: UUID, me: User) -> dict:
+        installation = find_installation(ws, "workout", me)
+        runner.expire_approvals()  # 지난 카드가 닫혀야 다시 물을 수 있다
+        status, existing = runner.run_requested(installation.id)
+        workout: Any = runner.agents["workout"]
+        says = workout.requested_says(status, existing, web=True)
+        return {"status": status, "existing": existing, "message": says}
+
     @app.get("/workspaces/{ws}/runs")
     def runs(
         ws: UUID, me: User, status: RunStatus | None = None, agent: str | None = None
@@ -394,6 +584,62 @@ def create_app(
         with runner.db() as session:
             check_globe(session, ws, me)
             return store.count_records(session, ws)
+
+    @app.get("/workspaces/{ws}/visiting")
+    def visiting(ws: UUID, me: User) -> dict[str, bool]:
+        with runner.db() as session:
+            check_globe(session, ws, me)
+            return {"visitable": store.is_visitable(session, ws)}
+
+    @app.put("/workspaces/{ws}/visiting")
+    def set_visiting(ws: UUID, body: Visiting, me: User) -> dict[str, bool]:
+        with runner.db() as session:
+            check_globe(session, ws, me)
+            store.set_visitable(session, ws, body.visitable)
+        return {"visitable": body.visitable}
+
+    def open_globe(session, ws: UUID) -> Workspace:
+        """방문을 받는 글로브. 없는 것과 닫은 것은 구별되지 않게 답한다."""
+        globe = store.get_globe(session, ws)
+        if globe is None or not store.is_visitable(session, ws):
+            raise ApiError(404, "NOT_FOUND", "방문할 수 없는 글로브예요")
+        return globe
+
+    # 방문자에게는 겉모습(이름, 켜 둔 요정)만 준다. 방명록도 읽지 못한다
+    @app.get("/visit/{ws}")
+    def visit(ws: UUID, me: User) -> dict:
+        with runner.db() as session:
+            globe = open_globe(session, ws)
+            rows = store.list_installations(session, ws)
+            return {
+                "name": globe.name,
+                "fairies": [row.agent for row in rows if row.enabled],
+            }
+
+    @app.post("/visit/{ws}/guestbook", status_code=201)
+    def sign_guestbook(ws: UUID, body: NewGuestEntry, me: User) -> dict:
+        with runner.db() as session:
+            if open_globe(session, ws).owner_user_id == me:
+                raise ApiError(403, "FORBIDDEN", "내 글로브에는 남기지 않아요")
+            entry = store.add_guest_entry(
+                session, ws, me, body.text, MAX_GUEST_ENTRIES, MAX_PER_GUEST
+            )
+        if entry is None:
+            raise ApiError(409, "GUESTBOOK_FULL", "방명록을 더 남길 수 없어요")
+        return {"id": entry}
+
+    @app.get("/workspaces/{ws}/guestbook")
+    def guestbook(ws: UUID, me: User) -> list[dict]:
+        with runner.db() as session:
+            check_globe(session, ws, me)
+            return store.list_guest_entries(session, ws)
+
+    @app.delete("/workspaces/{ws}/guestbook/{entry_id}", status_code=204)
+    def delete_guest_entry(ws: UUID, entry_id: UUID, me: User) -> None:
+        with runner.db() as session:
+            check_globe(session, ws, me)
+            if not store.delete_guest_entry(session, ws, entry_id):
+                raise ApiError(404, "NOT_FOUND", "없는 방명록이에요")
 
     @app.get("/workspaces/{ws}/memos")
     def memos(ws: UUID, me: User, scope: Scope = "team") -> list[dict]:

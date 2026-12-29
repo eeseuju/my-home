@@ -360,7 +360,9 @@ Discord 봇(질문과 승인 버튼)은 `uv run --env-file .env python -m globee
 
 봇의 `/매물`(방문 시각은 선택)과 `/일기`는 바로 입력 창을 열어, 적은 글이 채널에 남지 않습니다. `/시세`는 동 이름과 집 종류로 최근 실거래를 본인에게만 보여 주며 매물 판정에는 쓰지 않습니다. 탐지견은 API 서버가 켜져 있어야 실행됩니다. 제련소는 `FORGE_ENCRYPTION_KEY`가 있을 때만 봇 글로브에 설치됩니다.
 
-`DISCORD_CHANNEL_ID` 채널에서는 `@` 없이 말로도 시킬 수 있습니다(일정 넣기, 영수증 글 적기, 저녁 메뉴, 매물 글 검사). Discord 개발자 화면의 Bot → **Message Content Intent**를 켜야 하고, 켜지 않으면 이 기능만 빼고 켜집니다. `DISCORD_APPROVER_ID`에 적힌 사람의 글만 받습니다. 개발 중에는 ID를 쉼표로 여러 개 적을 수 있고, 적힌 사람은 모두 같은 자료(주인의 일정, 할 일, 기록)를 보고 승인합니다. **그 채널에 적은 글은 모두 어느 일인지 고르기 위해 OpenAI로 보내니, 일기처럼 남기면 안 되는 글은 적지 마세요.** 긴 매물 글은 `/쓰기`, 영수증 사진은 `/영수증`을 씁니다.
+요정마다 채널을 나누려면 `DISCORD_CHANNEL_ID_<요정 이름 대문자>`(`DOG`, `FRIDGE`, `CALENDAR`, `WORKOUT`)를 더 적습니다. 모임(`organizer`)은 `CALENDAR` 채널을 같이 쓰고, 제련소(`forge`)는 늘 `DISCORD_CHANNEL_ID`를 씁니다. 그 요정의 카드, 알림, 결과 글이 그 채널로 가고, 없는 요정은 `DISCORD_CHANNEL_ID`를 씁니다. 명령, 버튼, 말로 시키기는 적은 채널 어디서나 되고(어느 채널에서 시켜도 카드는 그 요정의 채널에 올라옵니다), 봇에게 채널마다 위의 권한을 줘야 합니다. 이미 올린 글은 올렸던 채널에서 확인, 수정, 삭제합니다. `.env`를 바꾼 뒤에는 서버와 봇을 다시 켭니다.
+
+`DISCORD_CHANNEL_ID`와 위에서 적은 채널에서는 `@` 없이 말로도 시킬 수 있습니다(일정 넣기, 영수증 글 적기, 저녁 메뉴, 매물 글 검사). Discord 개발자 화면의 Bot → **Message Content Intent**를 켜야 하고, 켜지 않으면 이 기능만 빼고 켜집니다. `DISCORD_APPROVER_ID`에 적힌 사람의 글만 받습니다. 개발 중에는 ID를 쉼표로 여러 개 적을 수 있고, 적힌 사람은 모두 같은 자료(주인의 일정, 할 일, 기록)를 보고 승인합니다. **그 채널에 적은 글은 모두 어느 일인지 고르기 위해 OpenAI로 보내니, 일기처럼 남기면 안 되는 글은 적지 마세요.** 긴 매물 글은 `/쓰기`, 영수증 사진은 `/영수증`을 씁니다.
 
 ```sh
 uv run --env-file .env uvicorn globee.main:app
@@ -378,7 +380,7 @@ uv run --env-file .env uvicorn globee.main:app
 | --- | --- |
 | `GET /workspaces` | 내 글로브 목록 |
 | `POST /workspaces` | 글로브 만들기 (이름) |
-| `GET /workspaces/{ws}/agents` | 설치된 에이전트, 설정, 친밀도(`affinity.score` 0~100, `last_active_at`) |
+| `GET /workspaces/{ws}/agents` | 설치된 에이전트, 설정, 친밀도(`affinity.score` 0~100, `last_active_at`, 함께한 횟수 `together`) |
 | `PUT /workspaces/{ws}/agents/{name}` | 에이전트 설치 |
 | `PATCH /workspaces/{ws}/agents/{name}` | 설정 바꾸기, 켜기·끄기 |
 | `POST /workspaces/{ws}/agents/{name}/trigger` | 사용자 입력 접수 |

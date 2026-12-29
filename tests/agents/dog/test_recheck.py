@@ -6,7 +6,8 @@ from contextlib import nullcontext
 import pytest
 from fastapi.testclient import TestClient
 
-from globee.bot.desk import ACCEPTED, Desk
+from globee.bot.desk import Desk
+from globee.core import words
 from globee.core.api import create_app
 from globee.core.auth import fixed_token
 from globee.core.errors import InvalidInput
@@ -128,7 +129,7 @@ def test_api_and_discord_tell_the_record(
 ):
     ws = session.query(Workspace).one().id
     desk = Desk(live, ws, db=lambda: nullcontext(session))
-    assert desk.submit("dog", {"text": TEXT}) == ACCEPTED
+    assert desk.submit("dog", {"text": TEXT}) == words.ACCEPTED
     assert "카드를 확인해" in desk.submit("dog", {"text": TEXT})
     live.decide(
         get_run(session, only_waiting(session, live, installation)).id,
@@ -157,6 +158,6 @@ def test_chat_does_not_prefix_the_old_record_with_the_job(session, live, install
             return schema(job=1, several=False)
 
     desk = Desk(live, ws, db=lambda: nullcontext(session), llm=Picks)
-    assert desk.chat(TEXT).endswith(ACCEPTED)
+    assert desk.chat(TEXT).startswith(words.ACCEPTED)
     said = desk.chat(TEXT)
-    assert said.startswith("📂") and "(으)로" not in said
+    assert said.startswith("📂") and "검사하기" not in said  # 작업 이름이 없다

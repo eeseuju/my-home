@@ -5,6 +5,7 @@ from contextlib import nullcontext
 import pytest
 from fastapi.testclient import TestClient
 
+from globee.core import quota, settings
 from globee.core.api import create_app
 from globee.core.auth import fixed_token
 from globee.core.chat import Pick
@@ -101,3 +102,16 @@ def test_known_record_comes_with_the_answer(send, agent):
     agent.existing = lambda ctx, payload: record if payload["text"] == "본 글" else None
     assert send(Llm(), "본 글").json()["existing"] == record
     assert "existing" not in send(Llm(), "새 글").json()
+
+
+def test_web_chat_counts_against_the_daily_limit(send, agent, session):
+    class Charged(Llm):
+        def extract(self, *args, **kwargs):
+            quota.charge()  # 진짜 adapter가 부르기 직전에 하는 일
+            return super().extract(*args, **kwargs)
+
+    settings.change(session, settings.DAILY_LLM_LIMIT, 1, "admin")
+    assert send(Charged()).json()["status"] == "accepted"
+    response = send(Charged(), "한 번 더")
+    assert (response.status_code, response.json()["code"]) == (422, "INVALID_INPUT")
+    assert "횟수" in response.json()["message"] and len(agent.inbox) == 1

@@ -5,14 +5,14 @@ import os
 
 from globee.adapters.discord import open_discord
 from globee.adapters.llm import open_llm
-from globee.adapters.tracing import start_tracing
+from globee.adapters.tracing import decision_feedback, start_tracing
 from globee.agents import AGENTS
 from globee.core.api import create_app
 from globee.core.auth import fixed_token, keycloak
 from globee.core.db import open_checkpointer
 from globee.core.log import setup_logging
 from globee.core.runner import Runner
-from globee.install import OWNER, bot_agents
+from globee.install import FIRST_GLOBE, OWNER, bot_agents, starter_agents
 from globee.web.workout import router as workout_pages
 
 setup_logging()
@@ -29,6 +29,7 @@ runner = Runner(
     AGENTS,
     checkpointer=open_checkpointer(),
     send=notify,
+    feedback=decision_feedback(),
     bot_agents=bot_agents(),
     bot_owner=OWNER,
     approval_base_url=os.environ.get("APPROVAL_BASE_URL", ""),
@@ -39,6 +40,15 @@ if issuer := os.environ.get("KEYCLOAK_ISSUER"):
 else:  # 로그인 서버 없이 개발할 때
     check_token = fixed_token(os.environ["API_TEST_TOKEN"], user=OWNER)
     log.info("로그인 방식: 시험용 토큰")
-app = create_app(runner, check_token, login_url=issuer, llm=open_llm)
+# 켜면 누구든 로그인만 해도 요정이 생긴다. 그 뒤의 AI 호출 비용은 주인의 키로 나간다
+app = create_app(
+    runner,
+    check_token,
+    login_url=issuer,
+    starter=starter_agents(),
+    auto_create=os.environ.get("AUTO_CREATE_GLOBE") == "1",
+    first=FIRST_GLOBE,
+    llm=open_llm,
+)
 
 app.include_router(workout_pages)
