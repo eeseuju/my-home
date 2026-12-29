@@ -228,7 +228,7 @@ class Worker:
         for attachment in mail.attachments:
             if wanted(attachment.name):
                 path = free_path(source, attachment.name)
-                gmail.download(mail.id, attachment.id, path)
+                gmail.download(mail.id, attachment, path)
         for key, link in find_links(mail.text).items():
             if key in job.links:  # 카드로 물은 링크만 연다
                 self.shared().download(link, source, wanted)

@@ -22,7 +22,8 @@ MAX_MAILS = 200
 @dataclass
 class Attachment:
     name: str
-    id: str
+    id: str = ""
+    data: str = ""  # 작은 파일은 번호 없이 내용이 메일에 바로 들어 있다
 
 
 @dataclass
@@ -71,9 +72,13 @@ class Gmail:
         for part in _parts(payload):
             data = part.get("body", {})
             if part.get("filename"):
-                if "attachmentId" in data:
+                if data.get("attachmentId") or data.get("data"):
                     mail.attachments.append(
-                        Attachment(part["filename"], data["attachmentId"])
+                        Attachment(
+                            part["filename"],
+                            data.get("attachmentId", ""),
+                            data.get("data", ""),
+                        )
                     )
             elif part.get("mimeType", "").startswith("text/") and "data" in data:
                 texts.append(_decode(data["data"]).decode("utf-8", "replace"))
@@ -81,10 +86,13 @@ class Gmail:
         return mail
 
     @tracked("gmail.attachment")
-    def download(self, mail_id: str, attachment_id: str, to: Path) -> None:
+    def download(self, mail_id: str, attachment: Attachment, to: Path) -> None:
         url = f"{API}/{quote(mail_id, safe='')}/attachments/"
-        body = self._json(url + quote(attachment_id, safe=""), {})
-        to.write_bytes(_decode(body.get("data", "")))
+        data = attachment.data
+        if attachment.id:
+            body = self._json(url + quote(attachment.id, safe=""), {})
+            data = body.get("data", "")
+        to.write_bytes(_decode(data))
 
     def _json(self, url: str, params: dict) -> dict:
         response = get(self.session, url, params=params)

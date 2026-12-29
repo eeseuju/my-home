@@ -7,6 +7,7 @@
 import gc
 import logging
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -115,7 +116,7 @@ class LocalSpeech:
                 texts,
                 out.alignment_logits,
                 inputs["attention_mask"],
-                language="ko",
+                language=[_language(text) for text in texts],
                 audio_chunk_index=index,
             )
             shift = start / RATE
@@ -148,6 +149,11 @@ class LocalSpeech:
         except Exception as error:
             log.error("화자를 구분하지 못함 (%s)", type(error).__name__)
             return []
+
+
+def _language(text: str) -> str:
+    """단어를 띄어쓰기로 나누는 말이라고 알려 주는 데 쓴다."""
+    return "ko" if re.search("[가-힣]", text) else "en"
 
 
 def windows(audio: Any) -> list[tuple[int, int]]:

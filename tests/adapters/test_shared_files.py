@@ -129,7 +129,7 @@ def test_names_stay_inside_the_folder(tmp_path):
     assert free_path(tmp_path, "a.mp4").name == "a (2).mp4"
 
 
-def test_gmail_reads_nested_parts():
+def test_gmail_reads_nested_parts(tmp_path):
     body = "7JWI64WV"  # 안녕
     payload = {
         "headers": [
@@ -144,8 +144,15 @@ def test_gmail_reads_nested_parts():
                 ],
             },
             {"filename": "a.mp4", "body": {"attachmentId": "A1"}},
+            {"filename": "small.mp3", "body": {"data": body}},
         ],
     }
-    mail = Gmail(FakeSession(answer({"payload": payload}))).read("m1")
+    gmail = Gmail(FakeSession(answer({"payload": payload}), answer({"data": body})))
+    mail = gmail.read("m1")
     assert (mail.sender, mail.subject, mail.text) == ("kim@corp.com", "번역", "안녕")
-    assert [(a.name, a.id) for a in mail.attachments] == [("a.mp4", "A1")]
+    big, small = mail.attachments
+    assert (big.name, big.id, small.name) == ("a.mp4", "A1", "small.mp3")
+    for one in (big, small):  # 작은 파일은 다시 묻지 않고 바로 저장한다
+        gmail.download("m1", one, tmp_path / one.name)
+        assert (tmp_path / one.name).read_text(encoding="utf-8") == "안녕"
+    assert len(gmail.session.calls) == 2
