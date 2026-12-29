@@ -40,7 +40,7 @@
 <div align="center">
   <img src="images/demo.gif" alt="Globee House demo: turning fairies on, approving a suggestion so it lands in the calendar and Discord, and undoing everything when a step fails" width="100%">
   <br />
-  <sub>Demo of the Globee House web UI (in Korean). It runs on sample data, and the Calendar, Todoist and Discord panels are recreations of the real apps.</sub>
+  <sub>Demo of the Globee House web UI (in Korean). It runs on sample data. Calendar, Todoist and Discord panels tagged "실제 화면" are captures of the real apps; the others are recreations.</sub>
 </div>
 
 <br />
@@ -113,37 +113,42 @@ Turn on only the fairies you need. Everyone's set can be different.
 
 <table>
   <tr>
-    <td align="center" width="33%">
+    <td align="center" width="25%">
       <img src="images/globies/calendar.webp" alt="Calendar Globee" height="180"><br />
       <strong>Calendar Globee</strong> <code>calendar</code><br />
       <sub>Adds dated plans to your calendar and warns about overlaps</sub>
     </td>
-    <td align="center" width="33%">
+    <td align="center" width="25%">
       <img src="images/globies/workout.webp" alt="Fit Globee" height="180"><br />
       <strong>Fit Globee</strong> <code>workout</code><br />
       <sub>Reads your log and suggests a workout only when needed</sub>
     </td>
-    <td align="center" width="33%">
+    <td align="center" width="25%">
       <img src="images/globies/fridge.webp" alt="Fridge Globee" height="180"><br />
       <strong>Fridge Globee</strong> <code>fridge</code><br />
       <sub>Remembers your groceries and picks dinner from them</sub>
     </td>
-  </tr>
-  <tr>
-    <td align="center" width="33%">
+    <td align="center" width="25%">
       <img src="images/globies/organizer.webp" alt="Outing Globee" height="180"><br />
       <strong>Outing Globee</strong> <code>organizer</code><br />
       <sub>Suggests places and gifts for upcoming plans</sub>
     </td>
-    <td align="center" width="33%">
+  </tr>
+  <tr>
+    <td align="center" width="25%">
       <img src="images/globies/forge.webp" alt="Diary Globee" height="180"><br />
       <strong>Diary Globee</strong> <code>forge</code><br />
       <sub>Turns excuses in your diary into 10-minute tasks</sub>
     </td>
-    <td align="center" width="33%">
+    <td align="center" width="25%">
       <img src="images/globies/dog.webp" alt="Detective Globee" height="180"><br />
       <strong>Detective Globee</strong> <code>dog</code><br />
       <sub>Reads jeonse listings and looks for signs of fraud</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="images/globies/translator.webp" alt="Translator Globee" height="180"><br />
+      <strong>Translator Globee</strong> <code>translator</code><br />
+      <sub>Turns audio and video from email into Korean and English subtitles</sub>
     </td>
   </tr>
 </table>
@@ -156,8 +161,11 @@ Turn on only the fairies you need. Everyone's set can be different.
 | Meetup Course Manager | `organizer` | Justine Won | Daily at 09:00, on request | Google Calendar, Google Sheets, Seoul food tourism DB, web search (all read) |
 | Mentality Forge | `forge` | Seungju Lee | When you submit a post | Todoist, Google Calendar, Discord |
 | Jeonse Fraud Detector | `dog` | Seungju Lee | Right after a listing is submitted (5-minute schedule for leftovers) | Public data (read), Google Calendar, Todoist |
+| Translator Fairy | `translator` | Justine Won | Checks new email every 5 minutes (separate program on a laptop) | Gmail, Google Drive, Dropbox, Naver large attachments (all read) |
 
 Outing Globee never changes the calendar itself. It hands the final plan to Calendar Globee, which asks for approval.
+
+Translator Globee writes nothing outside, so it has no approval card. Instead, Discord question cards ask whether to start and, when both languages are spoken, which one to translate into. Subtitles are saved only on the user's laptop, and a person reviews and delivers them.
 
 <a id="approval"></a>
 ### Ask First, Undo on Failure
@@ -190,17 +198,18 @@ Outing Globee never changes the calendar itself. It hands the final plan to Cale
 | core: contract, state transitions, error types | ✅ Done |
 | core: minimal runner (intake, business-key dedup, wait for approval and resume, re-check after execution) | ✅ Done |
 | Shared Neon tables and migrate, SQLAlchemy 2.0 models | ✅ Done |
-| core: web API (globe list, intake, run list, approval card, approval decision) | ✅ Done (login with one test token when Keycloak is not set up; 403 if you do not own the globe) |
+| core: web API (globe list, intake, run list, approval card, approval decision) | ✅ Done (login with one test token when neither Keycloak nor Supabase is set up; 403 if you do not own the globe) |
 | Google Calendar adapter | ✅ Done |
 | CI (Ruff, import direction check, pytest with coverage, Gitleaks) | ✅ Done |
 | Calendar Fairy, Meetup Course Manager, Fridge Keeper | ✅ Implemented. Automated tests use fake external services |
 | Workout Agent (log → suggestion from missed body parts and free time → approval → calendar event and routine card) | ✅ Basic suggestions implemented. Checked through approval on a test calendar and Discord ([#108](https://github.com/eeseuju/my-home/issues/108)) |
 | Jeonse Fraud Detector (read listing → jeonse ratio from actual trade prices → approval → calendar event and Todoist task) | ✅ Implemented. Automated tests use fake external services |
 | Mentality Forge (sort out a post → to-do bill → approval → Todoist, Calendar, Discord) | ✅ Implemented. Automated tests use fake external services |
+| Translator Fairy (find request emails → ask to start → transcribe → translate → polish → original and translated subtitles) | ✅ First version ([#137](https://github.com/eeseuju/my-home/pull/137), [#141](https://github.com/eeseuju/my-home/pull/141)). Checked with English videos of about a minute. Korean videos, videos with several speakers and long videos not checked yet |
 | Discord bot (questions, approval buttons, commands) | ✅ Implemented |
 | core: automatic undo (in reverse order after a mid-run rejection), stale-run cleanup function | ✅ Done |
 | core: scheduler (scheduled runs, automatic approval expiry, stale-run cleanup) | ✅ Done (runs while the API server is up) |
-| core: login token check (Keycloak) | ✅ Done (active when `KEYCLOAK_ISSUER` is set) |
+| core: login token check (Keycloak, Supabase) | ✅ Done (active when `KEYCLOAK_ISSUER` or `SUPABASE_URL` is set) |
 | adapters: LLM usage records (Phoenix) | ✅ Done (active when `PHOENIX_COLLECTOR_ENDPOINT` is set) |
 | core: notifications (outbox → Discord, quiet hours, up to 3 tries) | ✅ Done (runs while the API server is up) |
 | Web (Globee House: 3D globe, approval cards, dashboard) | 🚧 Screens and sample-data demo done, not merged into `dev` yet. The workout log page (`/workout`) is in `dev` |
@@ -247,6 +256,7 @@ flowchart LR
     A4["organizer"]
     A5["forge"]
     A6["dog"]
+    A7["translator"]
   end
   RUN --> Agents
   Agents -->|only through ctx| APR & CMP & OUT & AUD
@@ -266,7 +276,7 @@ See [docs/architecture.md](docs/architecture.md) (Korean) for the contract, stat
 <a id="workflow"></a>
 ### Common Flow
 
-Every agent works in the same order.
+Every agent except the Translator Fairy works in the same order. The Translator Fairy writes nothing outside and takes a long time, so a separate program runs it (see [Translator Fairy](#translator)).
 
 ```text
 1. Start      Schedule or user input. No new run if the business key was already handled
@@ -289,6 +299,7 @@ Every agent works in the same order.
 | Calendar Fairy | Overlapping Google Calendar events | Google Calendar event, Discord plan card |
 | Meetup Course Manager | Google Calendar, Google Sheets, Seoul food tourism DB, web search | None (handed to the Calendar Fairy) |
 | Mentality Forge | Free time in Google Calendar | Todoist tasks, Google Calendar event, Discord bill |
+| Translator Fairy | Gmail, Google Drive, Dropbox, Naver large attachments | None (subtitles saved to a laptop folder) |
 
 * **Notifications are not business messages.** Approval requests and result notices sent through Discord webhooks are not undone and do not count as external tools. Business results posted after approval, such as the Workout Agent's routine card, are `Action`s and can be rolled back.
 * **One shared service account for calendars.** Invite the service account email to your own calendar, and keep the real calendar ID only in `.env`. In a shared calendar, titles start with a tag such as `[전세]` or `[운동]`.
@@ -305,7 +316,7 @@ These are the shared policies `core` will guarantee. Some are not implemented ye
 * **Rollback:** After a partial success followed by a failure, `undo` → `verify` in reverse creation order. If anything remains, hand it to a person with the remaining external IDs.
 * **Quiet hours:** Notifications from 23:00 to 08:00 are batched and sent at 08:00.
 * **Audit log:** Append-only. No secrets, full addresses or text written by the user.
-* **LLM:** At most 3 calls per run, with output validated by a schema. External text and LLM output are not trusted; only allowed tools and targets run.
+* **LLM:** At most 3 calls per run (for the Translator Fairy, up to 8 calls per batch of text for translating, polishing and checking, each tried up to 3 times), with output validated by a schema. External text and LLM output are not trusted; only allowed tools and targets run.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -347,7 +358,7 @@ These are the shared policies `core` will guarantee. Some are not implemented ye
    DATABASE_URL=your-neon-url
    GOOGLE_SERVICE_ACCOUNT_FILE=./secrets/sa.json
    GOOGLE_CALENDAR_ID=xxxx@group.calendar.google.com
-   API_TEST_TOKEN=your-test-token   # only for the API server without Keycloak; at least 32 characters
+   API_TEST_TOKEN=your-test-token   # only for the API server without Keycloak or Supabase; at least 32 characters
    LLM_API_KEY=your-llm-key
    LLM_MODEL=gpt-6-luna
    DATA_GO_KR_SERVICE_KEY=your-decoded-key
@@ -430,6 +441,34 @@ It sorts out a venting post and makes a to-do "tax bill". The automated tests us
 
 </details>
 
+<a id="translator"></a>
+<details>
+<summary><strong>Translator Fairy</strong></summary>
+
+It transcribes audio and video received by email and makes Korean ↔ English subtitles. It runs only with the user's own Gmail and laptop. The API server is not needed, but the Discord bot must be on.
+
+Fill in `GMAIL_OAUTH_FILE`, `HF_TOKEN` and `TRANSLATOR_DIR` in `.env`, install [ffmpeg](https://ffmpeg.org/), then run the commands below. The second one downloads several GB. See the [runbook](docs/runbook.md#번역-요정) (Korean) for details.
+
+```sh
+uv run --env-file .env python -m globee.core.db
+uv sync --group speech
+uv run --env-file .env python -m globee.adapters.google_login
+uv run --env-file .env python -m globee.install
+uv run --env-file .env --group speech python -m globee.agents.translator   # checks email every 5 minutes while it is on
+```
+
+1. It looks through the last 7 days of email for audio and video attachments and Google Drive, Dropbox or Naver large-attachment links, and asks on a Discord card. From the spam folder, it asks only about emails that clearly contain audio or video. Files are downloaded only after you press **시작** (Start).
+2. Transcription and speaker separation run on the laptop. One language is translated into the other; if the less-used language makes up 20% or more, you choose Korean, English or both.
+3. It polishes the wording and line breaks of the translation in up to 3 rounds.
+4. It writes the original (`…_원문`) and the translation (`…_번역`), each as `.srt` and `.txt`. All files share the same numbers and times. The `.srt` goes into subtitle software; the `.txt` is for reading, with `[❓ issue]` next to the number of each subtitle a person should check.
+
+- **Audio never leaves the laptop, but the transcript is sent to OpenAI for translation.** Check your client's terms before taking a job.
+- Client addresses, email subjects and file names are not kept in the shared DB. If you set `DISCORD_CHANNEL_ID_TRANSLATOR`, they appear on the cards and stay in Discord, so use a channel only you can see.
+- Gmail and Google Drive access is read-only. It never replies to clients or sends them results.
+- Finished steps are saved, so it continues after a stop or failure. Client files are not deleted automatically.
+
+</details>
+
 <details>
 <summary><strong>Start Keycloak and Phoenix (optional)</strong></summary>
 
@@ -454,7 +493,7 @@ Only the model, token counts, duration, outcome, and run ID are sent to Phoenix.
 <details>
 <summary><strong>API server and Discord bot</strong></summary>
 
-This is the API the web UI will call. When `KEYCLOAK_ISSUER` is set, only access tokens issued by Keycloak are accepted (the test token does not work). Otherwise login uses a single test token, and whoever holds it is treated as the demo user. A sample Keycloak setup is in `infra/keycloak/globee-realm.json`; starting Keycloak as above imports it. Its `demo` account has no password: in the Keycloak admin console, pick the `globee` realm and set one under Users → `demo` → Credentials before logging in.
+This is the API the web UI will call. When `KEYCLOAK_ISSUER` is set, only access tokens issued by Keycloak are accepted (the test token does not work). When `SUPABASE_URL` is set, only access tokens issued by Supabase are accepted and anonymous sign-in tokens are refused (the project must use asymmetric signing keys; the server does not start if both are set). With neither, login uses a single test token, and whoever holds it is treated as the demo user. A sample Keycloak setup is in `infra/keycloak/globee-realm.json`; starting Keycloak as above imports it. Its `demo` account has no password: in the Keycloak admin console, pick the `globee` realm and set one under Users → `demo` → Credentials before logging in.
 
 For now the server has only one Calendar, Todoist, and Discord connection each, so create a login account for the owner only. Per-user connections do not exist yet.
 
@@ -464,7 +503,7 @@ With `DISCORD_BOT_TOKEN` and `DISCORD_CHANNEL_ID` set, notices and posts made af
 
 The bot's `/매물` (listing; visit time optional) and `/일기` (diary) open an input box right away, so the text does not stay in the channel. `/시세` shows recent reported trades for a neighborhood and housing type to you only, and is not used to judge listings. The Jeonse Fraud Detector runs only while the API server is on. The forge is installed in the bot's globe only when `FORGE_ENCRYPTION_KEY` is set.
 
-To give agents their own channels, add `DISCORD_CHANNEL_ID_<AGENT>` (`DOG`, `FRIDGE`, `CALENDAR`, `WORKOUT`). `organizer` shares the `CALENDAR` channel and `forge` always uses `DISCORD_CHANNEL_ID`. That agent's cards, notices and results go to its channel; agents without one use `DISCORD_CHANNEL_ID`. Commands, buttons and plain-word requests work in any listed channel, and the bot needs the permissions above in each. Posts already made are checked, edited and deleted in the channel where they were posted. Restart the server and the bot after changing `.env`.
+To give agents their own channels, add `DISCORD_CHANNEL_ID_<AGENT>` (`DOG`, `FRIDGE`, `CALENDAR`, `WORKOUT`, `TRANSLATOR`). `organizer` shares the `CALENDAR` channel and `forge` always uses `DISCORD_CHANNEL_ID`. That agent's cards, notices and results go to its channel; agents without one use `DISCORD_CHANNEL_ID`. Commands, buttons and plain-word requests work in any listed channel, and the bot needs the permissions above in each. Posts already made are checked, edited and deleted in the channel where they were posted. Restart the server and the bot after changing `.env`.
 
 In `DISCORD_CHANNEL_ID` and the channels listed above you can also ask in plain words without `@` (add an event, note a receipt, pick dinner, check a listing). Turn on Bot → **Message Content Intent** in the Discord developer portal; without it the bot starts with only this feature off. Only messages from the people in `DISCORD_APPROVER_ID` are read. During development you may list several IDs separated by commas; everyone listed sees and approves the same data (the owner's events, to-dos and records). **Every message you write in those channels is sent to OpenAI to pick the task, so do not write diaries or other private notes there.** Use `/쓰기` for long listings and `/영수증` for receipt photos.
 
@@ -476,7 +515,7 @@ Press `Ctrl+C` to stop it. The first time you use the API, call `POST /workspace
 
 While the server is up, each agent runs on its own schedule (Seoul time), and expired approvals and stale runs are cleaned up every 5 minutes. **The Jeonse Fraud Detector runs within 5 minutes of a submission, using the real DB, calendar and Todoist.**
 
-Once the server is running, you can try the API at http://localhost:8000/docs. Requests need an `Authorization: Bearer <token>` header. Click **Authorize** at the top right. When `KEYCLOAK_ISSUER` is set, check that `client_id` is `globee-web` (leave `client_secret` empty), click Authorize, and log in on Keycloak. Otherwise enter the value of `API_TEST_TOKEN`.
+Once the server is running, you can try the API at http://localhost:8000/docs. Requests need an `Authorization: Bearer <token>` header. Click **Authorize** at the top right. When `KEYCLOAK_ISSUER` is set, check that `client_id` is `globee-web` (leave `client_secret` empty), click Authorize, and log in on Keycloak. When `SUPABASE_URL` is set, enter a Supabase access token; with neither, enter the value of `API_TEST_TOKEN`.
 
 A Keycloak that has already been started does not import the realm file again. When the file changes, edit Valid redirect URIs and Web origins of `globee-web` in the admin console (brute force detection is under Realm settings → Security defenses).
 
@@ -561,6 +600,8 @@ Expected results, and which calls are real or injected errors, are in [docs/test
 * Mentality Forge: `tests/agents/forge/test_scenarios.py`
 * Calendar Fairy flow: `tests/integration/test_fairies_scenarios.py`
 
+The Translator Fairy writes nothing outside, so instead of T1–T8 its flow from finding email to saving subtitles is tested in `tests/agents/translator/`.
+
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 
@@ -583,9 +624,10 @@ Expected results, and which calls are real or injected errors, are in [docs/test
     - [x] Login token check (Keycloak)
     - [ ] Web login screen
     - [x] Postgres checkpointer for recovery after restart
-- [x] Agents: Calendar Fairy, Workout, Fridge Keeper, Meetup Course Manager, Mentality Forge, Jeonse Fraud Detector
+- [x] Agents: Calendar Fairy, Workout, Fridge Keeper, Meetup Course Manager, Mentality Forge, Jeonse Fraud Detector, Translator Fairy
 - [x] Discord bot: questions, approval buttons, commands
 - [ ] T1–T8 for each agent with real services
+- [ ] Translator Fairy: measure processing time and corrected subtitles on real jobs
 - [ ] Web (Globee House)
     - [x] 3D globe, approval card and dashboard screens, with a sample-data demo
     - [ ] Merge into `dev` and check with real services
@@ -602,7 +644,7 @@ Expected results, and which calls are real or injected errors, are in [docs/test
 ```text
 ├── src/globee/
 │   ├── core/          # contract, states, runner, store, DB and models (SQLAlchemy), API, logging, scheduler, outbox
-│   ├── agents/        # agent code; each owner edits only their folder (calendar/, dog/, forge/, fridge/, organizer/, workout/)
+│   ├── agents/        # agent code; each owner edits only their folder (calendar/, dog/, forge/, fridge/, organizer/, translator/, workout/)
 │   ├── adapters/      # external tool connections (google_calendar.py, llm.py, todoist.py, discord.py ...)
 │   ├── bot/           # Discord bot (python -m globee.bot)
 │   ├── web/           # workout log page (/workout)
@@ -645,7 +687,7 @@ Expected results, and which calls are real or injected errors, are in [docs/test
 | Name | Agents |
 | --- | --- |
 | Myungji Lee | Workout Agent |
-| Justine Won | Calendar Fairy, Fridge Keeper, Meetup Course Manager |
+| Justine Won | Calendar Fairy, Fridge Keeper, Meetup Course Manager, Translator Fairy |
 | Seungju Lee | Jeonse Fraud Detector, Project Reviver, Mentality Forge |
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
@@ -669,6 +711,8 @@ The team will choose a license and add it as a `LICENSE` file.
 * [HOUSE-SAFE-PRJ](https://github.com/Jyundev/HOUSE-SAFE-PRJ): referenced for jeonse fraud checks and data sources. No code was copied.
 * [Public Data Portal](https://www.data.go.kr): Korean Ministry of Land, Infrastructure and Transport transaction data
 * [Open-Meteo](https://open-meteo.com) (CC BY 4.0): weather data for the Workout Agent
+* [Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0): transcription for the Translator Fairy
+* [pyannote community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) (CC BY 4.0): speaker separation for the Translator Fairy
 * [Three.js](https://threejs.org/): Globee House 3D UI
 * [Best-README-Template](https://github.com/othneildrew/Best-README-Template)
 * [Shields.io](https://shields.io)

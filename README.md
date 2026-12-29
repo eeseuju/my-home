@@ -40,7 +40,7 @@
 <div align="center">
   <img src="images/demo.gif" alt="글로비 하우스 시연: 글로비를 켜고, 제안을 허락하면 캘린더와 디스코드에 남고, 실패하면 되돌리는 모습" width="100%">
   <br />
-  <sub>글로비 하우스 웹 화면 시연입니다. 예시 데이터로 움직이고, 캘린더·투두이스트·디스코드 화면은 실제 앱을 따라 만든 것입니다.</sub>
+  <sub>글로비 하우스 웹 화면 시연입니다. 예시 데이터로 움직입니다. 캘린더·투두이스트·디스코드 창 가운데 "실제 화면" 표시가 있는 것은 실제 앱을 캡처한 것이고, 나머지는 따라 만든 것입니다.</sub>
 </div>
 
 <br />
@@ -113,37 +113,42 @@
 
 <table>
   <tr>
-    <td align="center" width="33%">
+    <td align="center" width="25%">
       <img src="images/globies/calendar.webp" alt="캘린더 글로비" height="180"><br />
       <strong>캘린더 글로비</strong> <code>calendar</code><br />
       <sub>날짜가 있는 약속을 일정에 넣고, 겹치면 알려 줍니다</sub>
     </td>
-    <td align="center" width="33%">
+    <td align="center" width="25%">
       <img src="images/globies/workout.webp" alt="핏 글로비" height="180"><br />
       <strong>핏 글로비</strong> <code>workout</code><br />
       <sub>기록을 보고 필요할 때만 운동을 제안합니다</sub>
     </td>
-    <td align="center" width="33%">
+    <td align="center" width="25%">
       <img src="images/globies/fridge.webp" alt="냉장고 글로비" height="180"><br />
       <strong>냉장고 글로비</strong> <code>fridge</code><br />
       <sub>산 재료를 기억하고, 있는 재료로 저녁을 골라 줍니다</sub>
     </td>
-  </tr>
-  <tr>
-    <td align="center" width="33%">
+    <td align="center" width="25%">
       <img src="images/globies/organizer.webp" alt="나들이 글로비" height="180"><br />
       <strong>나들이 글로비</strong> <code>organizer</code><br />
       <sub>다가오는 약속을 보고 갈 곳과 선물을 추천합니다</sub>
     </td>
-    <td align="center" width="33%">
+  </tr>
+  <tr>
+    <td align="center" width="25%">
       <img src="images/globies/forge.webp" alt="다이어리 글로비" height="180"><br />
       <strong>다이어리 글로비</strong> <code>forge</code><br />
       <sub>일기 속 핑계를 10분짜리 할 일로 바꿔 줍니다</sub>
     </td>
-    <td align="center" width="33%">
+    <td align="center" width="25%">
       <img src="images/globies/dog.webp" alt="탐정 글로비" height="180"><br />
       <strong>탐정 글로비</strong> <code>dog</code><br />
       <sub>전세 매물 글을 읽고 전세사기 위험 신호를 찾습니다</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="images/globies/translator.webp" alt="번역 글로비" height="180"><br />
+      <strong>번역 글로비</strong> <code>translator</code><br />
+      <sub>메일로 온 영상과 음성을 한국어와 영어 자막으로 만듭니다</sub>
     </td>
   </tr>
 </table>
@@ -156,8 +161,11 @@
 | 모임코스매니저 | `organizer` | 원정린 | 매일 09:00, 직접 요청 | Google Calendar·Google Sheets·서울 음식관광 DB·웹 검색(읽기) |
 | 멘탈리티제련소 | `forge` | 이승주 | 글을 낼 때 | Todoist, Google Calendar, Discord |
 | 전세사기탐지 | `dog` | 이승주 | 매물 접수 즉시(남은 것은 5분 스케줄) | 공공데이터(읽기), Google Calendar, Todoist |
+| 번역 요정 | `translator` | 원정린 | 5분마다 새 메일 확인(노트북의 별도 프로그램) | Gmail·Google Drive·Dropbox·네이버 대용량 첨부(읽기) |
 
 나들이 글로비는 캘린더를 직접 바꾸지 않습니다. 정해진 계획을 캘린더 글로비에게 맡기고, 승인도 거기서 받습니다.
+
+번역 글로비는 밖에 아무것도 쓰지 않아서 승인 카드가 없습니다. 대신 디스코드 질문 카드로 시작할지, 두 말이 섞였으면 어느 말로 옮길지 묻습니다. 자막은 쓰는 사람의 노트북에만 저장하고, 검수와 납품은 사람이 합니다.
 
 <a id="approval"></a>
 ### 먼저 묻고, 실패하면 되돌리기
@@ -190,13 +198,14 @@
 | core: 계약, 상태 전이, 오류 종류 | ✅ 완료 |
 | core: 최소 실행기 (접수, 업무 키 중복 방지, 승인 대기·재개, 실행 후 재조회) | ✅ 완료 |
 | Neon 공통 테이블과 migrate, SQLAlchemy 2.0 모델 | ✅ 완료 |
-| core: 웹용 API (글로브 목록, 접수, 실행 목록, 승인 카드, 승인 결정) | ✅ 완료 (Keycloak 설정이 없으면 시험용 토큰 1개로 로그인, 글로브 주인이 아니면 403) |
+| core: 웹용 API (글로브 목록, 접수, 실행 목록, 승인 카드, 승인 결정) | ✅ 완료 (Keycloak·Supabase 설정이 없으면 시험용 토큰 1개로 로그인, 글로브 주인이 아니면 403) |
 | Google Calendar 어댑터 | ✅ 완료 |
 | CI (Ruff, import 방향 검사, pytest·커버리지, Gitleaks) | ✅ 완료 |
 | 캘린더 요정, 모임코스매니저, 냉장고지킴이 | ✅ 구현. 자동 시험은 가짜 외부 서비스 |
 | 운동 에이전트 (기록 → 빠진 부위와 빈 시간으로 제안 → 승인 → 캘린더 일정과 루틴 카드) | ✅ 기본 제안 구현. 시험용 캘린더·Discord에서 승인까지 확인 ([#108](https://github.com/eeseuju/my-home/issues/108)) |
 | 전세사기탐지 (매물 글 읽기 → 실거래가로 전세가율 판정 → 승인 → 캘린더 일정과 Todoist 할 일) | ✅ 구현. 자동 시험은 가짜 외부 서비스 |
 | 멘탈리티제련소 (글 정리 → 할 일 고지서 → 승인 → Todoist, 캘린더, Discord) | ✅ 구현. 자동 시험은 가짜 외부 서비스 |
+| 번역 요정 (의뢰 메일 찾기 → 시작 묻기 → 받아쓰기 → 번역 → 다듬기 → 원문과 번역 자막) | ✅ 첫 버전 구현 ([#137](https://github.com/eeseuju/my-home/pull/137), [#141](https://github.com/eeseuju/my-home/pull/141)). 1분 안팎의 영어 영상으로 확인. 한국어 영상, 여러 명이 말하는 영상, 긴 영상은 확인 전 |
 | Discord 봇 (질문, 승인 버튼, 명령어) | ✅ 구현 |
 | core: 자동 되돌리기 (중간에 거절되면 역순으로), 멈춘 실행 정리 함수 | ✅ 완료 |
 | core: 스케줄러 (정기 실행, 승인 자동 만료, 멈춘 실행 정리) | ✅ 완료 (API 서버가 켜져 있을 때 동작) |
@@ -247,6 +256,7 @@ flowchart LR
     A4["organizer"]
     A5["forge"]
     A6["dog"]
+    A7["translator"]
   end
   RUN --> Agents
   Agents -->|ctx로만 접근| APR & CMP & OUT & AUD
@@ -266,7 +276,7 @@ flowchart LR
 <a id="workflow"></a>
 ### 공통 흐름
 
-모든 에이전트는 같은 순서로 일합니다.
+번역 요정을 뺀 모든 에이전트는 같은 순서로 일합니다. 번역 요정은 밖에 쓰지 않고 오래 걸려서 별도 프로그램이 맡습니다 ([번역 요정](#translator)).
 
 ```text
 1. 시작      스케줄 또는 사용자 입력. 이미 처리한 업무 키면 새 실행을 만들지 않음
@@ -289,6 +299,7 @@ flowchart LR
 | 캘린더 요정 | Google Calendar 겹치는 일정 | Google Calendar 일정, Discord 계획 카드 |
 | 모임코스매니저 | Google Calendar, Google Sheets, 서울 음식관광 DB, 웹 검색 | 없음 (캘린더 요정에게 맡김) |
 | 멘탈리티제련소 | Google Calendar 빈 시간 | Todoist 할 일, Google Calendar 일정, Discord 고지서 |
+| 번역 요정 | Gmail, Google Drive, Dropbox, 네이버 대용량 첨부 | 없음 (노트북 폴더에 자막 저장) |
 
 * **알림과 업무 메시지는 다릅니다.** Discord 웹훅으로 보내는 승인 요청·결과 알림은 되돌리지 않고 외부 도구 수에 넣지 않습니다. 운동 에이전트의 루틴 카드처럼 승인 후 게시하는 업무 결과는 `Action`이고 되돌리기 대상입니다.
 * **캘린더는 서비스 계정 하나를 함께 씁니다.** 서비스 계정 이메일을 각자의 캘린더에 초대하고, 실제 캘린더 ID는 `.env`에만 둡니다. 같은 캘린더에서는 제목 앞에 `[전세]`, `[운동]`처럼 표시합니다.
@@ -305,7 +316,7 @@ flowchart LR
 * **되돌리기:** 일부만 성공하고 실패하면 만든 순서의 역순으로 `undo` → `verify`합니다. 하나라도 남으면 남은 외부 ID와 함께 사람에게 넘깁니다.
 * **방해 금지:** 23:00~08:00에 생긴 알림은 08:00에 모아서 보냅니다.
 * **감사로그:** 추가만 하고 고치지 않습니다. 비밀값, 주소 원문, 사용자가 쓴 글은 남기지 않습니다.
-* **LLM:** 실행 1건당 최대 3회 호출하고, 출력은 스키마로 검증합니다. 외부 글과 LLM 출력은 믿지 않고 허용된 도구와 대상만 실행합니다.
+* **LLM:** 실행 1건당 최대 3회 호출하고(번역 요정은 글을 나눈 묶음마다 번역, 다듬기, 확인에 최대 8번, 번마다 최대 3회 시도), 출력은 스키마로 검증합니다. 외부 글과 LLM 출력은 믿지 않고 허용된 도구와 대상만 실행합니다.
 
 <p align="right">(<a href="#readme-top">맨 위로</a>)</p>
 
@@ -347,7 +358,7 @@ flowchart LR
    DATABASE_URL=your-neon-url
    GOOGLE_SERVICE_ACCOUNT_FILE=./secrets/sa.json
    GOOGLE_CALENDAR_ID=xxxx@group.calendar.google.com
-   API_TEST_TOKEN=your-test-token   # API 서버를 Keycloak 없이 켤 때만. 32자 이상
+   API_TEST_TOKEN=your-test-token   # API 서버를 Keycloak·Supabase 없이 켤 때만. 32자 이상
    LLM_API_KEY=your-llm-key
    LLM_MODEL=gpt-6-luna
    DATA_GO_KR_SERVICE_KEY=your-decoded-key
@@ -430,6 +441,34 @@ uv run --env-file .env python -m globee.agents.dog 천호동 빌라
 
 </details>
 
+<a id="translator"></a>
+<details>
+<summary><strong>번역 요정</strong></summary>
+
+메일로 온 영상과 음성을 받아써서 한국어 ↔ 영어 자막으로 만듭니다. 쓰는 사람의 Gmail과 노트북에서만 돌고, API 서버는 없어도 되지만 Discord 봇은 켜야 합니다.
+
+`.env`의 `GMAIL_OAUTH_FILE`, `HF_TOKEN`, `TRANSLATOR_DIR`을 채우고 [ffmpeg](https://ffmpeg.org/)를 깐 뒤 실행합니다. 두 번째 명령은 몇 GB를 받습니다. 자세한 안내는 [운영 안내](docs/runbook.md#번역-요정)에 있습니다.
+
+```sh
+uv run --env-file .env python -m globee.core.db
+uv sync --group speech
+uv run --env-file .env python -m globee.adapters.google_login
+uv run --env-file .env python -m globee.install
+uv run --env-file .env --group speech python -m globee.agents.translator   # 켜 두면 5분마다 메일을 봅니다
+```
+
+1. 최근 7일 메일에서 영상·음성 첨부와 Google Drive, Dropbox, 네이버 대용량 첨부 링크를 찾아 Discord 카드로 묻습니다. 스팸함은 영상이나 음성이 분명히 든 메일만 묻습니다. **시작**을 누른 뒤에만 파일을 받습니다.
+2. 받아쓰기와 화자 구분은 노트북에서 합니다. 한 가지 말이면 반대쪽 말로 옮기고, 적게 쓴 말이 20% 이상이면 한국어, 영어, 둘 다 중에서 고르게 합니다.
+3. 번역문의 말투와 줄바꿈을 최대 3번 다듬습니다.
+4. 원문과 번역을 각각 `.srt`와 `.txt`로 만듭니다. 모든 파일의 번호와 시간이 같습니다. `.srt`는 자막 프로그램에 넣고, `.txt`는 눈으로 확인합니다. 사람이 확인할 곳은 `.txt`의 자막 번호 옆에 `[❓ 이슈]`로 적습니다.
+
+- **소리는 노트북 밖으로 나가지 않지만, 받아쓴 글은 번역할 때 OpenAI로 갑니다.** 의뢰를 받기 전에 고객의 조건을 확인하세요.
+- 고객 주소, 메일 제목, 파일 이름은 공용 DB에 남기지 않습니다. `DISCORD_CHANNEL_ID_TRANSLATOR`를 정하면 카드에 보이고 Discord에도 남으니, 혼자 보는 채널로 정합니다.
+- Gmail과 Google Drive는 읽기 권한만 받습니다. 고객에게 답장하거나 결과를 보내지 않습니다.
+- 끝낸 단계는 저장해 두어서, 꺼지거나 실패해도 이어서 합니다. 고객 파일은 자동으로 지우지 않습니다.
+
+</details>
+
 <details>
 <summary><strong>Keycloak과 Phoenix 켜기 (선택)</strong></summary>
 
@@ -464,7 +503,7 @@ Discord 봇(질문과 승인 버튼)은 `uv run --env-file .env python -m globee
 
 봇의 `/매물`(방문 시각은 선택)과 `/일기`는 바로 입력 창을 열어, 적은 글이 채널에 남지 않습니다. `/시세`는 동 이름과 집 종류로 최근 실거래를 본인에게만 보여 주며 매물 판정에는 쓰지 않습니다. 탐지견은 API 서버가 켜져 있어야 실행됩니다. 제련소는 `FORGE_ENCRYPTION_KEY`가 있을 때만 봇 글로브에 설치됩니다.
 
-요정마다 채널을 나누려면 `DISCORD_CHANNEL_ID_<요정 이름 대문자>`(`DOG`, `FRIDGE`, `CALENDAR`, `WORKOUT`)를 더 적습니다. 모임(`organizer`)은 `CALENDAR` 채널을 같이 쓰고, 제련소(`forge`)는 늘 `DISCORD_CHANNEL_ID`를 씁니다. 그 요정의 카드, 알림, 결과 글이 그 채널로 가고, 없는 요정은 `DISCORD_CHANNEL_ID`를 씁니다. 명령, 버튼, 말로 시키기는 적은 채널 어디서나 되고(어느 채널에서 시켜도 카드는 그 요정의 채널에 올라옵니다), 봇에게 채널마다 위의 권한을 줘야 합니다. 이미 올린 글은 올렸던 채널에서 확인, 수정, 삭제합니다. `.env`를 바꾼 뒤에는 서버와 봇을 다시 켭니다.
+요정마다 채널을 나누려면 `DISCORD_CHANNEL_ID_<요정 이름 대문자>`(`DOG`, `FRIDGE`, `CALENDAR`, `WORKOUT`, `TRANSLATOR`)를 더 적습니다. 모임(`organizer`)은 `CALENDAR` 채널을 같이 쓰고, 제련소(`forge`)는 늘 `DISCORD_CHANNEL_ID`를 씁니다. 그 요정의 카드, 알림, 결과 글이 그 채널로 가고, 없는 요정은 `DISCORD_CHANNEL_ID`를 씁니다. 명령, 버튼, 말로 시키기는 적은 채널 어디서나 되고(어느 채널에서 시켜도 카드는 그 요정의 채널에 올라옵니다), 봇에게 채널마다 위의 권한을 줘야 합니다. 이미 올린 글은 올렸던 채널에서 확인, 수정, 삭제합니다. `.env`를 바꾼 뒤에는 서버와 봇을 다시 켭니다.
 
 `DISCORD_CHANNEL_ID`와 위에서 적은 채널에서는 `@` 없이 말로도 시킬 수 있습니다(일정 넣기, 영수증 글 적기, 저녁 메뉴, 매물 글 검사). Discord 개발자 화면의 Bot → **Message Content Intent**를 켜야 하고, 켜지 않으면 이 기능만 빼고 켜집니다. `DISCORD_APPROVER_ID`에 적힌 사람의 글만 받습니다. 개발 중에는 ID를 쉼표로 여러 개 적을 수 있고, 적힌 사람은 모두 같은 자료(주인의 일정, 할 일, 기록)를 보고 승인합니다. **그 채널에 적은 글은 모두 어느 일인지 고르기 위해 OpenAI로 보내니, 일기처럼 남기면 안 되는 글은 적지 마세요.** 긴 매물 글은 `/쓰기`, 영수증 사진은 `/영수증`을 씁니다.
 
@@ -561,6 +600,8 @@ DB 테스트는 실행할 때마다 임시 schema를 만들고 끝나면 전부 
 * 멘탈리티제련소: `tests/agents/forge/test_scenarios.py`
 * 캘린더 요정 흐름: `tests/integration/test_fairies_scenarios.py`
 
+번역 요정은 밖에 쓰지 않아 T1~T8 대신 메일 찾기부터 자막 저장까지의 흐름을 `tests/agents/translator/`에서 시험합니다.
+
 <p align="right">(<a href="#readme-top">맨 위로</a>)</p>
 
 
@@ -583,9 +624,10 @@ DB 테스트는 실행할 때마다 임시 schema를 만들고 끝나면 전부 
     - [x] 로그인 토큰 검사(Keycloak)
     - [ ] 웹 로그인 화면
     - [x] Postgres Checkpointer로 재시작 후 복구
-- [x] 에이전트: 캘린더 요정, 운동, 냉장고지킴이, 모임코스매니저, 멘탈리티제련소, 전세사기탐지
+- [x] 에이전트: 캘린더 요정, 운동, 냉장고지킴이, 모임코스매니저, 멘탈리티제련소, 전세사기탐지, 번역 요정
 - [x] Discord 봇: 질문, 승인 버튼, 명령어
 - [ ] 에이전트마다 실제 서비스로 T1~T8 확인
+- [ ] 번역 요정: 실제 의뢰로 처리 시간과 고친 자막 수 재기
 - [ ] 웹 (글로비 하우스)
     - [x] 3D 글로브, 승인 카드, 대시보드 화면과 예시 데이터 시연
     - [ ] `dev`에 합치고 실제 서비스로 확인
@@ -602,7 +644,7 @@ DB 테스트는 실행할 때마다 임시 schema를 만들고 끝나면 전부 
 ```text
 ├── src/globee/
 │   ├── core/          # 계약, 상태, 실행기, 저장소, DB·모델(SQLAlchemy), API, 로그, 스케줄러, 알림
-│   ├── agents/        # 에이전트 코드. 각자 자기 폴더만 (calendar/, dog/, forge/, fridge/, organizer/, workout/)
+│   ├── agents/        # 에이전트 코드. 각자 자기 폴더만 (calendar/, dog/, forge/, fridge/, organizer/, translator/, workout/)
 │   ├── adapters/      # 외부 도구 연결 (google_calendar.py, llm.py, todoist.py, discord.py ...)
 │   ├── bot/           # Discord 봇 (python -m globee.bot)
 │   ├── web/           # 운동 기록 화면 (/workout)
@@ -645,7 +687,7 @@ DB 테스트는 실행할 때마다 임시 schema를 만들고 끝나면 전부 
 | 이름 | 에이전트 |
 | --- | --- |
 | 이명지 | 운동 에이전트 |
-| 원정린 | 캘린더 요정, 냉장고지킴이, 모임코스매니저 |
+| 원정린 | 캘린더 요정, 냉장고지킴이, 모임코스매니저, 번역 요정 |
 | 이승주 | 전세사기탐지, 프로젝트소생기, 멘탈리티제련소 |
 
 <p align="right">(<a href="#readme-top">맨 위로</a>)</p>
@@ -669,6 +711,8 @@ DB 테스트는 실행할 때마다 임시 schema를 만들고 끝나면 전부 
 * [HOUSE-SAFE-PRJ](https://github.com/Jyundev/HOUSE-SAFE-PRJ): 전세사기 검사 항목 기획과 데이터 출처를 참고했습니다. 코드는 가져오지 않았습니다.
 * [공공데이터포털](https://www.data.go.kr): 국토교통부 실거래가 데이터
 * [Open-Meteo](https://open-meteo.com) (CC BY 4.0): 운동 에이전트의 날씨 데이터
+* [Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0): 번역 요정의 받아쓰기
+* [pyannote community-1](https://huggingface.co/pyannote/speaker-diarization-community-1) (CC BY 4.0): 번역 요정의 화자 구분
 * [Three.js](https://threejs.org/): 글로비 하우스 3D 화면
 * [Best-README-Template](https://github.com/othneildrew/Best-README-Template)
 * [Shields.io](https://shields.io)
