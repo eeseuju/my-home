@@ -290,4 +290,4 @@ def test_command_says_when_lookup_fails(command, public, monkeypatch):
         raise RetryableError("공공데이터 오류")
 
     monkeypatch.setattr("globee.adapters.public_data.PublicData.trades", fail)
-    assert command().startswith("지금은 실거래를 조회할 수 없어요")
+    assert command().startswith("📡 지금은 실거래를 못 가져와요")

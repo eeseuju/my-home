@@ -108,8 +108,8 @@ def test_t5a_same_approval_again(world, ask):
     card = world.card()
     world.press(card, "캘린더에 넣기")
     assert world.press(card, "캘린더에 넣기") in (
-        "이미 답한 카드예요",
-        "이미 끝난 카드예요",
+        "✅ 이미 답한 카드예요",
+        "🔒 이미 끝난 카드예요",
     )
     assert len(world.discord.posts) == 1
 
