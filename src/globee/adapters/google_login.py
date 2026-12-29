@@ -14,6 +14,7 @@ from requests import RequestException, Response, Session
 
 from globee.core import connections
 from globee.core.errors import LookupUnavailable, RetryableError
+from globee.core.files import write_private
 from globee.core.retry import retry_read
 
 SCOPES = [
@@ -78,17 +79,7 @@ def get(session: Session, url: str, **kwargs) -> Response:
 
 
 def _save(credentials: Credentials) -> None:
-    """메일을 읽을 수 있는 값이라, 만들 때부터 본인만 열 수 있는 파일에 적는다."""
-    path = _token_file()
-    part = path.with_name(path.name + ".part")
-    part.unlink(missing_ok=True)
-    with os.fdopen(
-        os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
-        "w",
-        encoding="utf-8",
-    ) as file:
-        file.write(credentials.to_json())
-    part.replace(path)
+    write_private(_token_file(), credentials.to_json())
 
 
 def login() -> None:

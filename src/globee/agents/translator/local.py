@@ -10,6 +10,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ValidationError
 
+from globee.core.files import write_private
+
 FOLDER = "의뢰정보"
 
 
@@ -27,9 +29,9 @@ def base_folder() -> Path:
 
 def save(base: Path, job_id: UUID, request: Request) -> None:
     folder = base / FOLDER
-    folder.mkdir(parents=True, exist_ok=True)
-    text = request.model_dump_json(indent=1)
-    (folder / f"{job_id}.json").write_text(text, encoding="utf-8")
+    base.mkdir(parents=True, exist_ok=True)
+    folder.mkdir(mode=0o700, exist_ok=True)
+    write_private(folder / f"{job_id}.json", request.model_dump_json(indent=1))
 
 
 def read(base: Path, job_id: UUID) -> Request | None:

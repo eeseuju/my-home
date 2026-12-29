@@ -7,7 +7,15 @@ import re
 from collections.abc import Callable
 from email.message import Message
 from pathlib import Path, PurePosixPath
-from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
+from urllib.parse import (
+    parse_qsl,
+    quote,
+    unquote,
+    urlencode,
+    urljoin,
+    urlsplit,
+    urlunsplit,
+)
 
 import requests
 from requests import RequestException, Response, Session
@@ -21,6 +29,7 @@ FOLDER = "application/vnd.google-apps.folder"
 TIMEOUT = 60
 MAX_BYTES = 10 * 1024**3
 CHUNK = 1024 * 1024
+MAX_HOPS = 5
 _DRIVE_ID = re.compile(r"/(?:file/d|folders)/([\w-]{10,})")
 
 
@@ -100,6 +109,22 @@ class SharedFiles:
             raise LinkClosed("드라이브 링크를 열 수 없습니다")
         return response.json()
 
+    def _follow(self, url: str, ours: Callable[[str | None], bool]) -> Response:
+        """넘겨주는 주소가 그 서비스일 때만 따라간다. 메일을 쓴 사람이 노트북이나
+        집 안의 다른 주소로 접속하게 만들지 못한다."""
+        for _ in range(MAX_HOPS):
+            parts = urlsplit(url)
+            if parts.scheme != "https" or parts.port or not ours(parts.hostname):
+                break
+            response = self.web.get(
+                url, stream=True, timeout=TIMEOUT, allow_redirects=False
+            )
+            if not response.is_redirect:
+                return response
+            url = urljoin(url, response.headers["Location"])
+            response.close()
+        raise LinkClosed("다른 곳으로 넘어가는 링크입니다")
+
     def _web(
         self,
         where: str,
@@ -111,14 +136,13 @@ class SharedFiles:
     ) -> list[Path]:
         """로그인 없이 받는 링크. 머리글에 파일 이름이 없으면 name을 쓴다."""
         try:
-            with self.web.get(url, stream=True, timeout=TIMEOUT) as response:
-                host = urlsplit(response.url).hostname
+            with self._follow(url, ours) as response:
                 if response.status_code == 429 or response.status_code >= 500:
                     raise LookupUnavailable(f"{where}에 연결할 수 없습니다")
                 # 비밀번호나 만료된 링크는 파일 대신 웹 화면이 온다
                 html = "text/html" in response.headers.get("Content-Type", "")
                 name = _file_name(response) or name
-                if not response.ok or html or not ours(host) or not name:
+                if response.status_code != 200 or html or not name:
                     raise LinkClosed(f"{where} 링크를 열 수 없습니다")
                 return [_save(response, folder, name)] if wanted(name) else []
         except RequestException:
@@ -157,7 +181,10 @@ def _naver_host(host: str | None) -> bool:
 
 
 def _dropbox_host(host: str | None) -> bool:
-    return (host or "").endswith((".dropbox.com", ".dropboxusercontent.com"))
+    host = host or ""
+    return host == "dropbox.com" or host.endswith(
+        (".dropbox.com", ".dropboxusercontent.com")
+    )
 
 
 def _file_name(response: Response) -> str:

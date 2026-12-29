@@ -14,7 +14,7 @@ class FakeSession:
     def __init__(self, *answers):
         self.answers, self.calls = list(answers), []
 
-    def get(self, url, timeout, params=None, stream=False):
+    def get(self, url, timeout, params=None, stream=False, allow_redirects=True):
         self.calls.append((url, params))
         status, body, headers, final = self.answers.pop(0)
         response = Response()
@@ -75,16 +75,40 @@ def test_closed_drive_link(tmp_path):
 
 def test_dropbox_asks_for_the_file_itself(tmp_path):
     name = "attachment; filename*=UTF-8''%ED%9A%8C%EC%9D%98.mp4"
+    final = "https://uc1.dl.dropboxusercontent.com/x"
     web = FakeSession(
-        answer(
-            b"data",
-            headers={"Content-Disposition": name},
-            final="https://uc1.dl.dropboxusercontent.com/x",
-        )
+        answer(b"", 302, {"Location": final}),
+        answer(b"data", headers={"Content-Disposition": name}),
     )
     [path] = SharedFiles(None, web).download(DROPBOX, tmp_path, media)
     assert path.name == "회의.mp4"
     assert web.calls[0][0].endswith("rlkey=k&dl=1")
+    assert web.calls[1][0] == final
+
+
+@pytest.mark.parametrize("link", [DROPBOX, "https://bigfile.mail.naver.com/d?fid=1"])
+@pytest.mark.parametrize(
+    "to",
+    [
+        "http://127.0.0.1:8000/x",
+        "https://192.168.0.1/x",
+        "https://evil.example/x",
+        "http://www.dropbox.com/x",
+        "https://www.dropbox.com:8443/x",
+        "https://dropbox.com.evil.example/x",
+    ],
+)
+def test_never_follows_a_link_out_of_the_service(tmp_path, link, to):
+    web = FakeSession(answer(b"", 302, {"Location": to}))
+    with pytest.raises(LinkClosed):
+        SharedFiles(None, web).download(link, tmp_path, media)
+    assert len(web.calls) == 1  # 넘겨준 주소에는 접속하지 않는다
+
+
+def test_gives_up_on_endless_redirects(tmp_path):
+    web = FakeSession(*[answer(b"", 302, {"Location": DROPBOX})] * 9)
+    with pytest.raises(LinkClosed):
+        SharedFiles(None, web).download(DROPBOX, tmp_path, media)
 
 
 @pytest.mark.parametrize(
@@ -92,7 +116,6 @@ def test_dropbox_asks_for_the_file_itself(tmp_path):
     [
         answer(b"<html>", headers={"Content-Type": "text/html; charset=utf-8"}),
         answer(b"", 404),
-        answer(b"data", final="https://evil.example/x"),
     ],
 )
 def test_dropbox_page_is_not_a_file(tmp_path, bad):

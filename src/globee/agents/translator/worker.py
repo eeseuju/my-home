@@ -185,7 +185,9 @@ class Worker:
         subject = safe_name(mail.subject or "제목 없음", 40)
         day = f"{self.now():%Y-%m-%d}"
         folder = self.folder() / f"{day} {client} {subject} {short_id(job)}"
-        (folder / SOURCE).mkdir(parents=True, exist_ok=True)
+        self.folder().mkdir(parents=True, exist_ok=True)
+        folder.mkdir(mode=0o700, exist_ok=True)  # 고객 파일이라 본인만 연다
+        (folder / SOURCE).mkdir(exist_ok=True)
         (folder / WORK).mkdir(exist_ok=True)
         return folder
 
