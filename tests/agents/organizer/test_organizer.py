@@ -6,9 +6,10 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import func, update
+from sqlalchemy import func, select, update
 
 from globee.agents.organizer import rules
+from globee.agents.organizer.models import OrganizerPlan
 from globee.core import words
 from globee.core.errors import RetryableError
 from globee.core.models import Approval, Run
@@ -140,7 +141,7 @@ def test_gift_is_found_by_web_search_and_marked_only_after_it_is_ready(world):
     day = in_days(world, 10, 0)
     world.calendar.add("bday", "엄마 생일", day, all_day=True)
     scan(world)
-    world.press(world.card(), "네, 준비할래요")
+    world.press(world.card(), "준비할래요")
     world.press(world.card(), "적기", fields={"category": "뷰티", "budget": "5만"})
 
     offer = world.card()
@@ -253,7 +254,7 @@ def test_web_search_failure_shows_the_empty_card(world):
     world.calendar.add("bday", "엄마 생일", in_days(world, 10, 0), all_day=True)
     world.llm.answers["Search"] = RetryableError
     scan(world)
-    world.press(world.card(), "네, 준비할래요")
+    world.press(world.card(), "준비할래요")
     world.press(world.card(), "적기", fields={"category": "뷰티", "budget": "5만"})
     assert "찾지 못했어요" in world.card().title
 
@@ -408,3 +409,276 @@ def test_scan_closes_an_expired_card_and_asks_again(world):
     again = world.card()
     assert again.id != old.id and "민지 만나기" in again.title
     assert world.press(old, "식사") == words.CLOSED
+
+
+# ---------- 선물: 다른 선물, 다음에 알림, 준비 안 하기 ----------
+
+
+def gifts(world, days=5):
+    """추천할 때마다 새 선물 하나를 찾는 웹 검색과 생일 일정."""
+    quiet(world)
+    count = iter(range(1, 100))
+    world.llm.answers["Search"] = lambda text: {
+        "found": [
+            {
+                "title": f"선물{next(count)}",
+                "place": "",
+                "url": "https://shop.example/a",
+                "price_won": 10000,
+                "reason": "좋아요",
+                "supplies": [],
+            }
+        ]
+    }
+    world.calendar.add("bday", "엄마 생일", in_days(world, days, 0), all_day=True)
+    scan(world)
+
+
+def tell(world, category="향수"):
+    world.press(world.card(), "적기", fields={"category": category, "budget": "5만"})
+
+
+def labels(prompt):
+    return [b["label"] for b in prompt.buttons]
+
+
+def asks(world):
+    return [p for p in world.cards() if p.buttons]
+
+
+def plan_of(world):
+    return world.session.scalar(
+        select(OrganizerPlan).execution_options(populate_existing=True)
+    )
+
+
+def expire(world):
+    """24시간이 지나도록 답하지 않은 것으로 만든다."""
+    world.session.execute(
+        update(Approval).values(expires_at=func.now() - timedelta(hours=1))
+    )
+    world.session.execute(update(Run).values(created_at=Run.created_at - timedelta(2)))
+
+
+def test_a_chosen_gift_can_be_swapped(world):
+    gifts(world)
+    world.press(world.card(), "준비할래요")
+    tell(world)
+    world.press(world.card(), "1. 선물1")
+    buy = world.card()
+    assert labels(buy) == [
+        "선물 준비 완료",
+        "다른 선물 추천받기",
+        "다음에 알림 받기",
+        "선물 준비 안 하기",
+    ]
+    world.press(buy, "다른 선물 추천받기")
+
+    offer = world.card()
+    assert "선물2" in offer.lines[0]
+    assert "이미 본 것: 선물1" in world.llm.asked[-1][1]
+    assert "선물 종류: 향수" in world.llm.asked[-1][1]  # 조건은 그대로다
+    world.press(offer, "1. 선물2")
+    again = world.card()  # 같은 날 같은 단계여도 새 카드가 올라온다
+    assert "선물2" in again.lines[0]
+    world.press(again, "선물 준비 완료")
+    world.press(world.card(), "캘린더에 넣기")
+    assert world.calendar.items["bday"].title == "엄마 생일 (🎁 선물 준비 완료)"
+    [post] = world.discord.posts.values()
+    assert "선물2" in post and "선물1" not in post
+
+
+def test_first_question_can_wait_and_comes_back(world):
+    gifts(world)
+    first = world.card()
+    assert labels(first) == ["준비할래요", "다음에 알림 받기", "선물 준비 안 하기"]
+    world.press(first, "다음에 알림 받기")
+    scan(world)
+    assert asks(world) == []  # 같은 날에는 다시 묻지 않는다
+
+    world.clock += timedelta(days=1)
+    scan(world)
+    again = world.card()
+    assert "엄마 생일" in again.title
+    asked = [text for _, text, _ in world.llm.asked]
+    assert asked.count("엄마 생일") == 1  # 종류는 다시 나누지 않는다
+    world.press(again, "준비할래요")
+    assert "적기" in labels(world.card())
+
+
+def test_waiting_on_an_offer_shows_the_same_gifts(world):
+    gifts(world)
+    world.press(world.card(), "준비할래요")
+    tell(world)
+    offer = world.card()
+    world.press(offer, "다음에 알림 받기")
+    scan(world)
+    assert asks(world) == []
+
+    world.clock += timedelta(days=1)
+    scan(world)
+    again = world.card()
+    assert again.lines[0] == offer.lines[0]
+    assert [s for s, _, _ in world.llm.asked].count("Search") == 1
+    world.press(again, "1. 선물1")
+    assert "선물1" in world.card().lines[0]
+
+
+def test_unanswered_offer_keeps_what_was_shown(world):
+    """만료 뒤 새로 찾으면 화면과 저장이 달라져 다른 선물이 골라졌다."""
+    gifts(world)
+    world.press(world.card(), "준비할래요")
+    tell(world)
+    world.card()
+    expire(world)
+    scan(world)
+    again = world.card()
+    assert "선물1" in again.lines[0]
+    world.press(again, "1. 선물1")
+    assert "선물1" in world.card().lines[0]
+
+
+def test_waiting_on_the_purchase_card_returns_at_nine(world):
+    gifts(world)
+    world.press(world.card(), "준비할래요")
+    tell(world)
+    world.press(world.card(), "1. 선물1")
+    world.press(world.card(), "다음에 알림 받기")
+    assert asks(world) == []
+    world.clock += timedelta(days=1, minutes=-1)  # 다음 날 8시 59분
+    assert asks(world) == []
+    world.clock += timedelta(minutes=1)
+    assert "선물1" in world.card().lines[0]
+
+
+def test_unanswered_question_is_asked_every_morning_until_the_eve(world):
+    gifts(world, days=3)
+    world.press(world.card(), "준비할래요")
+    old = world.card()
+    assert asks(world) == []
+    for _ in range(2):
+        world.clock += timedelta(days=1)
+        new = world.card()
+        assert new.id != old.id
+        assert world.press(old, "선물 준비 안 하기") == words.CLOSED
+        old = new
+    assert "다음에 알림 받기" not in labels(old)  # 전날에는 미룰 날이 없다
+    world.clock += timedelta(days=1)  # 당일에는 새로 묻지 않고 전날 카드가 남는다
+    assert asks(world) == []
+    tell_old = {"category": "향수", "budget": "5만"}
+    assert world.press(old, "적기", fields=tell_old) == "💌 답 받았어요!"
+
+
+def test_unanswered_first_question_is_not_limited_to_three_times(world):
+    gifts(world, days=10)
+    for _ in range(5):
+        assert "엄마 생일" in world.card().title
+        expire(world)
+        scan(world)
+    assert "엄마 생일" in world.card().title
+
+
+def test_no_reminder_on_the_day_itself(world):
+    gifts(world, days=2)
+    world.press(world.card(), "다음에 알림 받기")
+    world.clock += timedelta(days=2)
+    scan(world)
+    assert asks(world) == []
+
+
+@pytest.mark.parametrize("step", ["first", "terms", "offer", "buy"])
+def test_no_gift_ends_it_at_every_step(world, step):
+    gifts(world)
+    card = world.card()
+    if step != "first":
+        world.press(card, "준비할래요")
+        if step != "terms":
+            tell(world)
+            if step == "buy":
+                world.press(world.card(), "1. 선물1")
+        card = world.card()
+    world.press(card, "선물 준비 안 하기")
+    for _ in range(2):
+        scan(world)
+        assert asks(world) == []
+        world.clock += timedelta(days=1)
+    assert plan_of(world).status == "stopped"
+
+
+def test_new_terms_are_asked_after_five_searches(world):
+    gifts(world)
+    world.press(world.card(), "준비할래요")
+    tell(world)
+    for _ in range(4):
+        world.press(world.card(), "다른 선물 추천받기")
+    last = world.card()
+    assert "선물5" in last.lines[0]
+    assert "다른 선물 추천받기" not in labels(last)
+    world.press(last, "종류와 예산 다시 적기")
+    tell(world, "주방용품")
+    offer = world.card()  # 새 조건으로 다시 찾는다
+    assert "선물6" in offer.lines[0]
+    assert "주방용품" in world.llm.asked[-1][1]
+    assert "다른 선물 추천받기" in labels(offer)
+
+
+def test_swapping_after_the_last_search_asks_for_new_terms(world):
+    gifts(world)
+    world.press(world.card(), "준비할래요")
+    tell(world)
+    for _ in range(4):
+        world.press(world.card(), "다른 선물 추천받기")
+    world.press(world.card(), "1. 선물5")
+    world.press(world.card(), "다른 선물 추천받기")
+    assert "적기" in labels(world.card())
+
+
+def test_no_gift_found_offers_other_ways(world):
+    gifts(world)
+    world.llm.answers["Search"] = {"found": []}
+    world.press(world.card(), "준비할래요")
+    tell(world)
+    empty = world.card()
+    assert "찾지 못했어요" in empty.title
+    assert labels(empty) == [
+        "다른 선물 추천받기",
+        "종류와 예산 다시 적기",
+        "다음에 알림 받기",
+        "선물 준비 안 하기",
+    ]
+
+
+@pytest.mark.parametrize("change", ["removed", "moved"])
+def test_reminder_stops_when_the_event_is_gone(world, change):
+    gifts(world)
+    world.press(world.card(), "다음에 알림 받기")
+    world.calendar.items.pop("bday")
+    if change == "moved":
+        world.calendar.add("bday", "엄마 생일", in_days(world, 7, 0), all_day=True)
+    world.clock += timedelta(days=1)
+    scan(world)
+    found = asks(world)
+    assert len(found) == (1 if change == "moved" else 0)  # 옮긴 날로 한 번만 묻는다
+
+
+def test_overview_tells_when_it_will_remind(world):
+    gifts(world)
+    world.press(world.card(), "다음에 알림 받기")
+    tomorrow = world.clock + timedelta(days=1)
+    [line] = world.runner.overview(world.ids["organizer"])
+    assert f"{tomorrow:%m/%d}에 다시 알려 드려요" in line
+
+
+def test_gift_plan_made_before_the_reminder_columns(world):
+    """배포 전에 만든 계획과 카드도 이어서 쓴다."""
+    gifts(world)
+    world.press(world.card(), "준비할래요")
+    world.session.execute(update(OrganizerPlan).values(remind_on=None))
+    plan = plan_of(world)
+    assert "적기" in labels(world.card())
+    said = {"category": "향수", "budget": "5만"}
+    world.runner.submit(
+        world.ids["organizer"],
+        {"question": f"plan:{plan.id}:asking", "answer": "written", "fields": said},
+    )
+    assert "선물1" in world.card().lines[0]

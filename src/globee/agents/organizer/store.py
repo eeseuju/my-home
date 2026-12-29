@@ -85,6 +85,14 @@ def get_plan(session: Session, mine: UUID, plan_id: UUID) -> OrganizerPlan | Non
     return plan if plan is not None and plan.installation_id == mine else None
 
 
+def find_plan(session: Session, mine: UUID, source_key: str) -> OrganizerPlan | None:
+    return session.scalar(
+        select(OrganizerPlan)
+        .filter_by(installation_id=mine, source_key=source_key)
+        .execution_options(populate_existing=True)
+    )
+
+
 def move_plan(session: Session, plan_id: UUID, now: str, new: str, **values) -> bool:
     """지금 단계가 now일 때만 new로 옮긴다. 늦게 온 답이나 두 번 누른 답은 거짓."""
     changed = session.scalar(
@@ -100,7 +108,9 @@ def move_plan(session: Session, plan_id: UUID, now: str, new: str, **values) -> 
 def seen(session: Session, plan_id: UUID) -> list[OrganizerCandidate]:
     return list(
         session.scalars(
-            select(OrganizerCandidate).where(OrganizerCandidate.plan_id == plan_id)
+            select(OrganizerCandidate)
+            .where(OrganizerCandidate.plan_id == plan_id)
+            .order_by(OrganizerCandidate.round, OrganizerCandidate.seq)
         )
     )
 
@@ -117,14 +127,15 @@ def save_candidates(
 
 
 def select_candidate(session: Session, plan_id: UUID, round_: int, seq: int) -> None:
+    """하나만 고른 것으로 적는다. 전에 고른 것이 있으면 취소된다."""
     session.execute(
         update(OrganizerCandidate)
-        .where(
-            OrganizerCandidate.plan_id == plan_id,
-            OrganizerCandidate.round == round_,
-            OrganizerCandidate.seq == seq,
+        .where(OrganizerCandidate.plan_id == plan_id)
+        .values(
+            selected=and_(
+                OrganizerCandidate.round == round_, OrganizerCandidate.seq == seq
+            )
         )
-        .values(selected=True)
         .execution_options(synchronize_session=False)
     )
 
