@@ -3,6 +3,7 @@
 import json
 import secrets
 from collections.abc import Callable, Mapping
+from urllib.parse import urlsplit
 
 import jwt
 
@@ -62,6 +63,10 @@ def login_from_env(env: Mapping[str, str]) -> tuple[CheckToken, str | None] | No
     if issuer:
         return keycloak(issuer, audience="globee-api"), issuer
     if url:
+        parts = urlsplit(url)
+        local = parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1")
+        if parts.scheme != "https" and not local:  # http면 공개 열쇠를 바꿔치기당한다
+            raise ValueError("SUPABASE_URL은 https:// 주소여야 합니다")
         return supabase(url), None
     return None
 
