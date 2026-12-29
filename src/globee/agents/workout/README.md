@@ -168,7 +168,7 @@ DISCORD_WEBHOOK_WORKOUT=your-webhook-url
 
 ### 운동 에이전트 설치
 
-`globee.install`은 핏 글로비를 설치하지 않으므로 따로 설치합니다. `PUT /workspaces/{ws}/agents/workout`으로 설치할 때 `config.lat`와 `config.lon`을 함께 보낼 수 있습니다. 안 보내면 서울 시청 좌표(37.5665, 126.9780)를 씁니다. 아래 좌표는 테스트용 예시입니다.
+`uv run --env-file .env python -m globee.install`을 실행하면 핏 글로비도 기본 설정으로 설치됩니다. 이미 설치되어 있으면 설정을 바꾸지 않습니다. 따로 설치하려면 `PUT /workspaces/{ws}/agents/workout`을 부르며, 이때 `config.lat`와 `config.lon`을 함께 보낼 수 있습니다. 안 보내면 서울 시청 좌표(37.5665, 126.9780)를 씁니다. 아래 좌표는 테스트용 예시입니다.
 
 ```json
 {
