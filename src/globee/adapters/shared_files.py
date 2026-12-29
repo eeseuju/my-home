@@ -96,7 +96,7 @@ class SharedFiles:
         if first.get("mimeType") != FOLDER:
             return [first]
         files: list[dict] = []
-        more = {}
+        more: dict[str, str] = {}
         while True:
             page = self._drive_json(
                 session,
