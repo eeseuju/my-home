@@ -437,9 +437,11 @@ class Runner:
                 session, installation_id, agent.business_key(item)
             )
             if latest is not None:
-                if latest.status != S.SKIPPED or latest.attempt > 1:
-                    return S(latest.status), True
                 # 정기 실행에서 건너뛴 날에도 한 번은 수동으로 요청할 수 있다.
+                first_skip = latest.status == S.SKIPPED and latest.attempt == 1
+                # FAILED는 외부에 남은 것이 없다. 같은 날 다시 요청할 수 있다
+                if latest.status != S.FAILED and not first_skip:
+                    return S(latest.status), True
                 item = {**item, "attempt": latest.attempt + 1}
         run_id = self._start(agent, ctx, item)
         with self.db() as session:
