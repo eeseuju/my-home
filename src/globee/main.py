@@ -4,6 +4,7 @@ import logging
 import os
 
 from globee.adapters.discord import open_discord
+from globee.adapters.llm import open_llm
 from globee.adapters.tracing import decision_feedback, start_tracing
 from globee.agents import AGENTS
 from globee.core.api import create_app
@@ -47,6 +48,7 @@ app = create_app(
     starter=starter_agents(),
     auto_create=os.environ.get("AUTO_CREATE_GLOBE") == "1",
     first=FIRST_GLOBE,
+    llm=open_llm,
 )
 
 app.include_router(workout_pages)
