@@ -312,6 +312,7 @@ def create_app(
                 found = store.list_globes(session, me)
             return found
 
+    # 계정당 하나가 정책이지만 다중 생성 코드는 열어둔다
     @app.post("/workspaces", status_code=201)
     def create_globe(body: NewGlobe, me: User) -> dict:
         with runner.db() as session:
@@ -629,10 +630,14 @@ def create_app(
             return store.count_records(session, ws)
 
     @app.get("/workspaces/{ws}/visiting")
-    def visiting(ws: UUID, me: User) -> dict[str, bool]:
+    def visiting(ws: UUID, me: User) -> dict:
+        """방문 허용과 방문 수. 누가 왔는지는 주지 않는다."""
         with runner.db() as session:
             check_globe(session, ws, me)
-            return {"visitable": store.is_visitable(session, ws)}
+            return {
+                "visitable": store.is_visitable(session, ws),
+                **store.count_visits(session, ws),
+            }
 
     @app.put("/workspaces/{ws}/visiting")
     def set_visiting(ws: UUID, body: Visiting, me: User) -> dict[str, bool]:
@@ -641,31 +646,48 @@ def create_app(
             store.set_visitable(session, ws, body.visitable)
         return {"visitable": body.visitable}
 
-    def open_globe(session, ws: UUID) -> Workspace:
-        """방문을 받는 글로브. 없는 것과 닫은 것은 구별되지 않게 답한다."""
-        globe = store.get_globe(session, ws)
-        if globe is None or not store.is_visitable(session, ws):
+    @app.get("/workspaces/{ws}/invite")
+    def invite(ws: UUID, me: User) -> dict[str, str | None]:
+        with runner.db() as session:
+            check_globe(session, ws, me)
+            return {"code": store.get_invite(session, ws)}
+
+    @app.post("/workspaces/{ws}/invite")
+    def reset_invite(ws: UUID, me: User) -> dict[str, str]:
+        """초대 코드를 만들거나 초기화한다."""
+        with runner.db() as session:
+            check_globe(session, ws, me)
+            return {"code": store.reset_invite(session, ws)}
+
+    def open_globe(session, code: str) -> Workspace:
+        """초대 코드의 글로브. 없는 코드와 닫은 글로브는 구별되지 않게 답한다."""
+        ws = store.invited_globe(session, code)
+        globe = store.get_globe(session, ws) if ws else None
+        if globe is None or not store.is_visitable(session, globe.id):
             raise ApiError(404, "NOT_FOUND", "방문할 수 없는 글로브예요")
         return globe
 
     # 방문자에게는 겉모습(이름, 켜 둔 요정)만 준다. 방명록도 읽지 못한다
-    @app.get("/visit/{ws}")
-    def visit(ws: UUID, me: User) -> dict:
+    @app.get("/visit/{code}")
+    def visit(code: str, me: User) -> dict:
         with runner.db() as session:
-            globe = open_globe(session, ws)
-            rows = store.list_installations(session, ws)
+            globe = open_globe(session, code)
+            if globe.owner_user_id != me:
+                store.add_visit(session, globe.id, me)
+            rows = store.list_installations(session, globe.id)
             return {
                 "name": globe.name,
                 "fairies": [row.agent for row in rows if row.enabled],
             }
 
-    @app.post("/visit/{ws}/guestbook", status_code=201)
-    def sign_guestbook(ws: UUID, body: NewGuestEntry, me: User) -> dict:
+    @app.post("/visit/{code}/guestbook", status_code=201)
+    def sign_guestbook(code: str, body: NewGuestEntry, me: User) -> dict:
         with runner.db() as session:
-            if open_globe(session, ws).owner_user_id == me:
+            globe = open_globe(session, code)
+            if globe.owner_user_id == me:
                 raise ApiError(403, "FORBIDDEN", "내 글로브에는 남기지 않아요")
             entry = store.add_guest_entry(
-                session, ws, me, body.text, MAX_GUEST_ENTRIES, MAX_PER_GUEST
+                session, globe.id, me, body.text, MAX_GUEST_ENTRIES, MAX_PER_GUEST
             )
         if entry is None:
             raise ApiError(409, "GUESTBOOK_FULL", "방명록을 더 남길 수 없어요")

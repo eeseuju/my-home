@@ -5,6 +5,7 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import (
+    BigInteger,
     CheckConstraint,
     ForeignKey,
     Identity,
@@ -135,6 +136,30 @@ class GlobeVisit(Base):
     workspace_id: Mapped[UUID] = mapped_column(
         ForeignKey("workspaces.id"), primary_key=True
     )
+
+
+class InviteCode(Base):
+    """글로브의 지금 초대 코드."""
+
+    __tablename__ = "invite_codes"
+
+    workspace_id: Mapped[UUID] = mapped_column(
+        ForeignKey("workspaces.id"), primary_key=True
+    )
+    code: Mapped[str] = mapped_column(unique=True)
+    visit_total: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
+
+
+class Visit(Base):
+    """한 사람이 하루에 한 번 방문한 기록."""
+
+    __tablename__ = "visits"
+
+    workspace_id: Mapped[UUID] = mapped_column(
+        ForeignKey("workspaces.id"), primary_key=True
+    )
+    visitor: Mapped[str] = mapped_column(primary_key=True)
+    day: Mapped[date] = mapped_column(primary_key=True)
 
 
 class GuestEntry(Base):

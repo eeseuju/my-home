@@ -789,8 +789,12 @@ class Runner:
         return closed
 
     def purge_checkpoints(self) -> list[UUID]:
-        """끝난 지 오래된 실행의 멈춘 지점을 지운다. 실행 기록과 감사로그는 남는다."""
+        """끝난 지 오래된 실행의 멈춘 지점을 지운다. 실행 기록과 감사로그는 남는다.
+
+        오래된 방문 기록도 여기서 함께 지운다.
+        """
         with self.db() as session:
+            store.delete_old_visits(session)
             found = store.find_old_checkpoints(session, _PURGEABLE, CHECKPOINT_TTL)
         return self._delete_checkpoints(found)
 
