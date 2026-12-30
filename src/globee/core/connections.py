@@ -8,13 +8,17 @@ in_globe 밖(명령줄 시연 등)은 .env를 쓴다. 그래서 core가 에이�
 빠짐없이 in_globe 안이어야 한다.
 """
 
+import hashlib
+import hmac
 import os
+import re
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from uuid import UUID
 
 from cryptography.fernet import Fernet, InvalidToken
+from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -30,6 +34,19 @@ class ConnectionMissing(RejectedError, LookupUnavailable, KeyError):
 
     Todoist처럼 없어도 되는 도구는 KeyError로, 조회는 LookupUnavailable로 넘어간다.
     """
+
+
+class NotLinked(ConnectionMissing):
+    """남의 글로브에 그 서비스를 연결한 적이 없다. 있는데 못 여는 것과는 다르다."""
+
+
+# 화면에서 연결할 수 있는 서비스와 값의 모양. 모양이 다른 값으로는 요청을 보내지 않는다
+SHAPES = {
+    "discord": re.compile(r"https://discord\.com/api/webhooks/\d+/[\w-]+", re.ASCII),
+    "todoist": re.compile(r"[\w-]{16,200}", re.ASCII),
+    "google_calendar": re.compile(r"[\w.+-]{1,200}@[A-Za-z0-9.-]{1,100}", re.ASCII),
+}
+TODOIST_PROJECT = re.compile(r"[\w-]{1,64}", re.ASCII)
 
 
 @contextmanager
@@ -71,11 +88,30 @@ def lookup(service: str) -> str | None:
     if secret is None:
         if owner in owners():
             return None
-        raise ConnectionMissing(f"{service} 연결이 없어요")
+        raise NotLinked(f"{service} 연결이 없어요")
     try:
         return _fernet().decrypt(secret.encode()).decode()
     except InvalidToken:
         raise ConnectionMissing(f"{service} 연결을 열 수 없어요") from None
+
+
+def proof_code(workspace_id: UUID) -> str:
+    """캘린더가 내 것임을 보이려고 일정 제목에 적는 글. 글로브마다 다르고 서버만 만든다."""
+    _fernet()  # 키가 없거나 틀리면 만들지 않는다
+    key = os.environ["CONNECTION_ENCRYPTION_KEY"].encode()
+    mark = hmac.new(key, f"calendar:{workspace_id}".encode(), hashlib.sha256)
+    return f"globee-{mark.hexdigest()[:16]}"
+
+
+def not_linked(service: str) -> bool:
+    """지금 글로브에 그 서비스를 연결한 적이 없는지. 연결했는데 못 여는 것은 아니다."""
+    try:
+        lookup(service)
+    except NotLinked:
+        return True
+    except ConnectionMissing:
+        return False
+    return False
 
 
 def save(session: Session, workspace_id: UUID, service: str, value: str) -> None:
@@ -88,6 +124,20 @@ def save(session: Session, workspace_id: UUID, service: str, value: str) -> None
         .values(workspace_id=workspace_id, service=service, secret=secret)
         .on_conflict_do_update(
             index_elements=["workspace_id", "service"], set_={"secret": secret}
+        )
+    )
+
+
+def linked(session: Session, workspace_id: UUID) -> list[str]:
+    """연결해 둔 서비스 이름. 값은 읽지 않는다."""
+    query = select(Connection.service).where(Connection.workspace_id == workspace_id)
+    return sorted(session.scalars(query))
+
+
+def remove(session: Session, workspace_id: UUID, service: str) -> None:
+    session.execute(
+        delete(Connection).where(
+            Connection.workspace_id == workspace_id, Connection.service == service
         )
     )
 

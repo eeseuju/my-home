@@ -127,11 +127,15 @@ def test_concurrent_first_logins_make_one_globe(engine):  # noqa: F811
 
 def test_newcomer_cannot_open_owner_tools(session, db):
     _, _, ws = signed_up(session, db)
-    openers = [open_calendar, open_sheet, open_todoist, lambda: open_discord("fridge")]
     with in_globe(db, ws):
-        for opener in openers:
+        for opener in [open_calendar, open_sheet, open_todoist]:
             with pytest.raises(ConnectionMissing):
                 opener()
+        # Discord는 글 올리기를 건너뛰는 빈 것을 받는다. 주인의 웹훅은 들어 있지 않다
+        discord = open_discord("fridge")
+        assert not hasattr(discord, "url") and not hasattr(discord, "session")
+        with pytest.raises(ConnectionMissing):
+            discord.notify("x")
 
 
 def test_scheduled_runs_spend_no_ai_and_reach_nothing(session, db, monkeypatch):
@@ -155,7 +159,7 @@ def test_scheduled_runs_spend_no_ai_and_reach_nothing(session, db, monkeypatch):
     notices = [row.status for row in session.query(Outbox)]
     print("RUNS", runs, "NOTICES", notices)
     assert runs == [("WAITING_APPROVAL", [])]  # 저녁을 묻는 카드 하나뿐
-    assert notices == ["failed"]  # 주인의 웹훅으로 가지 않고 실패로 남는다
+    assert notices == []  # 주인의 웹훅으로 가지 않는다. 받을 곳이 없어 조용히 버린다
 
 
 def test_owner_id_is_a_setting(monkeypatch):

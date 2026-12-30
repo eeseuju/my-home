@@ -19,7 +19,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session as DbSession
 
 from globee.core import connections
-from globee.core.contract import Action
+from globee.core.contract import Action, skipped_action
 from globee.core.db import transaction
 from globee.core.errors import (
     LookupUnavailable,
@@ -233,6 +233,22 @@ class Discord:
         return None if response.status_code >= 500 else response
 
 
+class _Unlinked(Discord):
+    """Discord를 연결하지 않은 남의 글로브. 승인한 일의 글 올리기만 건너뛴다.
+
+    알림(notify)은 그대로 실패한다. 연결을 지워서 닿지 않는 옛 글은 지웠다고 하지 않는다.
+    """
+
+    def __init__(self, missing: connections.NotLinked) -> None:
+        self.missing = missing
+
+    def notify(self, content: str) -> None:
+        raise self.missing
+
+    def post_message_action(self) -> Action:
+        return skipped_action("discord.post_message")
+
+
 def _message_id(response: Response) -> str | None:
     """200으로 받은 메시지의 ID. 읽을 수 없으면 None."""
     if response.status_code != 200:
@@ -275,7 +291,11 @@ def open_discord(name: str) -> Discord:
     """DISCORD_BOT_TOKEN과 채널 번호(channel_for)가 있으면 봇이 그 채널에 올린다.
     없으면 name(dog, fridge...)의 DISCORD_WEBHOOK_<NAME>을 읽는다."""
     # 연결한 글로브는 그 웹훅만 쓴다. .env의 봇과 채널은 주인의 것이다
-    if linked := connections.lookup("discord"):
+    try:
+        linked = connections.lookup("discord")
+    except connections.NotLinked as error:
+        return _Unlinked(error)
+    if linked:
         if not WEBHOOK_URL.fullmatch(linked):
             raise RejectedError("연결한 값이 Discord 웹훅 주소가 아닙니다")
         return Discord(Session(), linked)

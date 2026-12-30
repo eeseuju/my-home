@@ -17,6 +17,7 @@ from requests import RequestException, Response, Session
 from globee.core import connections
 from globee.core.contract import Action
 from globee.core.errors import (
+    InvalidInput,
     LookupUnavailable,
     RejectedError,
     ResultUnknownError,
@@ -486,3 +487,46 @@ def open_calendar() -> GoogleCalendar:
     return GoogleCalendar(
         AuthorizedSession(credentials), calendar_id or os.environ["GOOGLE_CALENDAR_ID"]
     )
+
+
+def service_email() -> str:
+    """사용자가 자기 캘린더를 공유해 줄 로봇 계정."""
+    return Credentials.from_service_account_file(
+        os.environ["GOOGLE_SERVICE_ACCOUNT_FILE"], scopes=SCOPES
+    ).service_account_email
+
+
+def check_owner(calendar_id: str, code: str) -> None:
+    """code를 제목에 적은 일정이 그 캘린더에 있어야 한다. 남의 ID만 알아서는 못 붙인다.
+
+    남의 캘린더에 초대를 보내 일정을 띄울 수 있어서, 그 캘린더가 주최한 일정만 인정한다.
+    """
+    credentials = Credentials.from_service_account_file(
+        os.environ["GOOGLE_SERVICE_ACCOUNT_FILE"], scopes=SCOPES
+    )
+    calendar = GoogleCalendar(AuthorizedSession(credentials), calendar_id)
+    # q로 코드가 든 일정만 받고, 한 쪽에 최대한 담아 뒤로 밀리지 않게 한다
+    params = {"q": code, "singleEvents": "true", "maxResults": PAGE_SIZE}
+    response = calendar._read("GET", calendar.url, params=params)
+    if response.status_code in (403, 404):
+        raise InvalidInput(
+            "캘린더를 볼 수 없어요. 로봇 계정에 공유했는지 확인해 주세요"
+        )
+    if not response.ok:
+        raise LookupUnavailable(f"일정 목록 조회 거절: {response.status_code}")
+    try:
+        body = response.json()
+        role = body["accessRole"]
+        proven = any(
+            event.get("summary", "").strip() == code
+            and event.get("organizer", {}).get("email", "").lower()
+            == calendar_id.lower()
+            for event in body["items"]
+            if event.get("status") != "cancelled"
+        )
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise LookupUnavailable("일정 목록을 읽을 수 없습니다") from None
+    if role not in ("writer", "owner"):
+        raise InvalidInput("공유 권한을 '일정 변경'으로 해 주세요")
+    if not proven:
+        raise InvalidInput("확인 코드를 제목으로 한 일정을 그 캘린더에 만들어 주세요")

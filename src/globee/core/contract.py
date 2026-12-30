@@ -15,6 +15,7 @@ from pydantic import (
 )
 
 from globee.core.affinity import DECAY, MAX_SCORE, POINTS
+from globee.core.errors import LookupUnavailable, RejectedError
 
 # 친밀도 설정의 범위. 자식이 기본값만 바꿔 다시 선언해도 검사가 남게 타입에 붙인다
 RestDay = Annotated[int, Field(ge=1, le=60)]  # 마지막 활동 뒤 며칠째부터
@@ -67,6 +68,33 @@ class Action:
     undo: Callable[[str], object]  # external_id로 되돌리기. 돌려준 값은 쓰지 않는다
     verify: Callable[[str], bool]  # 지금 외부에 있는지 다시 조회
     find_existing: Callable[[str], str | None]  # 표식 -> external_id. 읽기만 한다
+
+
+# Action의 do가 이 값을 돌려주면 건너뛴 단계다. 외부에 만든 것이 없어
+# core는 그 ID로 verify와 undo를 부르지 않는다. 기록에는 이 값이 남는다
+SKIPPED = "skipped"
+
+
+def skipped_action(name: str) -> Action:
+    """연결이 없는 글로브에서 건너뛰는 단계.
+
+    건너뛴 ID에는 verify와 undo를 부르지 않는다. 불렸다면 전에 만든 진짜 글이나 할 일인데
+    연결이 없어 닿지 못하는 것이라, 지웠다고 하지 않는다.
+    """
+
+    def undo(external_id: str) -> None:
+        raise RejectedError("연결이 없어 만든 것을 지우지 못했습니다")
+
+    def verify(external_id: str) -> bool:
+        raise LookupUnavailable("연결이 없어 만든 것을 확인하지 못했습니다")
+
+    return Action(
+        name=name,
+        do=lambda data, marker: SKIPPED,
+        undo=undo,
+        verify=verify,
+        find_existing=lambda marker: None,
+    )
 
 
 @dataclass

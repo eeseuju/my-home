@@ -234,7 +234,8 @@ def test_public_recipes_fill_in_after_the_sheet(kitchen):
     assert len(kitchen.llm.asked) == asked  # 이미 저장한 레시피는 다시 정리하지 않는다
 
 
-def test_public_db_down_still_offers_sheet_recipes(kitchen):
+def test_public_db_down_still_offers_sheet_recipes(kitchen, monkeypatch):
+    monkeypatch.setenv("GLOBE_OWNER_IDS", "user-1")  # 주인 글로브는 Discord에 올린다
     kitchen.recipes.broken = True
     fill(kitchen)
     kitchen.desk.submit("fridge", {"cook": True})
