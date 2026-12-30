@@ -8,6 +8,7 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 SEOUL = ZoneInfo("Asia/Seoul")
+REMIND_AT = timedelta(hours=9)  # 아침 9시에 다시 묻는다
 TAGGED = re.compile(r"^\s*\[[^\]]+\]")  # [운동], [전세], [모임]: 요정이 만든 일정
 
 # 시트의 열 이름. Muse가 어떤 이름으로 적어도 되게 여러 개를 받는다. 앞의 것이 먼저다
@@ -166,6 +167,22 @@ def fits(kind: str, price: int | None, answer: str, budget: int | None) -> bool:
 def days_to_scan(today: date, lead: int) -> list[date]:
     """내일부터 lead일 뒤까지. lead가 7 이상이면 토요일이 꼭 들어간다."""
     return [today + timedelta(days=n) for n in range(1, lead + 1)]
+
+
+def remind_day(now: datetime, target: date) -> date:
+    """다시 물을 날. 보통 내일이고, 당일에는 알리지 않으므로 전날을 넘기지 않는다."""
+    return min(now.date() + timedelta(days=1), target - timedelta(days=1))
+
+
+def asked_day(now: datetime, remind: date, target: date, snoozed: bool) -> date | None:
+    """질문 카드가 어느 날의 것인지. 아침 9시마다 날이 바뀌어 새 카드가 된다.
+
+    미뤄 둔 질문은 알릴 날의 9시까지 None이다. 당일에는 전날 카드를 그대로 둔다.
+    """
+    turn = min((now - REMIND_AT).date(), target - timedelta(days=1))
+    if turn >= remind:
+        return turn
+    return None if snoozed else remind - timedelta(days=1)
 
 
 def read_time(day: str, clock: str, hours: str, saturday: date) -> tuple[datetime, ...]:

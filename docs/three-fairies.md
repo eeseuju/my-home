@@ -30,9 +30,31 @@
 | `rules.py` | 판단 규칙 | 시트 읽는 법, 종류·예산 맞추기, 금액과 시간 읽기, 확인할 날짜 |
 | `schema.py` | LLM 지시문과 답 형식 | 일정 분류, 목록에서 고르기, 집에서 할 활동 제안 |
 | `store.py` | DB 읽기·쓰기 | 관심 목록, 계획, 후보 |
-| `models.py`, `sql/001_organizer.sql`, `sql/002_interest_note.sql`, `sql/003_places.sql` | 테이블 | `organizer_interests`, `organizer_plans`, `organizer_candidates`, `organizer_places`, `organizer_landmarks` |
+| `models.py`, `sql/001_organizer.sql`, `sql/002_interest_note.sql`, `sql/003_places.sql`, `sql/004_gift_reminder.sql` | 테이블 | `organizer_interests`, `organizer_plans`, `organizer_candidates`, `organizer_places`, `organizer_landmarks` |
 | `places.py` | 음식관광 DB 식당을 고르는 규칙 | 받은 자료 정리, 동네 이름 풀기, 거리, 밥집 거르기 |
 | `__main__.py` | 식당 자료 새로 받기 | 전체를 받아 `organizer_places`에 저장 |
+
+### 선물은 정할 때까지 끝나지 않는다
+
+```text
+START ─새 일정──▶ classify ─▶ ask_first ─준비할래요──▶ open_plan ─▶ (종류·예산 질문)
+      ─알림 날──▶ resume ──▶ 멈춘 단계(ask_first 또는 recommend)
+      ─추천할 것─▶ recommend ─▶ choose ─고르기────▶ keep ─▶ (구매 질문)
+                                       ─다른 선물──▶ next_round
+      ask_first, choose ─다음에 알림──▶ snooze
+```
+
+| 버튼 | 하는 일 |
+| --- | --- |
+| 다른 선물 추천받기 | 이미 본 것을 빼고 같은 조건으로 새로 추천한다. 선물을 고른 뒤에도 누를 수 있고, 전에 고른 것은 취소된다 |
+| 종류와 예산 다시 적기 | 찾지 못했거나 같은 조건으로 5번 찾아봤을 때 나온다 |
+| 다음에 알림 받기 | 단계는 그대로 두고 다음 날 다시 묻는다. 추천 카드는 본 것을 그대로 다시 보여 준다 |
+| 선물 준비 안 하기 | 끝낸다. 다시 묻지 않는다 |
+
+- 답하지 않아도 일정 전날까지 하루 한 번 다시 묻는다. 당일에는 새로 묻지 않고, 전날부터는 미루는 버튼이 없다.
+- 종류·예산 질문과 구매 질문은 봇만 켜져 있어도 아침 9시에 새 카드로 올라온다.
+- 첫 질문과 추천 카드는 9시 정기 실행(API 서버)이나 `/정리`가 있어야 다시 올라온다. 답하지 않은 카드는 24시간 뒤에 만료되므로 그다음 실행 때 다시 묻는다.
+- 다시 물을 때 캘린더에서 일정이 없어졌거나 날짜가 바뀌었으면 그 계획은 끝낸다.
 
 ## 냉장고 요정 `src/globee/agents/fridge/`
 
