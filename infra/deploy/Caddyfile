@@ -1,0 +1,9 @@
+# __DOMAIN__ 자리는 setup.sh가 채운다. HTTPS 인증서는 Caddy가 스스로 받고 갱신한다.
+__DOMAIN__ {
+	redir / /house/
+	# API 설명서는 밖에 보이지 않게 한다. 내 컴퓨터에서는 그대로 열린다
+	respond /docs* 404
+	respond /redoc* 404
+	respond /openapi.json 404
+	reverse_proxy 127.0.0.1:8000
+}

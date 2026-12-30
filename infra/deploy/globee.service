@@ -1,0 +1,28 @@
+[Unit]
+Description=Globee API and web
+After=network-online.target
+Wants=network-online.target
+# 설정이 틀려 계속 죽으면 5분에 5번까지만 다시 켠다
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+User=globee
+Group=globee
+WorkingDirectory=/opt/globee/app
+# root만 읽는 파일(600). systemd가 읽어 환경변수로 넘긴다
+EnvironmentFile=/etc/globee/globee.env
+# 워커는 1개. 예약 작업이 서버 안에서 돌아서 여러 개면 같은 일을 겹쳐 한다
+ExecStart=/opt/globee/app/.venv/bin/uvicorn globee.main:app --host 127.0.0.1 --port 8000 --workers 1
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+# 파일 시스템 전체가 읽기 전용이고 /tmp만 따로 쓴다. 서버가 파일을 쓰는 곳은 번역 요정과
+# 구글 로그인 명령뿐이라 ReadWritePaths는 두지 않았다(코드 검색으로 확인). 번역 요정은 노트북
+# 전용이다. 이 서버에 설치하게 되면 TRANSLATOR_DIR과 그 폴더의 ReadWritePaths를 함께 넣는다
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
