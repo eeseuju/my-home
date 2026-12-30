@@ -1,8 +1,10 @@
 """실행과 승인을 저장하고 읽는다. core 테이블의 읽기·쓰기는 이 파일에만 둔다."""
 
+import secrets
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import (
     ScalarSelect,
@@ -27,9 +29,11 @@ from globee.core.models import (
     BotPrompt,
     GlobeVisit,
     GuestEntry,
+    InviteCode,
     Memo,
     Outbox,
     Run,
+    Visit,
     Workspace,
 )
 from globee.core.states import (
@@ -655,6 +659,70 @@ def set_visitable(session: Session, workspace_id: UUID, visitable: bool) -> None
         )
     else:
         session.execute(delete(GlobeVisit).filter_by(workspace_id=workspace_id))
+
+
+# 헷갈리는 글자(0 O 1 I L)는 뺀다
+INVITE_LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+
+
+def get_invite(session: Session, workspace_id: UUID) -> str | None:
+    return session.scalar(
+        select(InviteCode.code).where(InviteCode.workspace_id == workspace_id)
+    )
+
+
+def reset_invite(session: Session, workspace_id: UUID) -> str:
+    """새 코드를 만든다. 옛 코드는 바로 못 쓴다."""
+    code = "".join(secrets.choice(INVITE_LETTERS) for _ in range(8))
+    session.execute(
+        insert(InviteCode)
+        .values(workspace_id=workspace_id, code=code)
+        .on_conflict_do_update(index_elements=["workspace_id"], set_={"code": code})
+    )
+    return code
+
+
+def invited_globe(session: Session, code: str) -> UUID | None:
+    return session.scalar(
+        select(InviteCode.workspace_id).where(InviteCode.code == code.upper())
+    )
+
+
+def _today():
+    return datetime.now(ZoneInfo("Asia/Seoul")).date()
+
+
+def add_visit(session: Session, workspace_id: UUID, visitor: str) -> None:
+    """같은 사람은 하루 한 번만 센다."""
+    added = session.scalar(
+        insert(Visit)
+        .values(workspace_id=workspace_id, visitor=visitor, day=_today())
+        .on_conflict_do_nothing()
+        .returning(Visit.day)
+    )
+    if added:
+        session.execute(
+            update(InviteCode)
+            .where(InviteCode.workspace_id == workspace_id)
+            .values(visit_total=InviteCode.visit_total + 1)
+        )
+
+
+def count_visits(session: Session, workspace_id: UUID) -> dict[str, int]:
+    total = session.scalar(
+        select(InviteCode.visit_total).where(InviteCode.workspace_id == workspace_id)
+    )
+    today = session.scalar(
+        select(func.count()).where(
+            Visit.workspace_id == workspace_id, Visit.day == _today()
+        )
+    )
+    return {"total": total or 0, "today": today or 0}
+
+
+def delete_old_visits(session: Session) -> None:
+    """방문자 ID는 90일만 둔다. 총 수는 invite_codes에 남는다."""
+    session.execute(delete(Visit).where(Visit.day < _today() - timedelta(days=90)))
 
 
 def add_guest_entry(

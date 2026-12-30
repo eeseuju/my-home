@@ -42,6 +42,7 @@ MAX_TEXT = 200  # 기록 원문 최대 글자 수 (앞뒤 공백 제외)
 MAX_PAST_DAYS = 14  # 이보다 오래된 날짜의 기록은 받지 않는다
 MAX_KEY = 100  # input_key 최대 글자 수
 MAX_ATTEMPTS = 2  # 기록 하나를 나눠 보는 실행 횟수. 넘으면 확인 필요로 둔다
+MAX_LOGS = 30  # 화면에 보여 주는 최근 기록 수
 ASK_DAYS = 1  # 물어본 다음 날까지만 묻고, 그 뒤에는 조용히 내린다
 
 
@@ -178,7 +179,9 @@ class WorkoutAgent:
             ]
 
     def view(self, ctx: PlatformContext, query: dict[str, str]) -> dict:
-        """운동 선택 목록이나 저장 직후 추출 상태를 돌려준다."""
+        """운동 선택 목록, 최근 기록, 저장 직후 추출 상태 중 하나를 돌려준다."""
+        if query.get("logs") == "recent":
+            return {"logs": self._recent_logs(UUID(ctx.installation_id))}
         if "category" in query:
             category = query["category"]
             if category not in ctx.config.split:
@@ -214,6 +217,38 @@ class WorkoutAgent:
         if status is None:
             raise InvalidInput("확인할 운동 기록이 없어요")
         return {"parse_status": status}
+
+    def _recent_logs(self, mine: UUID) -> list[dict]:
+        """최근 운동 기록. 적은 글은 빼고 나눈 운동만 준다."""
+        with self.db() as session:
+            logs = session.scalars(
+                select(WorkoutLog)
+                .where(WorkoutLog.installation_id == mine)
+                .order_by(WorkoutLog.done_on.desc(), WorkoutLog.created_at.desc())
+                .limit(MAX_LOGS)
+            ).all()
+            rows = session.execute(
+                select(WorkoutSessionItem, WorkoutExercise)
+                .join(
+                    WorkoutExercise,
+                    WorkoutExercise.exercise_id == WorkoutSessionItem.exercise_id,
+                )
+                .where(WorkoutSessionItem.log_id.in_([log.id for log in logs]))
+                .order_by(WorkoutSessionItem.id)
+            ).all()
+            lines: dict[UUID, list[str]] = {}
+            for item, exercise in rows:
+                line = proposal.routine_line(item, exercise)
+                lines.setdefault(item.log_id, []).append(line)
+            return [
+                {
+                    "id": str(log.id),
+                    "category": log.category,
+                    "done_on": log.done_on.isoformat(),
+                    "items": lines.get(log.id, []),
+                }
+                for log in logs
+            ]
 
     def overview(self, ctx: PlatformContext) -> list[str]:
         today = self.today()

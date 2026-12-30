@@ -12,6 +12,8 @@ from sqlalchemy import select
 
 from globee.adapters import google_calendar, google_sheets
 from globee.adapters.discord import open_discord
+from globee.adapters.google_calendar import open_calendar
+from globee.adapters.local_calendar import LocalCalendar
 from globee.adapters.todoist import open_todoist
 from globee.core import connections, store
 from globee.core.connections import ConnectionMissing, in_globe, lookup
@@ -87,11 +89,29 @@ THEIRS = ["their-calendar", "their-sheet", "their-todoist", HOOK + "2/theirs"]
 SERVICES = ["google_calendar", "google_sheet", "todoist", "discord"]
 
 
-@pytest.mark.parametrize("opener", OPENERS)
+@pytest.mark.parametrize("opener", [sheet_id, todoist_token])
 def test_stranger_cannot_open_owner_tools(session, db, opener):
     stranger, _ = globe(session, "stranger")
     with in_globe(db, stranger), pytest.raises(ConnectionMissing):
         opener()
+
+
+def test_stranger_gets_the_app_calendar_not_the_owners(session, db):
+    stranger, _ = globe(session, "stranger")
+    with in_globe(db, stranger):
+        opened = open_calendar()
+    assert isinstance(opened, LocalCalendar) and opened.workspace_id == stranger
+    assert not hasattr(opened, "calendar_id") and not hasattr(opened, "session")
+
+
+def test_stranger_gets_a_discord_without_the_owner_address(session, db):
+    """글 올리기를 건너뛰는 빈 것을 받는다. 주인의 웹훅은 들어 있지 않다."""
+    stranger, _ = globe(session, "stranger")
+    with in_globe(db, stranger):
+        opened = open_discord("fake")
+    assert not hasattr(opened, "url") and not hasattr(opened, "session")
+    with pytest.raises(ConnectionMissing):
+        opened.notify("x")
 
 
 @pytest.mark.parametrize("who", ["demo-user", "login-id"])

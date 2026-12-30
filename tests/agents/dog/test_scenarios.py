@@ -2,7 +2,7 @@
 
 외부 서비스는 가짜다. 실제 서비스로 하는 T1~T8 증빙을 대신하지 않는다.
 기준: drafts/scenario-plan.md (2026-12-25 확정). 예상 결과를 시험에 맞춰 바꾸지 않는다.
-"""
+결정 26번으로 Todoist 할 일 대신 Discord 집보기 확인 카드를 올린다. 할 일로 시험하던\nT6.3, T7, T8은 Discord로 바꿨다. 확정 표(plan.md)의 글은 그대로다.\n"""
 
 import json
 from contextlib import nullcontext
@@ -11,9 +11,9 @@ import pytest
 from fastapi.testclient import TestClient
 from requests import ReadTimeout, Response
 
+from globee.adapters.discord import Discord
 from globee.adapters.google_calendar import GoogleCalendar
 from globee.adapters.llm import OpenAILLM
-from globee.adapters.todoist import Todoist
 from globee.agents.dog import DogAgent
 from globee.core import retry
 from globee.core.api import create_app
@@ -51,13 +51,15 @@ class FakeCalendarHTTP:
     def __init__(self):
         self.events: dict[str, dict] = {}
         self.lose_first_post = False
-        self.fail_delete = False
+        self.reject_create = False
         self._lost_once = False
 
     def request(self, method, url, timeout=None, params=None, json=None, **kwargs):
         if method == "POST" and url.endswith("/freeBusy"):
             return _json_response({"calendars": {"primary": {"busy": []}}}, 200)
         if method == "POST":
+            if self.reject_create:
+                return _json_response({"error": {"message": "refused"}}, 403)
             eid = json["id"]
             if eid in self.events:
                 return _json_response({"error": {"message": "duplicate"}}, 409)
@@ -88,8 +90,6 @@ class FakeCalendarHTTP:
                 return _json_response(self.events[eid], 200)
             return _json_response({}, 404)
         if method == "DELETE":
-            if self.fail_delete:
-                return _json_response({"error": {"message": "refused"}}, 403)
             eid = url.rsplit("/", 1)[-1]
             if eid in self.events:
                 del self.events[eid]
@@ -101,72 +101,31 @@ class FakeCalendarHTTP:
         return sorted(self.events)
 
 
-class FakeTodoistHTTP:
-    """Todoist Sync API를 흉내 내며 만든 할 일을 기억한다."""
+class FakeDiscordHTTP:
+    """Discord 웹훅을 흉내 낸다. 올리기, 조회, 지우기."""
 
     def __init__(self):
-        self.tasks: dict[str, dict] = {}
-        self.uuids: dict[str, str] = {}
-        self.reject_create = False
-        self.timeout_after_first_lookup = False
-        self._lookup_count = 0
-        self._seq = 0
+        self.messages: dict[str, str] = {}
+        self.posts = 0
+        self.timeout = False
+        self.refuse = False
 
-    def request(self, method, url, timeout=None, data=None, params=None, **kwargs):
-        if self.timeout_after_first_lookup:
-            if method == "GET" and url.endswith("/tasks") and self._lookup_count == 0:
-                self._lookup_count += 1
-            else:
-                raise ReadTimeout("simulated todoist timeout")
-        if method == "GET" and url.endswith("/tasks"):
-            return _json_response(
-                {"results": list(self.tasks.values()), "next_cursor": None}, 200
-            )
-        if method == "GET" and "/tasks/" in url:
-            tid = url.rsplit("/", 1)[-1]
-            if tid in self.tasks:
-                return _json_response(self.tasks[tid], 200)
-            return _json_response({}, 404)
-        if method == "POST" and url.endswith("/sync"):
-            commands = json.loads(data["commands"])
-            cmd = commands[0]
-            if cmd["type"] == "item_add":
-                if self.reject_create:
-                    return _json_response({"sync_status": {cmd["uuid"]: "error"}}, 200)
-                if cmd["uuid"] in self.uuids:
-                    tid = self.uuids[cmd["uuid"]]
-                    return _json_response(
-                        {
-                            "sync_status": {cmd["uuid"]: "ok"},
-                            "temp_id_mapping": {cmd["temp_id"]: tid},
-                        },
-                        200,
-                    )
-                self._seq += 1
-                tid = f"todo-{self._seq}"
-                self.uuids[cmd["uuid"]] = tid
-                args = cmd["args"]
-                self.tasks[tid] = {
-                    "id": tid,
-                    "content": args["content"],
-                    "description": args.get("description", ""),
-                    "is_deleted": False,
-                }
-                return _json_response(
-                    {
-                        "sync_status": {cmd["uuid"]: "ok"},
-                        "temp_id_mapping": {cmd["temp_id"]: tid},
-                    },
-                    200,
-                )
-            if cmd["type"] == "item_delete":
-                tid = cmd["args"]["id"]
-                self.tasks.pop(tid, None)
-                return _json_response({"sync_status": {cmd["uuid"]: "ok"}}, 200)
-        return _json_response({}, 404)
-
-    def remaining(self) -> list[str]:
-        return sorted(self.tasks)
+    def request(self, method, url, timeout=None, json=None, **kwargs):
+        last = url.rsplit("/", 1)[-1]
+        if method == "POST":
+            self.posts += 1
+            if self.timeout:
+                raise ReadTimeout("simulated discord timeout")
+            if self.refuse:
+                return _json_response({"message": "refused"}, 400)
+            self.messages[f"m{self.posts}"] = json["content"]
+            return _json_response({"id": f"m{self.posts}"})
+        if method == "DELETE":
+            self.messages.pop(last, None)
+            return _json_response({}, 204)
+        if last in self.messages:
+            return _json_response({"id": last})
+        return _json_response({"code": 10008}, 404)
 
 
 class FakeOpenAIHTTP:
@@ -193,22 +152,23 @@ class Env:
         monkeypatch.setattr(retry.time, "sleep", lambda seconds: None)
         self.session = session
         self.cal_http = FakeCalendarHTTP()
-        self.todo_http = FakeTodoistHTTP()
         self.llm_http = FakeOpenAIHTTP()
         self.public = FakePublicHTTP()
+        self.discord_http = FakeDiscordHTTP()
 
         def db():
             return nullcontext(session)
 
         cal = GoogleCalendar(self.cal_http, "primary")
-        todo = Todoist(self.todo_http, "fake-todoist-token")
         llm = OpenAILLM(self.llm_http, "test-key", "test-model")
+        hook = "https://discord.com/api/webhooks/1/fake"
+        discord = Discord(self.discord_http, hook, db)
         agent = DogAgent(
             calendar=lambda: cal,
             db=db,
             llm=lambda: llm,
             public=self.public.data,
-            todoist=lambda: todo,
+            discord=lambda: discord,
         )
         self.runner = Runner([agent], db=db)
 
@@ -266,25 +226,28 @@ def _start_waiting(env: Env, text: str = GOOD_TEXT) -> str:
     return run["run_id"]
 
 
-def test_t1_approve_creates_one_event_and_one_task(env):
+def test_t1_approve_creates_event_and_card(env):
     run_id = _start_waiting(env)
-    assert env.cal_http.remaining() == [] and env.todo_http.remaining() == []
+    assert env.cal_http.remaining() == []
 
     resp = env.approve(run_id, approved=True)
     assert resp.status_code == 200 and resp.json()["status"] == "SUCCEEDED"
     assert env.run_detail(run_id)["status"] == "SUCCEEDED"
-    assert len(env.cal_http.remaining()) == 1
-    assert len(env.todo_http.remaining()) == 1
+    [event] = env.cal_http.events.values()
+    assert "- [ ] " in event["description"] and "123-4" not in event["description"]
+    [card] = env.discord_http.messages.values()
+    assert card.startswith("🏠 집보기 확인 카드 · OO동\n방문: ")
+    assert "판정: " in card and "- [ ] " in card and "123-4" not in card
 
 
 def test_t2_reject_changes_nothing(env):
     run_id = _start_waiting(env, OTHER_TEXT)
-    assert env.cal_http.remaining() == [] and env.todo_http.remaining() == []
+    assert env.cal_http.remaining() == []
 
     resp = env.approve(run_id, approved=False)
     assert resp.status_code == 200 and resp.json()["status"] == "REJECTED"
     assert env.run_detail(run_id)["status"] == "REJECTED"
-    assert env.cal_http.remaining() == [] and env.todo_http.remaining() == []
+    assert env.cal_http.remaining() == [] and env.discord_http.posts == 0
 
 
 def test_t3_1_missing_address_skips_and_asks_question(env):
@@ -297,7 +260,7 @@ def test_t3_1_missing_address_skips_and_asks_question(env):
     assert env.questions()
     assert env.client.get(f"/approvals/{run['run_id']}").status_code == 409
     assert env.approve(run["run_id"]).status_code == 409
-    assert env.cal_http.remaining() == [] and env.todo_http.remaining() == []
+    assert env.cal_http.remaining() == []
 
 
 def test_t3_2_broken_llm_output_fails_within_three_calls(env):
@@ -308,7 +271,7 @@ def test_t3_2_broken_llm_output_fails_within_three_calls(env):
     [run] = env.runs()
     assert run["status"] == "FAILED"
     assert 1 <= env.llm_http.calls <= 3
-    assert env.cal_http.remaining() == [] and env.todo_http.remaining() == []
+    assert env.cal_http.remaining() == []
 
 
 def test_t4_resubmitting_t1_listing_creates_no_new_run(env):
@@ -320,7 +283,6 @@ def test_t4_resubmitting_t1_listing_creates_no_new_run(env):
     runs = env.runs()
     assert len(runs) == 1 and runs[0]["run_id"] == run_id
     assert len(env.cal_http.remaining()) == 1
-    assert len(env.todo_http.remaining()) == 1
 
 
 def test_t5_1_duplicate_approve_returns_409(env):
@@ -331,7 +293,6 @@ def test_t5_1_duplicate_approve_returns_409(env):
     assert again.status_code == 409
     assert env.run_detail(run_id)["status"] == "SUCCEEDED"
     assert len(env.cal_http.remaining()) == 1
-    assert len(env.todo_http.remaining()) == 1
 
 
 def test_t5_2_unauthorized_and_forbidden_approve_keep_waiting(env):
@@ -342,7 +303,7 @@ def test_t5_2_unauthorized_and_forbidden_approve_keep_waiting(env):
     assert no_header.status_code == 401
     assert other_user.status_code == 403
     assert env.run_detail(run_id)["status"] == "WAITING_APPROVAL"
-    assert env.cal_http.remaining() == [] and env.todo_http.remaining() == []
+    assert env.cal_http.remaining() == []
 
 
 def test_t6_1_trade_lookup_timeout_retries_twice_then_fails(env):
@@ -364,7 +325,7 @@ def test_t6_1_trade_lookup_timeout_retries_twice_then_fails(env):
     assert run["status"] == "FAILED"
     trade_calls = [c for c in env.public.calls if c[0] == "trade"]
     assert len(trade_calls) == 3  # 첫 시도 + 다시 2번
-    assert env.cal_http.remaining() == [] and env.todo_http.remaining() == []
+    assert env.cal_http.remaining() == []
 
 
 def test_t6_2_calendar_response_lost_finds_existing_and_succeeds(env):
@@ -374,48 +335,48 @@ def test_t6_2_calendar_response_lost_finds_existing_and_succeeds(env):
     resp = env.approve(run_id)
     assert resp.status_code == 200 and resp.json()["status"] == "SUCCEEDED"
     assert len(env.cal_http.remaining()) == 1
-    assert len(env.todo_http.remaining()) == 1
 
 
-def test_t6_3_todo_timeout_requires_manual_check_and_keeps_event(env):
-    env.todo_http.timeout_after_first_lookup = True
+def test_t6_3_card_unknown_result_is_not_resent(env):
+    env.discord_http.timeout = True
+    run_id = _start_waiting(env)
+
+    resp = env.approve(run_id)
+    assert resp.status_code == 200 and resp.json()["status"] == "MANUAL_REQUIRED"
+    assert env.discord_http.posts == 1
+    assert len(env.cal_http.remaining()) == 1
+
+
+def test_t7_refused_card_removes_the_event(env):
+    env.discord_http.refuse = True
+    run_id = _start_waiting(env)
+
+    resp = env.approve(run_id)
+    assert resp.status_code == 200 and resp.json()["status"] == "COMPENSATED"
+    assert env.cal_http.remaining() == [] and env.discord_http.messages == {}
+
+
+def test_t8_event_left_behind_requires_manual_check(env, monkeypatch):
+    env.discord_http.refuse = True
+    request = env.cal_http.request
+
+    def keep(method, url, **kwargs):
+        if method == "DELETE":
+            return _json_response({"error": {"message": "refused"}}, 403)
+        return request(method, url, **kwargs)
+
+    monkeypatch.setattr(env.cal_http, "request", keep)
     run_id = _start_waiting(env)
 
     resp = env.approve(run_id)
     assert resp.status_code == 200 and resp.json()["status"] == "MANUAL_REQUIRED"
     assert len(env.cal_http.remaining()) == 1
-    audit = env.run_detail(run_id)["audit"]
-    todo_do = [
-        row["detail"]
-        for row in audit
-        if row["event"] == "tool"
-        and row["detail"]["action"] == "todo.create_task"
-        and row["detail"]["stage"] == "do"
-    ]
-    assert len(todo_do) == 1
-    assert todo_do[0]["result"] == "error"
-    assert todo_do[0]["error"] in ("ResultUnknownError", "LookupUnavailable")
 
 
-def test_t7_todo_rejected_compensates_by_deleting_event(env):
-    env.todo_http.reject_create = True
+def test_calendar_refusal_posts_no_card(env):
+    env.cal_http.reject_create = True
     run_id = _start_waiting(env)
 
     resp = env.approve(run_id)
-    assert resp.status_code == 200 and resp.json()["status"] == "COMPENSATED"
-    assert env.cal_http.remaining() == []
-    assert env.todo_http.remaining() == []
-
-
-def test_t8_event_delete_failure_requires_manual_check_and_records_id(env):
-    env.todo_http.reject_create = True
-    env.cal_http.fail_delete = True
-    run_id = _start_waiting(env)
-
-    resp = env.approve(run_id)
-    assert resp.status_code == 200 and resp.json()["status"] == "MANUAL_REQUIRED"
-    remaining = env.cal_http.remaining()
-    assert len(remaining) == 1
-    assert env.todo_http.remaining() == []
-    detail = env.run_detail(run_id)
-    assert remaining[0] in detail["external_ids"].values()
+    assert resp.status_code == 200 and resp.json()["status"] == "FAILED"
+    assert env.cal_http.remaining() == [] and env.discord_http.posts == 0

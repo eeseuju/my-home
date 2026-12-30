@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import date
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, Query, Request, Response
@@ -21,6 +21,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    SecretStr,
     StrictBool,
     StrictInt,
     StringConstraints,
@@ -28,13 +29,13 @@ from pydantic import (
 )
 from sqlalchemy.exc import DataError
 
-from globee.core import settings, store, words
+from globee.core import connections, settings, store, words
 from globee.core.affinity import MAX_SCORE
 from globee.core.auth import CheckToken, LoginUnavailable
 from globee.core.chat import MAX_CHAT, SEVERAL, Choice, choose
-from globee.core.connections import in_globe
+from globee.core.connections import ConnectionMissing, in_globe
 from globee.core.contract import AgentConfig
-from globee.core.errors import Busy, InvalidInput
+from globee.core.errors import Busy, InvalidInput, LookupUnavailable
 from globee.core.models import AgentInstallation, Memo, Run, Workspace
 from globee.core.quota import QuotaExceeded
 from globee.core.runner import (
@@ -86,6 +87,19 @@ class Install(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     config: dict = Field(default_factory=dict)
+
+
+class Connect(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    value: SecretStr  # 웹훅 주소, 토큰, 캘린더 ID. 응답과 로그에 남기지 않는다
+    project_id: str | None = None  # todoist만. 비우면 관리함(Inbox)
+
+
+class TodoCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    done: StrictBool
 
 
 class AgentChange(BaseModel):
@@ -193,6 +207,9 @@ def create_app(
     auto_create: bool = False,
     first: tuple[str, ...] = (),
     llm: Callable[[], Any] | None = None,
+    check_todoist: Callable[[str, str | None], None] | None = None,
+    check_calendar: Callable[[str, str], None] | None = None,
+    calendar_account: Callable[[], str] | None = None,
 ) -> FastAPI:
     """login_url은 Keycloak realm 주소. /docs의 로그인 화면에만 쓴다.
 
@@ -295,6 +312,7 @@ def create_app(
                 found = store.list_globes(session, me)
             return found
 
+    # 계정당 하나가 정책이지만 다중 생성 코드는 열어둔다
     @app.post("/workspaces", status_code=201)
     def create_globe(body: NewGlobe, me: User) -> dict:
         with runner.db() as session:
@@ -612,10 +630,14 @@ def create_app(
             return store.count_records(session, ws)
 
     @app.get("/workspaces/{ws}/visiting")
-    def visiting(ws: UUID, me: User) -> dict[str, bool]:
+    def visiting(ws: UUID, me: User) -> dict:
+        """방문 허용과 방문 수. 누가 왔는지는 주지 않는다."""
         with runner.db() as session:
             check_globe(session, ws, me)
-            return {"visitable": store.is_visitable(session, ws)}
+            return {
+                "visitable": store.is_visitable(session, ws),
+                **store.count_visits(session, ws),
+            }
 
     @app.put("/workspaces/{ws}/visiting")
     def set_visiting(ws: UUID, body: Visiting, me: User) -> dict[str, bool]:
@@ -624,35 +646,154 @@ def create_app(
             store.set_visitable(session, ws, body.visitable)
         return {"visitable": body.visitable}
 
-    def open_globe(session, ws: UUID) -> Workspace:
-        """방문을 받는 글로브. 없는 것과 닫은 것은 구별되지 않게 답한다."""
-        globe = store.get_globe(session, ws)
-        if globe is None or not store.is_visitable(session, ws):
+    @app.get("/workspaces/{ws}/invite")
+    def invite(ws: UUID, me: User) -> dict[str, str | None]:
+        with runner.db() as session:
+            check_globe(session, ws, me)
+            return {"code": store.get_invite(session, ws)}
+
+    @app.post("/workspaces/{ws}/invite")
+    def reset_invite(ws: UUID, me: User) -> dict[str, str]:
+        """초대 코드를 만들거나 초기화한다."""
+        with runner.db() as session:
+            check_globe(session, ws, me)
+            return {"code": store.reset_invite(session, ws)}
+
+    def open_globe(session, code: str) -> Workspace:
+        """초대 코드의 글로브. 없는 코드와 닫은 글로브는 구별되지 않게 답한다."""
+        ws = store.invited_globe(session, code)
+        globe = store.get_globe(session, ws) if ws else None
+        if globe is None or not store.is_visitable(session, globe.id):
             raise ApiError(404, "NOT_FOUND", "방문할 수 없는 글로브예요")
         return globe
 
     # 방문자에게는 겉모습(이름, 켜 둔 요정)만 준다. 방명록도 읽지 못한다
-    @app.get("/visit/{ws}")
-    def visit(ws: UUID, me: User) -> dict:
+    @app.get("/visit/{code}")
+    def visit(code: str, me: User) -> dict:
         with runner.db() as session:
-            globe = open_globe(session, ws)
-            rows = store.list_installations(session, ws)
+            globe = open_globe(session, code)
+            if globe.owner_user_id != me:
+                store.add_visit(session, globe.id, me)
+            rows = store.list_installations(session, globe.id)
             return {
                 "name": globe.name,
                 "fairies": [row.agent for row in rows if row.enabled],
             }
 
-    @app.post("/visit/{ws}/guestbook", status_code=201)
-    def sign_guestbook(ws: UUID, body: NewGuestEntry, me: User) -> dict:
+    @app.post("/visit/{code}/guestbook", status_code=201)
+    def sign_guestbook(code: str, body: NewGuestEntry, me: User) -> dict:
         with runner.db() as session:
-            if open_globe(session, ws).owner_user_id == me:
+            globe = open_globe(session, code)
+            if globe.owner_user_id == me:
                 raise ApiError(403, "FORBIDDEN", "내 글로브에는 남기지 않아요")
             entry = store.add_guest_entry(
-                session, ws, me, body.text, MAX_GUEST_ENTRIES, MAX_PER_GUEST
+                session, globe.id, me, body.text, MAX_GUEST_ENTRIES, MAX_PER_GUEST
             )
         if entry is None:
             raise ApiError(409, "GUESTBOOK_FULL", "방명록을 더 남길 수 없어요")
         return {"id": entry}
+
+    @app.get("/workspaces/{ws}/connections")
+    def list_connections(ws: UUID, me: User) -> dict:
+        """연결한 서비스 이름만. 값은 어디에도 돌려주지 않는다.
+
+        from_env는 주인이 .env로 쓰고 있는 것이다. 남에게는 늘 비어 있다.
+        """
+        with runner.db() as session:
+            check_globe(session, ws, me)
+            return {
+                "connected": connections.linked(session, ws),
+                "from_env": connections.from_env()
+                if me in connections.owners()
+                else [],
+            }
+
+    Service = Literal["discord", "todoist", "google_calendar"]
+    unavailable = ApiError(503, "CONNECTION_UNAVAILABLE", "지금은 연결할 수 없어요")
+
+    @app.get("/workspaces/{ws}/connections/google_calendar/code")
+    def calendar_code(ws: UUID, me: User) -> dict:
+        """캘린더를 공유할 계정과, 그 캘린더에 만들 일정의 제목."""
+        with runner.db() as session:
+            check_globe(session, ws, me)
+        if calendar_account is None:
+            raise unavailable
+        try:
+            return {
+                "share_with": calendar_account(),
+                "code": connections.proof_code(ws),
+            }
+        except (ConnectionMissing, KeyError, OSError, ValueError):  # 서버 설정이 없다
+            raise unavailable from None
+
+    def verify(ws: UUID, service: str, value: str, project: str | None) -> str:
+        """밖에서 확인하고 저장할 글을 돌려준다. DB를 잡지 않은 채 부른다."""
+        if not connections.SHAPES[service].fullmatch(value) or (
+            project is not None
+            and (
+                service != "todoist"
+                or not connections.TODOIST_PROJECT.fullmatch(project)
+            )
+        ):
+            raise InvalidInput("값의 모양이 맞지 않아요. 그대로 복사해 넣어 주세요")
+        if service == "discord":
+            return value
+        try:
+            if service == "todoist" and check_todoist:
+                check_todoist(value, project)
+                return f"{value}\n{project}" if project else value
+            if service == "google_calendar" and check_calendar:
+                check_calendar(value, connections.proof_code(ws))
+                return value
+            raise unavailable
+        except InvalidInput:
+            raise
+        except LookupUnavailable:
+            raise ApiError(
+                503,
+                "CONNECTION_UNAVAILABLE",
+                "확인하지 못했어요. 잠시 뒤 다시 해 주세요",
+            ) from None
+        except (ConnectionMissing, KeyError, OSError, ValueError):
+            raise unavailable from None
+
+    @app.put("/workspaces/{ws}/connections/{service}", status_code=204)
+    def connect(ws: UUID, service: Service, body: Connect, me: User) -> None:
+        with runner.db() as session:
+            check_globe(session, ws, me)
+        value = body.value.get_secret_value()
+        stored = verify(ws, service, value, body.project_id)
+        with runner.db() as session:
+            try:
+                connections.save(session, ws, service, stored)
+            except ConnectionMissing:  # 암호화 키가 없다
+                raise unavailable from None
+
+    @app.delete("/workspaces/{ws}/connections/{service}", status_code=204)
+    def disconnect(ws: UUID, service: Service, me: User) -> None:
+        with runner.db() as session:
+            check_globe(session, ws, me)
+            connections.remove(session, ws, service)
+
+    def forge_todos(ws: UUID, me: str):
+        installation = find_installation(ws, "forge", me)
+        agent = runner.agents.get("forge")
+        if agent is None or not hasattr(agent, "todos"):
+            raise ApiError(404, "NOT_FOUND", "할 일 목록이 없어요")
+        # 꺼 둔 요정의 할 일도 보고 체크할 수 있다
+        return cast(Any, runner._load(installation.id, enabled_only=False))
+
+    @app.get("/workspaces/{ws}/agents/forge/todos")
+    def list_todos(ws: UUID, me: User) -> list[dict]:
+        """Todoist 대신 앱에 저장한 제련소 할 일."""
+        agent, ctx = forge_todos(ws, me)
+        return agent.todos(ctx)
+
+    @app.patch("/workspaces/{ws}/agents/forge/todos/{todo_id}", status_code=204)
+    def check_todo(ws: UUID, todo_id: UUID, body: TodoCheck, me: User) -> None:
+        agent, ctx = forge_todos(ws, me)
+        if not agent.check_todo(ctx, todo_id, body.done):
+            raise ApiError(404, "NOT_FOUND", "없는 할 일이에요")
 
     @app.get("/workspaces/{ws}/guestbook")
     def guestbook(ws: UUID, me: User) -> list[dict]:
@@ -734,7 +875,10 @@ def create_app(
     def decide(run_id: UUID, body: Decision, me: User) -> dict:
         check_run(run_id, me)
         status = runner.decide(run_id, body.approved, me, body.choice, body.reason)
-        return {"run_id": run_id, "status": status}
+        done = {"run_id": run_id, "status": status}
+        if status == RunStatus.SUCCEEDED and runner.saved_in_app(run_id):
+            done["message"] = "앱에 저장했어요"
+        return done
 
     return app
 

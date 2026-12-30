@@ -258,12 +258,12 @@ def env(db, monkeypatch, caplog):  # noqa: F811
     return Env(db)
 
 
-def test_t1_approve_creates_tasks_event_and_message(env):
+def test_t1_approve_creates_tasks_and_message(env):
     run_id, tasks = env.waiting()
 
     assert env.approve(run_id).json()["status"] == "SUCCEEDED"
-    assert env.written() == (tasks, 1, 1)
-    assert len(env.tools(run_id, "verify")) == tasks + 2
+    assert env.written() == (tasks, 0, 1)
+    assert len(env.tools(run_id, "verify")) == tasks + 1
 
 
 def test_t2_reject_changes_nothing(env):
@@ -325,7 +325,7 @@ def test_t6_1_lost_task_reply_does_not_duplicate(env):
     run_id, tasks = env.waiting()
 
     assert env.approve(run_id).json()["status"] == "SUCCEEDED"
-    assert env.written() == (tasks, 1, 1)
+    assert env.written() == (tasks, 0, 1)
     assert len(env.todo.sent) == tasks  # 조회로 찾아서 다시 보내지 않는다
 
 
@@ -334,7 +334,7 @@ def test_t6_2_dropped_task_request_is_resent_with_same_uuid(env):
     run_id, tasks = env.waiting()
 
     assert env.approve(run_id).json()["status"] == "SUCCEEDED"
-    assert env.written() == (tasks, 1, 1)
+    assert env.written() == (tasks, 0, 1)
     assert env.todo.sent[0] == env.todo.sent[1]
     assert len(env.todo.sent) == tasks + 1
 
@@ -355,7 +355,7 @@ def test_t6_4_message_timeout_is_not_resent(env, caplog):
 
     assert env.approve(run_id).json()["status"] == "MANUAL_REQUIRED"
     assert env.discord.posts == 1
-    assert env.written() == (tasks, 1, 0)
+    assert env.written() == (tasks, 0, 0)
     assert not env.leaked(caplog)
 
 
@@ -366,7 +366,7 @@ def test_t7_refused_message_undoes_event_and_tasks(env, caplog):
     assert env.approve(run_id).json()["status"] == "COMPENSATED"
     assert env.written() == (0, 0, 0)
     checked = [row["result"] for row in env.tools(run_id, "verify_undo")]
-    assert checked == ["absent"] * (tasks + 1)
+    assert checked == ["absent"] * tasks
     assert not env.leaked(caplog)
 
 
@@ -381,9 +381,9 @@ def test_t8_refused_delete_leaves_one_task_and_records_it(env, caplog):
     detail = env.detail(run_id)
     assert stuck in detail["external_ids"].values()
     checked = env.tools(run_id, "verify_undo")
-    assert len(checked) == tasks + 1
+    assert len(checked) == tasks
     assert [r["external_id"] for r in checked if r["result"] == "present"] == [stuck]
-    assert sum(r["result"] == "absent" for r in checked) == tasks
+    assert sum(r["result"] == "absent" for r in checked) == tasks - 1
     failed = [
         row["detail"]["external_id"]
         for row in detail["audit"]

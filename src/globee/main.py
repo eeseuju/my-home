@@ -4,7 +4,9 @@ import logging
 import os
 
 from globee.adapters.discord import open_discord
+from globee.adapters.google_calendar import check_owner, service_email
 from globee.adapters.llm import open_llm
+from globee.adapters.todoist import check_token as check_todoist_token
 from globee.adapters.tracing import decision_feedback, start_tracing
 from globee.agents import AGENTS
 from globee.core.api import create_app
@@ -52,6 +54,9 @@ app = create_app(
     auto_create=os.environ.get("AUTO_CREATE_GLOBE") == "1",
     first=FIRST_GLOBE,
     llm=open_llm,
+    check_todoist=check_todoist_token,
+    check_calendar=check_owner,
+    calendar_account=service_email,
 )
 
 app.include_router(workout_pages)

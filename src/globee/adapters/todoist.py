@@ -11,6 +11,7 @@ from requests import RequestException, Response, Session
 from globee.core import connections
 from globee.core.contract import Action
 from globee.core.errors import (
+    InvalidInput,
     LookupUnavailable,
     RejectedError,
     ResultUnknownError,
@@ -186,12 +187,35 @@ def _due(value: str) -> dict:
 
 def open_todoist() -> Todoist:
     """토큰이 없거나 빈 값이면 KeyError."""
-    token = connections.lookup("todoist")
-    # .env의 프로젝트 번호는 주인의 것이라 연결한 토큰에는 쓰지 않는다
-    project = None if token else os.environ.get("TODOIST_PROJECT_ID")
-    token = token or os.environ.get("TODOIST_TOKEN", "").strip()
+    linked = connections.lookup("todoist")
+    project: str | None
+    if linked:  # "토큰" 또는 "토큰\n프로젝트 ID"
+        token, _, project = linked.partition("\n")
+    else:  # .env의 프로젝트 번호는 주인의 것이라 연결한 토큰에는 쓰지 않는다
+        token = os.environ.get("TODOIST_TOKEN", "").strip()
+        project = os.environ.get("TODOIST_PROJECT_ID")
     if not token:
         raise KeyError("TODOIST_TOKEN")
     session = Session()
     session.headers["Authorization"] = f"Bearer {token}"
-    return Todoist(session, project)
+    return Todoist(session, project or None)
+
+
+def check_token(token: str, project_id: str | None) -> None:
+    """저장하기 전에 한 번 읽어 본다. 프로젝트를 줬으면 그 토큰으로 보이는지도 본다."""
+    path = f"/projects/{project_id}" if project_id else "/projects"
+    try:
+        with Session() as session:
+            response = session.get(
+                f"{API}{path}",
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=READ_TIMEOUT,
+                allow_redirects=False,
+            )
+    except RequestException:
+        raise LookupUnavailable("Todoist를 조회할 수 없습니다") from None
+    if response.status_code == 200:
+        return
+    if response.status_code == 429 or response.status_code >= 500:
+        raise LookupUnavailable("Todoist를 조회할 수 없습니다")
+    raise InvalidInput("Todoist 토큰이나 프로젝트 ID가 맞지 않아요")

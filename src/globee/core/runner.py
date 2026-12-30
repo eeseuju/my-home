@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager, contextmanager
@@ -20,8 +21,9 @@ from sqlalchemy.orm import Session
 
 from globee.core import outbox, settings, store
 from globee.core.affinity import SEOUL, score
-from globee.core.connections import in_globe
+from globee.core.connections import in_globe, not_linked
 from globee.core.contract import (
+    SKIPPED,
     Action,
     Agent,
     AgentConfig,
@@ -164,6 +166,11 @@ def _request_approval(card: ApprovalCard) -> str | None:
     return interrupt(asdict(card))["choice"]
 
 
+# 승인 카드의 '할 일' 중 Discord에 올리는 줄. 요정의 문구는 이 말로 시작해야 한다
+_DISCORD_LINE = re.compile(r"(discord|디스코드)\b", re.IGNORECASE)
+_CALENDAR_LINE = re.compile(r"(Google Calendar|구글 캘린더|캘린더)(?=\b)")
+
+
 class Runner:
     def __init__(
         self,
@@ -269,6 +276,20 @@ class Runner:
             finished = [status for status in S if is_final(status)]
             found = store.find_old_checkpoints(session, finished, None, installation_id)
         self._delete_checkpoints(found)
+
+    def saved_in_app(self, run_id: UUID) -> bool:
+        """일정을 구글이 아니라 앱에 넣은 실행인지."""
+        with self.db() as session:
+            run = store.get_run(session, run_id)
+            if run is None or not any(
+                key.startswith("calendar.") for key in run.external_ids
+            ):
+                return False
+            installation = store.get_installation(session, run.installation_id)
+        if installation is None:
+            return False
+        with in_globe(self.db, installation.workspace_id):
+            return not_linked("google_calendar")
 
     def view(self, installation_id: UUID, query: dict[str, str]) -> dict:
         """에이전트가 열어 주는 읽기 전용 화면. 꺼진 설치도 볼 수 있다."""
@@ -504,7 +525,23 @@ class Runner:
         run = self._waiting_run(run_id)
         agent, ctx = self._load(run.installation_id)
         with self._as_globe(ctx):
-            return self._waiting_card(run_id, *self._graph(agent, ctx, run_id))
+            card = self._waiting_card(run_id, *self._graph(agent, ctx, run_id))
+            if not_linked("discord"):  # 건너뛸 일은 한다고 적지 않는다
+                planned = [x for x in card["planned"] if not _DISCORD_LINE.match(x)]
+                card = {**card, "planned": planned}
+            # 할 일 제목은 직접 하도록 그대로 보여 주고, 만들지 않는다고만 알린다
+            if any(x.startswith("할 일:") for x in card["planned"]) and not_linked(
+                "todoist"
+            ):
+                note = "Todoist 연결이 없어 할 일은 앱에 저장해요"
+                card = {**card, "summary": [*card["summary"], note]}
+            if any(_CALENDAR_LINE.match(x) for x in card["planned"]) and not_linked(
+                "google_calendar"
+            ):
+                planned = [_CALENDAR_LINE.sub("앱 달력", x) for x in card["planned"]]
+                summary = [*card["summary"], "캘린더 연결이 없어 앱에 저장해요"]
+                card = {**card, "planned": planned, "summary": summary}
+        return card
 
     def decide(
         self,
@@ -752,8 +789,12 @@ class Runner:
         return closed
 
     def purge_checkpoints(self) -> list[UUID]:
-        """끝난 지 오래된 실행의 멈춘 지점을 지운다. 실행 기록과 감사로그는 남는다."""
+        """끝난 지 오래된 실행의 멈춘 지점을 지운다. 실행 기록과 감사로그는 남는다.
+
+        오래된 방문 기록도 여기서 함께 지운다.
+        """
         with self.db() as session:
+            store.delete_old_visits(session)
             found = store.find_old_checkpoints(session, _PURGEABLE, CHECKPOINT_TTL)
         return self._delete_checkpoints(found)
 
@@ -997,6 +1038,8 @@ class Runner:
 
         left = False
         for key, (action, external_id) in reversed(list(journal.made.items())):
+            if external_id == SKIPPED:
+                continue
             item = key.split(":", 1)[1]
             call = partial(self._call, run_id, action.name, item)
             try:
@@ -1164,6 +1207,8 @@ class Runner:
                 store.save_external_id(session, run_id, key, external_id)
 
         for key, (action, step) in plan.items():
+            if made[key] == SKIPPED:
+                continue
             verify = partial(action.verify, made[key])
             if not self._call(
                 run_id, action.name, step.item, "verify", verify, made[key]

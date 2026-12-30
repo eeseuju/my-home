@@ -55,3 +55,17 @@ class ForgeReport(Base):
     move_target: Mapped[UUID | None] = mapped_column(ForeignKey("workspaces.id"))
     move_state: Mapped[str | None]
     move_at: Mapped[datetime | None]
+
+
+class ForgeTodo(Base):
+    """Todoist를 연결하지 않은 글로브의 할 일."""
+
+    __tablename__ = "forge_todos"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, server_default=NEW_ID)
+    installation_id: Mapped[UUID] = mapped_column(ForeignKey("agent_installations.id"))
+    marker: Mapped[str] = mapped_column(unique=True)
+    title: Mapped[str]
+    due_at: Mapped[datetime | None]
+    done_at: Mapped[datetime | None]
+    created_at: Mapped[datetime] = mapped_column(server_default=NOW)

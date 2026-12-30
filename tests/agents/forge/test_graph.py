@@ -147,6 +147,18 @@ def make_runner(db, llm=None, todoist=None, calendar=None, discord=None):
     )
 
 
+def test_deleted_report_only_drops_the_quip(session, db, install):
+    runner, _, _, tools = make_runner(db)
+    inst_id = install(agent="forge")
+    runner.submit(inst_id, {"text": TEXT})
+    run = session.scalars(select(Run).filter_by(installation_id=inst_id)).one()
+    session.query(ForgeReport).delete()
+
+    assert runner.decide(run.id, approved=True, by="owner") == RunStatus.SUCCEEDED
+    content = tools.discord.created[0][0]["content"]
+    assert content.startswith("🧾") and "\n" not in content
+
+
 def test_submit_approve_execute_and_no_leak(session, db, install, caplog):
     caplog.set_level(logging.DEBUG)
     runner, agent, saver, tools = make_runner(db)
@@ -168,9 +180,8 @@ def test_submit_approve_execute_and_no_leak(session, db, install, caplog):
     status = runner.decide(run.id, approved=True, by="owner")
     assert status == RunStatus.SUCCEEDED
     assert len(tools.todoist.created) == 1
-    assert len(tools.calendar.created) == 1
-    assert tools.calendar.created[0][0]["title"] == "제련 실행"
-    assert tools.calendar.created[0][0]["description"] == ""
+    assert not tools.calendar.created  # 캘린더는 빈 시간을 읽기만 한다
+    assert tools.todoist.created[0][0]["due"]
     assert len(tools.discord.created) == 1
     discord_msg = tools.discord.created[0][0]["content"]
     assert "10분 ×" in discord_msg
@@ -663,7 +674,7 @@ def test_rejected_bill_stays_viewable_and_encrypted(session, db, install, mode):
     runner.submit(inst_id, {"text": TEXT})
     run = session.scalars(select(Run).filter_by(installation_id=inst_id)).one()
     titles = [
-        line.removeprefix("할 일: ")
+        line.removeprefix("할 일: ").rsplit(" (", 1)[0]
         for line in runner.card(run.id)["planned"]
         if line.startswith("할 일: ")
     ]
