@@ -203,6 +203,9 @@ def test_calendar_command_does_not_start_the_organizer(world, ask):
 def test_moving_warns_only_about_busy_events(world, ask, busy, all_day):
     start = (world.clock + timedelta(days=3)).replace(hour=21)
     end = start + timedelta(hours=1)
+    # 토요일을 채운 일정이 있으면 오늘이 무슨 요일인지에 따라 겹친다
+    for key in [key for key in world.calendar.items if key.startswith("busy")]:
+        del world.calendar.items[key]
     world.calendar.add("other", "다른 것", start, all_day=all_day)
     world.calendar.items["other"].busy = busy
     request = {
