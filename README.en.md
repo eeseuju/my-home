@@ -176,7 +176,7 @@ A 3D cottage with an open roof sits inside the snow globe, and the fairies you t
 
 <table>
   <tr>
-    <td width="50%"><img src="images/house-room.webp" alt="Globees gathered in the open-roof 3D room inside the snow globe"></td>
+    <td width="50%"><img src="images/house-room.webp" alt="New Year room: Globees sit around a round table eating rice cake soup in the 3D room inside the snow globe"></td>
     <td width="50%"><img src="images/house-visit.webp" alt="Visiting a friend's globe with an invite code and signing the guestbook"></td>
   </tr>
   <tr>
@@ -185,7 +185,8 @@ A 3D cottage with an open roof sits inside the snow globe, and the fairies you t
   </tr>
 </table>
 
-* **3D props:** The rabbit, polaroid, holiday table and keepsakes react to clicks. Keepsakes grow as you work with your Globees.
+* **3D props:** The rabbit, polaroid and keepsakes react to clicks. Keepsakes grow as you work with your Globees.
+* **Holiday rooms:** The room changes on its own when the day comes, and you can preview it any time. At New Year the Globees sit around a round table eating rice cake soup (tteokguk), and they stand up and bow when you click the table (pictured above). At Christmas a big tree stands by the fireplace, and on your birthday a big cake sits in the middle of the room.
 * **Affinity and scenery:** Finished work earns snacks. Give snacks to get closer, and an aurora appears over the globe.
 * **Easy start:** Fit Globee's card opens with two large buttons. Each Globee has the buttons it needs, so there are no commands to memorize.
 * **My globe:** Engrave your ID on the base, connect or disconnect outside apps, and erase the data each Globee has collected.
