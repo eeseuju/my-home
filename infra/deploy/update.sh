@@ -3,7 +3,7 @@
 set -euo pipefail
 
 bundle="${1:?보낸 bundle 파일을 적어 주세요}"
-branch="${2:-feat/web-supabase-login}"
+branch="${2:-HEAD}"
 app=/opt/globee/app
 
 # globee 사용자는 ubuntu의 홈을 못 읽어서 복사해 준다
