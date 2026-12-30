@@ -1,0 +1,2 @@
+# 서버(리눅스)와 Git Bash에서 도는 파일이라 Windows에서도 줄 끝을 LF로 둔다
+* text eol=lf
