@@ -10,13 +10,12 @@ from requests import Response
 from sqlalchemy import delete, func, select, text, update
 
 from globee.adapters.llm import OpenAILLM
-from globee.adapters.todoist import open_todoist
 from globee.agents.dog import DogAgent, DogConfig
 from globee.agents.dog.models import DogCheck, DogListing, DogTradeMonth
 from globee.agents.dog.raw import raw_text
 from globee.agents.dog.rules import SEOUL, listing_key, visit_time
 from globee.core import retry
-from globee.core.contract import Action
+from globee.core.contract import SKIPPED, Action
 from globee.core.db import migrate
 from globee.core.errors import (
     InvalidInput,
@@ -141,7 +140,6 @@ def runner(session, calendar, todo, openai, public, monkeypatch):
         db=db,
         llm=lambda: llm,
         public=public.data,
-        todoist=lambda: todo,
     )
     agent.run_on_accept = False  # 시험이 run_pending으로 직접 돌린다
     return Runner([agent], db=db)
@@ -150,6 +148,19 @@ def runner(session, calendar, todo, openai, public, monkeypatch):
 @pytest.fixture
 def installation(install):
     return install(agent="dog")
+
+
+def test_unlinked_discord_skips_the_card_and_hides_it(
+    session, runner, calendar, installation
+):
+    runner.submit(installation, {"text": TEXT})
+    [run_id] = runner.run_pending(installation)
+    planned = runner.card(run_id)["planned"]
+    assert not any(line.startswith("디스코드") for line in planned)
+
+    assert runner.decide(run_id, approved=True, by="user-1") == S.SUCCEEDED
+    assert SKIPPED in get_run(session, run_id).external_ids.values()
+    assert len(calendar.events) == 1
 
 
 def test_listing_to_calendar(session, runner, calendar, installation):
@@ -1240,119 +1251,39 @@ def _approve(runner, installation):
     return card, runner.decide(run_id, approved=True, by="user-1")
 
 
-def test_approval_makes_event_and_task(runner, calendar, todo, installation):
+def test_approval_puts_the_checklist_in_the_event(runner, calendar, todo, installation):
     run_id, card = _card(runner, installation)
-    assert calendar.events == {} and todo.tasks == {}
+    assert calendar.events == {}
     assert runner.decide(run_id, approved=True, by="user-1") == S.SUCCEEDED
 
-    [event], [task] = calendar.events.values(), todo.tasks.values()
-    assert task["title"] == "[집보기 확인] OO동"
-    assert task["due"] == event["start"] and task["priority"] == 4
-    # 카드에서 본 것과 만든 것이 같다
-    assert task["title"] in card["planned"][-2]
-    assert card["planned"][-1] == "할 일 내용\n" + task["description"]
-    assert task["description"].startswith("판정: 🔴 위험 (전세가율 93.5%)")
-    assert "계약금 보내기 전에" in task["description"]
-    assert "서류상 주택인지" not in task["description"]
+    [event] = calendar.events.values()
+    checks = event["description"].split("\n\n", 1)[1]
+    assert checks.startswith("판정: 🔴 위험 (전세가율 93.5%)")
+    assert "계약금 보내기 전에" in checks and "서류상 주택인지" not in checks
+    assert card["planned"][-1] == "일정 설명에 넣을 확인 목록\n" + checks
+    assert todo.tasks == {}  # Todoist에는 만들지 않는다
     for secret in ("123-4", "OO빌라", "투룸"):
-        assert secret not in str(task)
+        assert secret not in event["description"]
 
 
 @pytest.mark.parametrize(
-    ("trades", "purposes", "priority", "added"),
+    ("trades", "purposes", "added"),
     [
-        (60000, "ok", 2, []),  # 🟢
-        (60000, "mixed", 3, ["서류상 주택인지"]),
-        (None, "unknown", 2, ["서류상 주택인지", "다른 자료 찾기"]),
+        (60000, "ok", []),  # 🟢
+        (60000, "mixed", ["서류상 주택인지"]),
+        (None, "unknown", ["서류상 주택인지", "다른 자료 찾기"]),
     ],
 )
-def test_task_follows_grade_and_use(
-    runner, public, todo, installation, trades, purposes, priority, added
+def test_checklist_follows_grade_and_use(
+    runner, public, calendar, installation, trades, purposes, added
 ):
     public.trades = [public.trade(trades)] if trades else []
     public.purposes = USES[purposes]
     assert _approve(runner, installation)[1] == S.SUCCEEDED
 
-    [task] = todo.tasks.values()
-    assert task["priority"] == priority
+    [event] = calendar.events.values()
     for extra in ("서류상 주택인지", "다른 자료 찾기", "전문가와 상담"):
-        assert (extra in task["description"]) is (extra in added)
-
-
-def test_reject_makes_no_task(runner, calendar, todo, installation):
-    run_id, _ = _card(runner, installation)
-    assert runner.decide(run_id, approved=False, by="user-1") == S.REJECTED
-    assert calendar.events == {} and todo.tasks == {}
-
-
-@pytest.mark.parametrize(
-    ("fail", "status", "events"),
-    [("거절", S.COMPENSATED, 0), ("모름", S.MANUAL_REQUIRED, 1)],
-)
-def test_task_failure(runner, calendar, todo, installation, fail, status, events):
-    todo.fail = fail
-    assert _approve(runner, installation)[1] == status
-    assert len(calendar.events) == events and todo.tasks == {}
-
-
-def test_event_that_cannot_be_removed_needs_a_person(
-    monkeypatch, runner, calendar, todo, installation
-):
-    make = calendar.create_event_action
-
-    def stuck():
-        action = make()
-
-        def refuse(external_id):
-            raise RejectedError("삭제 거절")
-
-        action.undo = refuse
-        return action
-
-    monkeypatch.setattr(calendar, "create_event_action", stuck)
-    todo.fail = "거절"
-    assert _approve(runner, installation)[1] == S.MANUAL_REQUIRED
-    assert len(calendar.events) == 1 and todo.tasks == {}
-
-
-def test_paused_before_task_was_added(runner, calendar, todo, installation):
-    run_id, _ = _card(runner, installation)
-    saved = runner.checkpointer.blobs  # 예전 코드가 저장한 상태처럼 todo를 지운다
-    for key in [key for key in saved if key[2] == "todo"]:
-        del saved[key]
-
-    assert runner.decide(run_id, approved=True, by="user-1") == S.SUCCEEDED
-    assert len(calendar.events) == 1 and todo.tasks == {}
-
-
-def _without_token(monkeypatch, runner):
-    monkeypatch.delenv("TODOIST_TOKEN", raising=False)
-    monkeypatch.setattr(runner.agents["dog"], "todoist", open_todoist)
-
-
-@pytest.mark.parametrize("token", [None, "", "  "])
-def test_without_todoist_token_only_the_event_is_made(
-    monkeypatch, runner, calendar, todo, installation, token
-):
-    _without_token(monkeypatch, runner)
-    if token is not None:
-        monkeypatch.setenv("TODOIST_TOKEN", token)
-    card, status = _approve(runner, installation)
-
-    assert "Todoist" not in str(card["planned"])
-    assert status == S.SUCCEEDED
-    assert len(calendar.events) == 1 and todo.tasks == {}
-
-
-def test_token_removed_after_card_fails_before_writing(
-    monkeypatch, runner, calendar, todo, installation
-):
-    run_id, _ = _card(runner, installation)  # 카드는 할 일도 만든다고 했다
-    monkeypatch.delenv("TODOIST_TOKEN", raising=False)
-    monkeypatch.setattr(runner.agents["dog"], "todoist", open_todoist)
-
-    assert runner.decide(run_id, approved=True, by="user-1") == S.FAILED
-    assert calendar.events == {} and todo.tasks == {}
+        assert (extra in event["description"]) is (extra in added)
 
 
 @pytest.mark.parametrize(

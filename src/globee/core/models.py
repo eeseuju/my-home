@@ -5,6 +5,7 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import (
+    BigInteger,
     CheckConstraint,
     ForeignKey,
     Identity,
@@ -137,6 +138,30 @@ class GlobeVisit(Base):
     )
 
 
+class InviteCode(Base):
+    """글로브의 지금 초대 코드."""
+
+    __tablename__ = "invite_codes"
+
+    workspace_id: Mapped[UUID] = mapped_column(
+        ForeignKey("workspaces.id"), primary_key=True
+    )
+    code: Mapped[str] = mapped_column(unique=True)
+    visit_total: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
+
+
+class Visit(Base):
+    """한 사람이 하루에 한 번 방문한 기록."""
+
+    __tablename__ = "visits"
+
+    workspace_id: Mapped[UUID] = mapped_column(
+        ForeignKey("workspaces.id"), primary_key=True
+    )
+    visitor: Mapped[str] = mapped_column(primary_key=True)
+    day: Mapped[date] = mapped_column(primary_key=True)
+
+
 class GuestEntry(Base):
     """방명록 한 줄."""
 
@@ -224,3 +249,22 @@ class AffinityEvent(Base):
     points: Mapped[int]
     dedup_key: Mapped[str]
     at: Mapped[datetime] = mapped_column(server_default=NOW)
+
+
+class LocalEvent(Base):
+    """캘린더를 연결하지 않은 글로브의 일정."""
+
+    __tablename__ = "local_events"
+
+    workspace_id: Mapped[UUID] = mapped_column(
+        ForeignKey("workspaces.id"), primary_key=True
+    )
+    id: Mapped[str] = mapped_column(primary_key=True)
+    title: Mapped[str]
+    description: Mapped[str] = mapped_column(server_default=text("''"))
+    starts_at: Mapped[datetime]
+    ends_at: Mapped[datetime]
+    all_day: Mapped[bool] = mapped_column(server_default=text("false"))
+    updated_by: Mapped[str | None]
+    previous: Mapped[dict | None] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(server_default=NOW)
