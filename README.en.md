@@ -53,6 +53,7 @@
       <a href="#about-the-project">About The Project</a>
       <ul>
         <li><a href="#agents">Fairies (Agents)</a></li>
+        <li><a href="#house">Inside Globee House</a></li>
         <li><a href="#approval">Ask First, Undo on Failure</a></li>
         <li><a href="#current-status">Current Status</a></li>
         <li><a href="#built-with">Built With</a></li>
@@ -80,8 +81,8 @@
     <li><a href="#project-structure">Project Structure</a></li>
     <li><a href="#contributing">Contributing</a></li>
     <li><a href="#team">Team</a></li>
-    <li><a href="#license">License</a></li>
     <li><a href="#acknowledgments">Acknowledgments</a></li>
+    <li><a href="#copyright">Copyright</a></li>
   </ol>
 </details>
 
@@ -104,7 +105,8 @@ Everyday chores are scattered across many apps. Checking a single jeonse listing
 * **Agents we actually use:** Each teammate builds agents for their own daily life.
 * **The platform owns shared features:** Approval, notifications, audit logs and rollback come from `core`. An agent only has to follow the contract to plug in.
 * **Knows when to stop:** It pauses before external changes, undoes what it already changed when something fails midway, and hands over to a person when it cannot undo.
-* **Personal:** One globe is used by one person only.
+* **Personal:** One globe is used by one person only. Friends with an invite code can look around the room and sign the guestbook, but they never see your records.
+* **Works without connections:** In a globe with no Google Calendar or Todoist connected, events and tasks are saved inside the app.
 
 <a id="agents"></a>
 ### Fairies (Agents)
@@ -159,13 +161,36 @@ Turn on only the fairies you need. Everyone's set can be different.
 | [Workout Agent](src/globee/agents/workout/README.md) | `workout` | Myungji Lee | Daily at 06:30, on request | Open-Meteo (read), Google Calendar, Discord |
 | Fridge Keeper | `fridge` | Justine Won | When you add groceries; dinner ideas around 18:00 | Google Sheets and Food Safety Korea recipes (read), Discord |
 | Meetup Course Manager | `organizer` | Justine Won | Daily at 09:00, on request | Google Calendar, Google Sheets, Seoul food tourism DB, web search (all read) |
-| Mentality Forge | `forge` | Seungju Lee | When you submit a post | Todoist, Google Calendar, Discord |
-| Jeonse Fraud Detector | `dog` | Seungju Lee | Right after a listing is submitted (5-minute schedule for leftovers) | Public data (read), Google Calendar, Todoist |
+| Mentality Forge | `forge` | Seungju Lee | When you submit a post | Google Calendar (reads free time), Todoist, Discord |
+| Jeonse Fraud Detector | `dog` | Seungju Lee | Right after a listing is submitted (5-minute schedule for leftovers) | Public data (read), Google Calendar, Discord |
 | Translator Fairy | `translator` | Justine Won | Checks new email every 5 minutes (separate program on a laptop) | Gmail, Google Drive, Dropbox, Naver large attachments (all read) |
 
-Outing Globee never changes the calendar itself. It hands the final plan to Calendar Globee, which asks for approval.
+Outing Globee never changes the calendar itself. It hands the final plan to Calendar Globee, which asks for approval. For gifts, it keeps helping until you decide: ask for other ideas, change the type and budget, or have it ask again the next day.
 
 Translator Globee writes nothing outside, so it has no approval card. Instead, Discord question cards ask whether to start and, when both languages are spoken, which one to translate into. Subtitles are saved only on the user's laptop, and a person reviews and delivers them.
+
+<a id="house"></a>
+### Inside Globee House
+
+A 3D cottage with an open roof sits inside the snow globe, and the fairies you turned on live in it.
+
+<table>
+  <tr>
+    <td width="50%"><img src="images/house-room.webp" alt="Globees gathered in the open-roof 3D room inside the snow globe"></td>
+    <td width="50%"><img src="images/house-visit.webp" alt="Visiting a friend's globe with an invite code and signing the guestbook"></td>
+  </tr>
+  <tr>
+    <td valign="top"><strong>A shared room.</strong> Click a Globee to open its card on the right. The room and the view outside follow the time and weather.</td>
+    <td valign="top"><strong>Visiting.</strong> Use an invite code to visit a friend's room, meet the Globees they turned on and sign the guestbook.</td>
+  </tr>
+</table>
+
+* **3D props:** The rabbit, polaroid, holiday table and keepsakes react to clicks. Keepsakes grow as you work with your Globees.
+* **Affinity and scenery:** Finished work earns snacks. Give snacks to get closer, and an aurora appears over the globe.
+* **Easy start:** Fit Globee's card opens with two large buttons. Each Globee has the buttons it needs, so there are no commands to memorize.
+* **My globe:** Engrave your ID on the base, connect or disconnect outside apps, and erase the data each Globee has collected.
+
+> The UI code is not in this repo yet. The API it calls is in `dev` ([API server and Discord bot](#api)).
 
 <a id="approval"></a>
 ### Ask First, Undo on Failure
@@ -180,7 +205,7 @@ Translator Globee writes nothing outside, so it has no approval card. Instead, D
     <td valign="top"><strong>2. It writes after approval.</strong> Only then does it write to Calendar, Todoist or Discord, and it re-reads the result to check.</td>
   </tr>
   <tr>
-    <td width="50%"><img src="images/step-undo.webp" alt="When Discord fails, the task and event created earlier are deleted in reverse order"></td>
+    <td width="50%"><img src="images/step-undo.webp" alt="When Discord fails, the tasks created earlier are deleted in reverse order"></td>
     <td width="50%"><img src="images/step-warn.webp" alt="Detective Globee shows the jeonse ratio of a listing and why it looks risky"></td>
   </tr>
   <tr>
@@ -203,16 +228,22 @@ Translator Globee writes nothing outside, so it has no approval card. Instead, D
 | CI (Ruff, import direction check, pytest with coverage, Gitleaks) | ✅ Done |
 | Calendar Fairy, Meetup Course Manager, Fridge Keeper | ✅ Implemented. Automated tests use fake external services |
 | Workout Agent (log → suggestion from missed body parts and free time → approval → calendar event and routine card) | ✅ Basic suggestions implemented. Checked through approval on a test calendar and Discord ([#108](https://github.com/eeseuju/my-home/issues/108)) |
-| Jeonse Fraud Detector (read listing → jeonse ratio from actual trade prices → approval → calendar event and Todoist task) | ✅ Implemented. Automated tests use fake external services |
-| Mentality Forge (sort out a post → to-do bill → approval → Todoist, Calendar, Discord) | ✅ Implemented. Automated tests use fake external services |
+| Jeonse Fraud Detector (read listing → jeonse ratio from actual trade prices → approval → calendar event with a checklist and Discord card) | ✅ Implemented. Automated tests use fake external services |
+| Mentality Forge (sort out a post → to-do bill → approval → Todoist tasks due 10 minutes apart, Discord) | ✅ Implemented. Automated tests use fake external services |
 | Translator Fairy (find request emails → ask to start → transcribe → translate → polish → original and translated subtitles) | ✅ First version ([#137](https://github.com/eeseuju/my-home/pull/137), [#141](https://github.com/eeseuju/my-home/pull/141)). Checked with English videos of about a minute. Korean videos, videos with several speakers and long videos not checked yet |
 | Discord bot (questions, approval buttons, commands) | ✅ Implemented |
 | core: automatic undo (in reverse order after a mid-run rejection), stale-run cleanup function | ✅ Done |
 | core: scheduler (scheduled runs, automatic approval expiry, stale-run cleanup) | ✅ Done (runs while the API server is up) |
 | core: login token check (Keycloak, Supabase) | ✅ Done (active when `KEYCLOAK_ISSUER` or `SUPABASE_URL` is set) |
+| core: outside app connections (Google Calendar, Todoist, Discord webhook) | ✅ API done. Values are stored encrypted. Not checked with real Google or Todoist accounts yet ([#145](https://github.com/eeseuju/my-home/pull/145)) |
+| core: use without connections (events and tasks saved in the app DB) | ✅ Done ([#146](https://github.com/eeseuju/my-home/pull/146)) |
+| core: invite codes, visit counts, guestbook | ✅ API done ([#146](https://github.com/eeseuju/my-home/pull/146)) |
+| core: erase my data per Globee, encrypted listing text | ✅ Done ([#143](https://github.com/eeseuju/my-home/pull/143)) |
+| core: admin API (failed runs, settings and their history) | ✅ Done ([#140](https://github.com/eeseuju/my-home/pull/140)) |
+| Server deployment scripts (Ubuntu, Caddy, systemd) | ✅ Added ([#147](https://github.com/eeseuju/my-home/pull/147)) |
 | adapters: LLM usage records (Phoenix) | ✅ Done (active when `PHOENIX_COLLECTOR_ENDPOINT` is set) |
 | core: notifications (outbox → Discord, quiet hours, up to 3 tries) | ✅ Done (runs while the API server is up) |
-| Web (Globee House: 3D globe, approval cards, dashboard) | 🚧 Screens and sample-data demo done, not merged into `dev` yet. The workout log page (`/workout`) is in `dev` |
+| Web (Globee House: 3D room, approval cards, dashboard, visiting) | 🚧 Screens and sample-data demo done, not merged into `dev` yet. The workout log page (`/workout`) is in `dev` |
 | T1–T8 scenario tests | 🚧 Automated for the Jeonse Fraud Detector, Mentality Forge and Calendar Fairy flow (fake external services). Real-service results are being added to the [test plan](docs/test-plan.md) (Korean) |
 
 <a id="built-with"></a>
@@ -293,16 +324,17 @@ Every agent except the Translator Fairy works in the same order. The Translator 
 
 | Agent | Read | Write (after approval, undoable) |
 | --- | --- | --- |
-| Jeonse Fraud Detector | Public Data Portal (MOLIT transaction prices, etc.) | Google Calendar viewing event, Todoist pre-contract tasks |
+| Jeonse Fraud Detector | Public Data Portal (MOLIT transaction prices, etc.) | Google Calendar viewing event (with a checklist), Discord viewing card |
 | Workout Agent | Open-Meteo weather | Google Calendar workout event, messenger routine card |
 | Fridge Keeper | Google Sheets and Food Safety Korea recipes | Discord recipe card |
 | Calendar Fairy | Overlapping Google Calendar events | Google Calendar event, Discord plan card |
 | Meetup Course Manager | Google Calendar, Google Sheets, Seoul food tourism DB, web search | None (handed to the Calendar Fairy) |
-| Mentality Forge | Free time in Google Calendar | Todoist tasks, Google Calendar event, Discord bill |
+| Mentality Forge | Free time in Google Calendar | Todoist tasks (due 10 minutes apart), Discord bill |
 | Translator Fairy | Gmail, Google Drive, Dropbox, Naver large attachments | None (subtitles saved to a laptop folder) |
 
 * **Notifications are not business messages.** Approval requests and result notices sent through Discord webhooks are not undone and do not count as external tools. Business results posted after approval, such as the Workout Agent's routine card, are `Action`s and can be rolled back.
-* **One shared service account for calendars.** Invite the service account email to your own calendar, and keep the real calendar ID only in `.env`. In a shared calendar, titles start with a tag such as `[전세]` or `[운동]`.
+* **Connections belong to each globe.** A connected value is used first; without one, only the server owner falls back to `.env`. For anyone else with no connection, events and forge tasks are saved in the app DB and Discord steps are skipped.
+* **One shared service account for calendars.** Invite the service account email to your own calendar. The owner's calendar ID stays only in `.env`, and values connected in the UI are stored encrypted. In a shared calendar, titles start with a tag such as `[전세]` or `[운동]`.
 * We connect only to official public APIs of external services.
 
 <a id="safety"></a>
@@ -316,6 +348,7 @@ These are the shared policies `core` will guarantee. Some are not implemented ye
 * **Rollback:** After a partial success followed by a failure, `undo` → `verify` in reverse creation order. If anything remains, hand it to a person with the remaining external IDs.
 * **Quiet hours:** Notifications from 23:00 to 08:00 are batched and sent at 08:00.
 * **Audit log:** Append-only. No secrets, full addresses or text written by the user.
+* **Your data:** Listing text and forge posts are stored encrypted and deleted after a set time. The globe owner can erase everything one Globee has collected. Run and approval records remain, as do events, tasks and Discord posts already created.
 * **LLM:** At most 3 calls per run (for the Translator Fairy, up to 8 calls per batch of text for translating, polishing and checking, each tried up to 3 times), with output validated by a schema. External text and LLM output are not trusted; only allowed tools and targets run.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
@@ -353,7 +386,7 @@ These are the shared policies `core` will guarantee. Some are not implemented ye
    ```sh
    cp .env.example .env
    ```
-   Just starting the API server needs only `DATABASE_URL` and `API_TEST_TOKEN`. To run the Jeonse Fraud Detector all the way through, in the demo or the server, replace all of the values below with real ones; if one is missing the run can end as `FAILED`. The Discord values are only needed for notifications.
+   Just starting the API server needs only `DATABASE_URL` and `API_TEST_TOKEN`. To run the Jeonse Fraud Detector all the way through, in the demo or the server, replace all of the values below with real ones; if one is missing the run can fail.
    ```env
    DATABASE_URL=your-neon-url
    GOOGLE_SERVICE_ACCOUNT_FILE=./secrets/sa.json
@@ -363,7 +396,8 @@ These are the shared policies `core` will guarantee. Some are not implemented ye
    LLM_MODEL=gpt-6-luna
    DATA_GO_KR_SERVICE_KEY=your-decoded-key
    JUSO_CONFM_KEY=your-juso-key
-   TODOIST_TOKEN=your-token   # remove this line if you do not use Todoist
+   DOG_ENCRYPTION_KEY=your-fernet-key   # listings are not accepted without it; see .env.example to create one
+   DISCORD_WEBHOOK_DOG=your-webhook-url   # viewing card; with the bot, use its token and channel ID instead
    ```
    `DATABASE_URL` looks like `postgresql://user:password@host:5432/dbname`. Create a `secrets/` folder and put the service account key file there as `sa.json` (git ignores it).
 
@@ -397,7 +431,7 @@ uv run --env-file .env python -m globee.bot      # Discord bot (questions and ap
 <details>
 <summary><strong>Terminal demo (Jeonse Fraud Detector)</strong></summary>
 
-A terminal demo walks the Jeonse Fraud Detector from intake to approval. **It uses a real DB, calendar and Todoist**, so run it only against a test calendar and project.
+A terminal demo walks the Jeonse Fraud Detector from intake to approval. **It uses a real DB, calendar and Discord**, so run it only against a test calendar and channel.
 
 ```sh
 uv run --env-file .env python -m globee.demo "listing text"
@@ -405,14 +439,14 @@ uv run --env-file .env python -m globee.demo "listing text"
 
 1. It accepts the text and creates a run. An LLM reads the address and deposit (needs `LLM_API_KEY` and `LLM_MODEL` in `.env`). Monthly-rent listings end as `SKIPPED`. If the deposit, lot number, housing type or exclusive area is missing, the terminal asks one question at a time (you can answer "모르겠어요", I don't know) and checks again with your answers. Run `uv run --env-file .env python -m globee.core.db` first to create the new table. If the address has a lot or building number, the jeonse ratio is estimated from actual trade prices (needs `DATA_GO_KR_SERVICE_KEY` and `JUSO_CONFM_KEY` in `.env`; the first lookup of a district takes about a minute); otherwise, or with too little evidence, the verdict is ⚪. Building use is also checked from the building register: non-housing is 🔴, mixed use or an office building (officetel) is 🟡, and if the use is unknown a 🟢 result is shown as 🟡. The use of the individual unit is not checked.
 2. It shows the approval card (reasons, and what will be created on approval) and pauses.
-3. Press `y` to create a viewing event in the calendar and a checklist task in Todoist (without `TODOIST_TOKEN` in `.env`, only the event is created) and re-check both. If the task is rejected, the event is deleted too. Press `n` to change nothing.
+3. Press `y` to create a viewing event with a checklist in the calendar and a viewing card in Discord, and re-check both. If Discord refuses, the event is deleted too. Press `n` to change nothing.
 4. It prints the final status, the external IDs it created, and the status changes in the audit log.
 
 Submitting the same text again creates no new run, because that business key was already handled. Only texts whose run ended as `FAILED` run again.
 
-The response's `existing` holds the earlier check (`run_id`, `status`, `checked_at`, `result`); failed and expired ones are checked anew. Re-checking a listing that succeeded only records a new result without an approval card (`status` is `SKIPPED`) and creates no event or task. A rejected listing shows the approval card again. To re-check a succeeded or rejected listing, send `{"listing": "<listing id>", "action": "recheck"}` to the same address.
+The response's `existing` holds the earlier check (`run_id`, `status`, `checked_at`, `result`); failed and expired ones are checked anew. Re-checking a listing that succeeded only records a new result without an approval card (`status` is `SKIPPED`) and creates no event or Discord card. A rejected listing shows the approval card again. To re-check a succeeded or rejected listing, send `{"listing": "<listing id>", "action": "recheck"}` to the same address.
 
-To delete a submitted listing, send `{"listing": "<listing id>", "action": "delete"}` to `POST /workspaces/{ws}/agents/dog/trigger`. The listing id is the `accepted_id` returned on submit, or the `id` of its record card. The text, questions and check results are deleted together. The approval card, calendar event and Todoist task remain. The checkpoint data of its finished runs is deleted right away. Runs in `MANUAL_REQUIRED` keep theirs for a person to check, and run records and audit logs remain. For listings you do not delete, checkpoint data is removed 7 days after the run ends.
+To delete a submitted listing, send `{"listing": "<listing id>", "action": "delete"}` to `POST /workspaces/{ws}/agents/dog/trigger`. The listing id is the `accepted_id` returned on submit, or the `id` of its record card. The text, questions and check results are deleted together. The approval card, calendar event and Discord card remain. The checkpoint data of its finished runs is deleted right away. Runs in `MANUAL_REQUIRED` keep theirs for a person to check, and run records and audit logs remain. For listings you do not delete, checkpoint data is removed 7 days after the run ends. New listing text is encrypted with `DOG_ENCRYPTION_KEY` and deleted after 7 days; later re-checks use the values already read.
 
 </details>
 
@@ -430,14 +464,14 @@ uv run --env-file .env python -m globee.agents.dog 천호동 빌라
 <details>
 <summary><strong>Mentality Forge</strong></summary>
 
-It sorts out a venting post and makes a to-do "tax bill". The automated tests use fake external services, and it has **not been checked against the real services yet.**
+It sorts out a venting post and makes a to-do "tax bill". On approval it creates tasks due 10 minutes apart, starting from free time in your calendar, and posts the bill to Discord. It creates no calendar event. The automated tests use fake external services, and it has **not been checked against the real services yet.**
 
-`.env` needs `FORGE_ENCRYPTION_KEY`, `FORGE_HMAC_KEY` (see `.env.example` for how to create them), `LLM_API_KEY`, `LLM_MODEL`, `TODOIST_TOKEN`, `GOOGLE_SERVICE_ACCOUNT_FILE`, `GOOGLE_CALENDAR_ID` and either the Discord bot (`DISCORD_BOT_TOKEN`, `DISCORD_CHANNEL_ID`) or `DISCORD_WEBHOOK_FORGE`. Install it with `PUT /workspaces/{ws}/agents/forge`, then send `{"text": "what happened today"}` to `POST /workspaces/{ws}/agents/forge/trigger`. Read the results at `GET /workspaces/{ws}/agents/forge/view`. Chat cards show only the number of blocks and the times; see the task titles on the web.
+`.env` needs `FORGE_ENCRYPTION_KEY`, `FORGE_HMAC_KEY` (see `.env.example` for how to create them), `LLM_API_KEY`, `LLM_MODEL`, `TODOIST_TOKEN`, `GOOGLE_SERVICE_ACCOUNT_FILE`, `GOOGLE_CALENDAR_ID` and either the Discord bot (`DISCORD_BOT_TOKEN`, `DISCORD_CHANNEL_ID`) or `DISCORD_WEBHOOK_FORGE`. Install it with `PUT /workspaces/{ws}/agents/forge`, then send `{"text": "what happened today"}` to `POST /workspaces/{ws}/agents/forge/trigger`. Read the results at `GET /workspaces/{ws}/agents/forge/view`. Chat cards show only the number of blocks, the time and a one-line remark; see the task titles on the web. In a globe without Todoist, tasks stay in the app DB and are deleted 7 days after you check them off.
 
 - The text you submit is deleted within 24 hours. If the server was off, it is deleted when the server starts. It is deleted even while the forge is turned off.
 - Results are deleted after 7 days (`report_days`). Results kept as a diary stay until you delete them.
 - To keep, unkeep or delete, send `{"report": "<report id>", "action": "keep"}` (`unkeep`, `delete`) to the same `trigger`. Reject a bill that is waiting for approval before deleting it.
-- Deleting removes the text, the result and the checkpoint data of its finished runs. Calendar events, Todoist tasks, run records and audit logs remain. Runs in `MANUAL_REQUIRED` also keep their data.
+- Deleting removes the text, the result and the checkpoint data of its finished runs. Todoist tasks, the Discord bill, run records and audit logs remain. Runs in `MANUAL_REQUIRED` also keep their data.
 
 </details>
 
@@ -465,7 +499,8 @@ uv run --env-file .env --group speech python -m globee.agents.translator   # che
 - **Audio never leaves the laptop, but the transcript is sent to OpenAI for translation.** Check your client's terms before taking a job.
 - Client addresses, email subjects and file names are not kept in the shared DB. If you set `DISCORD_CHANNEL_ID_TRANSLATOR`, they appear on the cards and stay in Discord, so use a channel only you can see.
 - Gmail and Google Drive access is read-only. It never replies to clients or sends them results.
-- Finished steps are saved, so it continues after a stop or failure. Client files are not deleted automatically.
+- Finished steps are saved, so it continues after a stop or failure. Work folders are deleted 30 days after a job ends, while the program is running, so move any subtitles you want to keep.
+- To use a graphics card on Windows, you need NVIDIA driver 580 or later.
 
 </details>
 
@@ -490,12 +525,19 @@ Only the model, token counts, duration, outcome, and run ID are sent to Phoenix.
 
 </details>
 
+<a id="api"></a>
 <details>
 <summary><strong>API server and Discord bot</strong></summary>
 
 This is the API the web UI will call. When `KEYCLOAK_ISSUER` is set, only access tokens issued by Keycloak are accepted (the test token does not work). When `SUPABASE_URL` is set, only access tokens issued by Supabase are accepted and anonymous sign-in tokens are refused (the project must use asymmetric signing keys; the server does not start if both are set). With neither, login uses a single test token, and whoever holds it is treated as the demo user. A sample Keycloak setup is in `infra/keycloak/globee-realm.json`; starting Keycloak as above imports it. Its `demo` account has no password: in the Keycloak admin console, pick the `globee` realm and set one under Users → `demo` → Credentials before logging in.
 
-For now the server has only one Calendar, Todoist, and Discord connection each, so create a login account for the owner only. Per-user connections do not exist yet.
+Calendar, Todoist and Discord are connected per globe. The server needs `CONNECTION_ENCRYPTION_KEY`, only the globe owner can connect or disconnect, and stored values never appear in any response.
+
+- **Discord:** enter a webhook URL.
+- **Todoist:** enter a token; it is checked with Todoist before saving. Without a project, the Inbox is used.
+- **Google Calendar:** share your calendar with the service account shown, create an event titled with the given code, then enter the calendar ID. This proves the calendar is yours.
+
+Only the accounts in `LOCAL_OWNER_ID` and `GLOBE_OWNER_IDS` use the values in `.env`. Everyone else can use the app without connecting anything; events and tasks are saved inside it.
 
 Start the Discord bot (questions and approval buttons) with `uv run --env-file .env python -m globee.bot`. If `DISCORD_BOT_TOKEN` is set but the bot is not running, approval requests for the bot's globe (including the Jeonse Fraud Detector) are not sent through webhooks either.
 
@@ -513,7 +555,7 @@ uv run --env-file .env uvicorn globee.main:app
 
 Press `Ctrl+C` to stop it. The first time you use the API, call `POST /workspaces` (`{"name": "home"}`) → `PUT /workspaces/{ws}/agents/dog` → `POST /workspaces/{ws}/agents/dog/trigger` (`{"text": "listing text"}`).
 
-While the server is up, each agent runs on its own schedule (Seoul time), and expired approvals and stale runs are cleaned up every 5 minutes. **The Jeonse Fraud Detector runs within 5 minutes of a submission, using the real DB, calendar and Todoist.**
+While the server is up, each agent runs on its own schedule (Seoul time), and expired approvals and stale runs are cleaned up every 5 minutes. **The Jeonse Fraud Detector runs within 5 minutes of a submission, using the real DB, calendar and Discord.**
 
 Once the server is running, you can try the API at http://localhost:8000/docs. Requests need an `Authorization: Bearer <token>` header. Click **Authorize** at the top right. When `KEYCLOAK_ISSUER` is set, check that `client_id` is `globee-web` (leave `client_secret` empty), click Authorize, and log in on Keycloak. When `SUPABASE_URL` is set, enter a Supabase access token; with neither, enter the value of `API_TEST_TOKEN`.
 
@@ -529,13 +571,24 @@ A Keycloak that has already been started does not import the realm file again. W
 | `POST /workspaces/{ws}/agents/{name}/trigger` | Accept user input |
 | `GET /workspaces/{ws}/agents/{name}/questions` | The agent's current questions (answer via trigger) |
 | `GET /workspaces/{ws}/agents/{name}/view` | Read-only view provided by the agent |
-| `GET /workspaces/{ws}/runs` | Runs, filterable by status and agent |
+| `DELETE /workspaces/{ws}/agents/{name}/data` | Erase the data that agent collected; 409 while work is in progress |
+| `GET /workspaces/{ws}/runs` | Runs, filterable by status and agent, paged with `offset` |
 | `GET /workspaces/{ws}/counts` | Row counts of `runs`, `approvals`, `outbox` and `audit` for this globe |
 | `GET /workspaces/{ws}/memos?scope=` | Memos (`team` or `mine`), newest first |
 | `POST /workspaces/{ws}/memos` | Add a memo (`text` up to 200 characters, `color`, `scope`), up to 60 per scope |
 | `DELETE /workspaces/{ws}/memos/{memo_id}` | Remove a memo |
 | `GET /workspaces/{ws}/snacks` | Snacks left, one per thing that raised affinity |
 | `POST /workspaces/{ws}/agents/{name}/snack` | Give one snack to raise that agent's affinity |
+| `GET /workspaces/{ws}/keeps` | When each keepsake was received |
+| `GET /workspaces/{ws}/connections` | Names of connected apps, never their values |
+| `PUT`, `DELETE /workspaces/{ws}/connections/{service}` | Connect or disconnect `discord`, `todoist` or `google_calendar` |
+| `GET /workspaces/{ws}/connections/google_calendar/code` | The account to share the calendar with, and the proof code |
+| `GET`, `PATCH /workspaces/{ws}/agents/forge/todos` | List and check off tasks saved in the app (`PATCH` takes `/{todo_id}`) |
+| `GET`, `PUT /workspaces/{ws}/visiting` | Allow visits; today's and total visit counts |
+| `GET`, `POST /workspaces/{ws}/invite` | See the invite code, or make a new one (the old one stops working) |
+| `GET /visit/{code}` | Visit a globe: its name and the agents turned on, nothing else |
+| `POST /visit/{code}/guestbook` | Sign the guestbook (200 characters) |
+| `GET`, `DELETE /workspaces/{ws}/guestbook` | Read my guestbook, delete an entry (`DELETE` takes `/{entry_id}`) |
 | `GET /workspaces/{ws}/overview` | Your to-dos (approvals, questions, failures), agent state, snacks, last 10 records |
 | `GET /workspaces/{ws}/agents/{name}/overview` | That agent's status lines (same as Discord `/현황`) |
 | `GET /workspaces/{ws}/records` | Record cards from all agents, newest first |
@@ -544,6 +597,9 @@ A Keycloak that has already been started does not import the realm file again. W
 | `POST /runs/{run_id}/retry` | Run a failed, rolled back or expired run again (needs a new approval) |
 | `GET /approvals/{run_id}` | Approval card |
 | `POST /approvals/{run_id}/decision` | Approve or reject, with an optional `choice` |
+| `/admin/...` | Failed runs, settings and their history; only for accounts in `ADMIN_IDS` |
+
+The workout and body log APIs are described in the [Workout Agent docs](src/globee/agents/workout/README.md) (Korean).
 
 It returns 401 for a missing or wrong token, 403 if the globe is not yours, and 409 for an approval that was already decided.
 
@@ -558,9 +614,30 @@ POST /workspaces/{ws}/chat   {"text": "what should I have for dinner"}
 
 </details>
 
+<details>
+<summary><strong>Deploy to a server</strong></summary>
+
+Scripts for a single server (Ubuntu 24.04) with Caddy and systemd are in [infra/deploy](infra/deploy). Server addresses and keys are never kept in the repo.
+
+```sh
+sudo bash infra/deploy/setup.sh <domain>                              # once, on the server
+bash infra/deploy/deploy-from-pc.sh <server IP> <.pem path> [domain]  # from your computer, sends the current commit
+```
+
+1. `setup.sh` prepares Caddy, uv and the service. Then fill in `/etc/globee/globee.env` on the server and put the service account file at `/etc/globee/sa.json`.
+2. `deploy-from-pc.sh` stops if you have uncommitted changes. On the server it switches the code, creates tables, turns on row-level security (RLS) for every table and restarts.
+3. It finishes by checking that a request without a token returns 401.
+
+- Use a separate database for deployment, not the team's shared one.
+- Apply listing encryption (`007_dog_secure.sql`) only after everyone using that DB has the new code and `DOG_ENCRYPTION_KEY` ([runbook](docs/runbook.md), Korean).
+- The API docs (`/docs`) cannot be opened from outside. The root address redirects to `/house/`, which is empty until the UI code is in the repo.
+- The Translator Fairy runs only on a laptop, not on the server.
+
+</details>
+
 ### Web UI
 
-The [demo at the top](#demo) is the Globee House web UI. It is not merged into `dev` yet, so you cannot run it from this repo. The workout log page is at http://localhost:8000/workout once the API server is running.
+The [demo at the top](#demo) is the Globee House web UI. Its code is not merged into `dev` yet, so you cannot run it from this repo. The workout log page is at http://localhost:8000/workout once the API server is running.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -621,7 +698,9 @@ The Translator Fairy writes nothing outside, so instead of T1–T8 its flow from
     - [ ] Audit log export
     - [x] Scheduler, automatic approval expiry
     - [x] Web API, per-globe permissions (test token)
-    - [x] Login token check (Keycloak)
+    - [x] Login token check (Keycloak, Supabase)
+    - [x] Outside app connections, use without connections
+    - [x] Invite codes and guestbook, erase my data, admin API
     - [ ] Web login screen
     - [x] Postgres checkpointer for recovery after restart
 - [x] Agents: Calendar Fairy, Workout, Fridge Keeper, Meetup Course Manager, Mentality Forge, Jeonse Fraud Detector, Translator Fairy
@@ -629,7 +708,7 @@ The Translator Fairy writes nothing outside, so instead of T1–T8 its flow from
 - [ ] T1–T8 for each agent with real services
 - [ ] Translator Fairy: measure processing time and corrected subtitles on real jobs
 - [ ] Web (Globee House)
-    - [x] 3D globe, approval card and dashboard screens, with a sample-data demo
+    - [x] 3D room, approval card, dashboard and visiting screens, with a sample-data demo
     - [ ] Merge into `dev` and check with real services
 - [ ] Next agent: Project Reviver
 
@@ -651,7 +730,7 @@ The Translator Fairy writes nothing outside, so instead of T1–T8 its flow from
 │   ├── main.py        # API server (uvicorn globee.main:app)
 │   ├── install.py     # sets up the bot's globe and fairies
 │   └── demo.py        # terminal demo
-├── infra/             # Keycloak and Phoenix setup
+├── infra/             # Keycloak and Phoenix setup, server deployment scripts (deploy/)
 ├── tests/             # core/, adapters/, agents/{name}/, bot/, integration/
 ├── docs/              # architecture, test plan, runbook ...
 ├── evals/             # LLM evaluation for the Jeonse Fraud Detector
@@ -694,16 +773,6 @@ The Translator Fairy writes nothing outside, so instead of T1–T8 its flow from
 
 
 
-<!-- LICENSE -->
-<a id="license"></a>
-## License
-
-The team will choose a license and add it as a `LICENSE` file.
-
-<p align="right">(<a href="#readme-top">back to top</a>)</p>
-
-
-
 <!-- ACKNOWLEDGMENTS -->
 <a id="acknowledgments"></a>
 ## Acknowledgments
@@ -716,6 +785,18 @@ The team will choose a license and add it as a `LICENSE` file.
 * [Three.js](https://threejs.org/): Globee House 3D UI
 * [Best-README-Template](https://github.com/othneildrew/Best-README-Template)
 * [Shields.io](https://shields.io)
+
+<p align="right">(<a href="#readme-top">back to top</a>)</p>
+
+
+
+<!-- COPYRIGHT -->
+<a id="copyright"></a>
+## Copyright
+
+© 2026 Team Globee (Seungju Lee, Justine Won, Myungji Lee). All rights reserved.
+
+The code, characters, images and 3D models of Globee House may not be copied, modified, distributed or used commercially without permission from the copyright holders. Third-party libraries, fonts, audio and other materials included in this repository remain under their original authors' licenses.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
