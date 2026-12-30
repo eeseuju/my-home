@@ -106,7 +106,7 @@ Everyday chores are scattered across many apps. Checking a single jeonse listing
 * **The platform owns shared features:** Approval, notifications, audit logs and rollback come from `core`. An agent only has to follow the contract to plug in.
 * **Knows when to stop:** It pauses before external changes, undoes what it already changed when something fails midway, and hands over to a person when it cannot undo.
 * **Personal:** One globe is used by one person only. Friends with an invite code can look around the room and sign the guestbook, but they never see your records.
-* **Works without connections:** In a globe with no Google Calendar or Todoist connected, events and tasks are saved inside the app.
+* **Works without connections:** With no Google Calendar or Todoist connected, events and tasks are saved inside the app (except for the server owner, who uses the values in `.env`).
 
 <a id="agents"></a>
 ### Fairies (Agents)
@@ -466,7 +466,7 @@ uv run --env-file .env python -m globee.agents.dog 천호동 빌라
 
 It sorts out a venting post and makes a to-do "tax bill". On approval it creates tasks due 10 minutes apart, starting from free time in your calendar, and posts the bill to Discord. It creates no calendar event. The automated tests use fake external services, and it has **not been checked against the real services yet.**
 
-`.env` needs `FORGE_ENCRYPTION_KEY`, `FORGE_HMAC_KEY` (see `.env.example` for how to create them), `LLM_API_KEY`, `LLM_MODEL`, `TODOIST_TOKEN`, `GOOGLE_SERVICE_ACCOUNT_FILE`, `GOOGLE_CALENDAR_ID` and either the Discord bot (`DISCORD_BOT_TOKEN`, `DISCORD_CHANNEL_ID`) or `DISCORD_WEBHOOK_FORGE`. Install it with `PUT /workspaces/{ws}/agents/forge`, then send `{"text": "what happened today"}` to `POST /workspaces/{ws}/agents/forge/trigger`. Read the results at `GET /workspaces/{ws}/agents/forge/view`. Chat cards show only the number of blocks, the time and a one-line remark; see the task titles on the web. In a globe without Todoist, tasks stay in the app DB and are deleted 7 days after you check them off.
+`.env` needs `FORGE_ENCRYPTION_KEY`, `FORGE_HMAC_KEY` (see `.env.example` for how to create them), `LLM_API_KEY` and `LLM_MODEL`. Accounts that use the values in `.env` (`LOCAL_OWNER_ID`, `GLOBE_OWNER_IDS`) also need `TODOIST_TOKEN`, `GOOGLE_SERVICE_ACCOUNT_FILE`, `GOOGLE_CALENDAR_ID` and either the Discord bot (`DISCORD_BOT_TOKEN`, `DISCORD_CHANNEL_ID`) or `DISCORD_WEBHOOK_FORGE`; without them the run fails. Other accounts can use it without connecting anything. Install it with `PUT /workspaces/{ws}/agents/forge`, then send `{"text": "what happened today"}` to `POST /workspaces/{ws}/agents/forge/trigger`. Read the results at `GET /workspaces/{ws}/agents/forge/view`. Chat cards show only the number of blocks, the time and a one-line remark; see the task titles on the web. If another account has not connected Todoist, its tasks stay in the app DB and are deleted 7 days after you check them off.
 
 - The text you submit is deleted within 24 hours. If the server was off, it is deleted when the server starts. It is deleted even while the forge is turned off.
 - Results are deleted after 7 days (`report_days`). Results kept as a diary stay until you delete them.

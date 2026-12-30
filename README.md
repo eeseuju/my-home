@@ -106,7 +106,7 @@
 * **플랫폼이 공통 기능을 책임집니다:** 승인, 알림, 감사로그, 실패 시 되돌리기는 `core`가 제공하고, 에이전트는 정해진 계약만 지키면 붙습니다.
 * **멈출 때를 압니다:** 외부 변경 전에는 멈추고, 중간에 실패하면 이미 바꾼 것을 되돌리며, 되돌릴 수 없으면 사람에게 넘깁니다.
 * **개인용입니다:** 글로브 하나는 한 사람만 씁니다. 초대 코드를 받은 친구는 놀러 와서 방을 구경하고 방명록을 남길 수 있지만, 내 기록은 보지 못합니다.
-* **연결이 없어도 씁니다:** Google Calendar나 Todoist를 연결하지 않은 글로브에서는 일정과 할 일을 앱 안에 저장합니다.
+* **연결이 없어도 씁니다:** Google Calendar나 Todoist를 연결하지 않아도 일정과 할 일을 앱 안에 저장합니다(`.env`의 값을 쓰는 서버 주인은 제외).
 
 <a id="agents"></a>
 ### 글로비(에이전트)
@@ -466,7 +466,7 @@ uv run --env-file .env python -m globee.agents.dog 천호동 빌라
 
 하소연 글을 정리해 할 일 세금 고지서를 만듭니다. 승인하면 캘린더의 빈 시간부터 10분씩 마감을 적은 할 일을 만들고, Discord에 고지서를 올립니다. 캘린더 일정은 만들지 않습니다. 자동 시험은 가짜 외부 서비스를 쓰며, **실제 서비스로는 아직 확인하지 않았습니다.**
 
-`.env`에 `FORGE_ENCRYPTION_KEY`, `FORGE_HMAC_KEY`(만드는 법은 `.env.example`), `LLM_API_KEY`, `LLM_MODEL`, `TODOIST_TOKEN`, `GOOGLE_SERVICE_ACCOUNT_FILE`, `GOOGLE_CALENDAR_ID`, Discord 봇(`DISCORD_BOT_TOKEN`, `DISCORD_CHANNEL_ID`) 또는 `DISCORD_WEBHOOK_FORGE`가 필요합니다. `PUT /workspaces/{ws}/agents/forge`로 설치하고, `POST /workspaces/{ws}/agents/forge/trigger`에 `{"text": "오늘 있었던 일"}`을 보냅니다. 정리 결과는 `GET /workspaces/{ws}/agents/forge/view`에서 봅니다. 채팅방 카드에는 칸 수, 시각, 한마디만 나오고 할 일 제목은 웹에서 봅니다. Todoist를 연결하지 않은 글로브의 할 일은 앱 DB에 두고, 체크한 지 7일이 지나면 지웁니다.
+`.env`에 `FORGE_ENCRYPTION_KEY`, `FORGE_HMAC_KEY`(만드는 법은 `.env.example`), `LLM_API_KEY`, `LLM_MODEL`이 필요합니다. `.env`의 값을 쓰는 계정(`LOCAL_OWNER_ID`, `GLOBE_OWNER_IDS`)은 `TODOIST_TOKEN`, `GOOGLE_SERVICE_ACCOUNT_FILE`, `GOOGLE_CALENDAR_ID`, Discord 봇(`DISCORD_BOT_TOKEN`, `DISCORD_CHANNEL_ID`) 또는 `DISCORD_WEBHOOK_FORGE`도 넣어야 하고, 빠지면 실행이 실패합니다. 다른 계정은 연결하지 않아도 쓸 수 있습니다. `PUT /workspaces/{ws}/agents/forge`로 설치하고, `POST /workspaces/{ws}/agents/forge/trigger`에 `{"text": "오늘 있었던 일"}`을 보냅니다. 정리 결과는 `GET /workspaces/{ws}/agents/forge/view`에서 봅니다. 채팅방 카드에는 칸 수, 시각, 한마디만 나오고 할 일 제목은 웹에서 봅니다. 다른 계정이 Todoist를 연결하지 않으면 할 일을 앱 DB에 두고, 체크한 지 7일이 지나면 지웁니다.
 
 - 넣은 원문은 24시간 안에 지웁니다. 서버가 꺼져 있었다면 켤 때 지웁니다. 제련소를 꺼도 지웁니다.
 - 정리 결과는 7일(`report_days`) 뒤에 지웁니다. 일기로 보관한 것은 직접 지울 때까지 남습니다.
