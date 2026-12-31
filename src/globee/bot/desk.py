@@ -10,7 +10,6 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, time
 from typing import Any
 from uuid import UUID
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import or_, select
 from sqlalchemy.dialects.postgresql import insert
@@ -19,6 +18,7 @@ from sqlalchemy.orm import Session
 from globee.adapters.llm import OpenAILLM, open_llm, use_model
 from globee.core import settings, store, words
 from globee.core.chat import SEVERAL, Choice, choose
+from globee.core.clock import SEOUL
 from globee.core.contract import Agent, Question
 from globee.core.db import transaction
 from globee.core.errors import InvalidInput
@@ -33,7 +33,6 @@ from globee.core.runner import (
 from globee.core.states import RunStatus, is_final
 
 log = logging.getLogger(__name__)
-SEOUL = ZoneInfo("Asia/Seoul")
 
 
 @dataclass

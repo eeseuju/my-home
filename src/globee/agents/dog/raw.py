@@ -3,8 +3,9 @@
 import hashlib
 import os
 
-from cryptography.fernet import Fernet, InvalidToken
+from cryptography.fernet import InvalidToken
 
+from globee.core.crypto import fernet
 from globee.core.errors import RejectedError
 
 GONE = "원문을 지웠어요. 글을 다시 넣어 주세요"
@@ -13,10 +14,9 @@ GONE = "원문을 지웠어요. 글을 다시 넣어 주세요"
 class Key:
     def __init__(self) -> None:
         secret = os.environ.get("DOG_ENCRYPTION_KEY", "")
-        try:
-            self._fernet = Fernet(secret)
-        except ValueError:
-            raise RejectedError("탐지견 암호화 키가 없거나 틀립니다") from None
+        self._fernet = fernet(
+            secret, RejectedError("탐지견 암호화 키가 없거나 틀립니다")
+        )
         self.key_id = hashlib.sha256(secret.encode()).hexdigest()[:16]
 
     def columns(self, text: str) -> dict:

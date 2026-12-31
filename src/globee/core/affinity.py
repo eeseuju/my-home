@@ -2,9 +2,9 @@
 
 from collections.abc import Sequence
 from datetime import date, datetime
-from zoneinfo import ZoneInfo
 
-SEOUL = ZoneInfo("Asia/Seoul")
+from globee.core.clock import SEOUL
+
 POINTS = 10  # 한 번에 오르는 점수. 간식 하나도 같다
 SNACK = "snack"  # 간식을 준 기록의 이유. 이것으로는 간식이 생기지 않는다
 MAX_SCORE = 100  # 화면의 친밀도 막대와 같다

@@ -5,9 +5,9 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Literal
-from zoneinfo import ZoneInfo
 
-SEOUL = ZoneInfo("Asia/Seoul")
+from globee.core.clock import SEOUL
+
 Have = Literal["yes", "no", "unsure"]
 
 # 집에 늘 있을 법한 것. 재고에 없어도 "없다"고 보지 않고 물어본다

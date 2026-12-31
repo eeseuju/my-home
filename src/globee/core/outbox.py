@@ -10,18 +10,17 @@ from contextlib import AbstractContextManager
 from datetime import datetime, time
 from urllib.parse import urlsplit
 from uuid import UUID
-from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
 from globee.core import store, words
+from globee.core.clock import SEOUL
 from globee.core.connections import NotLinked, in_globe
 from globee.core.contract import ASKING, Agent, AgentConfig
 from globee.core.errors import RetryableError
 from globee.core.states import RunStatus as S
 
 log = logging.getLogger(__name__)
-SEOUL = ZoneInfo("Asia/Seoul")
 MAX_TRIES = 3
 
 # (에이전트 이름, 글). 못 보내면 예외, 잠깐 안 받는 것이면 RetryableError

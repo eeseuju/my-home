@@ -3,16 +3,15 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from math import isfinite
-from zoneinfo import ZoneInfo
 
 from requests import RequestException, Response, Session
 
+from globee.core.clock import SEOUL
 from globee.core.errors import LookupUnavailable, RetryableError
 from globee.core.retry import retry_read
 from globee.core.toolcalls import tracked
 
 URL = "https://api.open-meteo.com/v1/forecast"
-SEOUL = ZoneInfo("Asia/Seoul")
 HOUR = timedelta(hours=1)
 FIELDS = ("temperature_2m", "precipitation", "snowfall")
 

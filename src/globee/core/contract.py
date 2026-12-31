@@ -28,6 +28,9 @@ _HHMM = r"([01]\d|2[0-3]):[0-5]\d"
 ASKING = "알려 주실 것이 있어요"
 
 
+MAX_ATTEMPTS = 3  # 실패한 일을 처음을 포함해 실행해 보는 횟수
+
+
 class AgentConfig(BaseModel):
     """모든 에이전트 설정의 공통 칸. config_model이 물려받는다."""
 

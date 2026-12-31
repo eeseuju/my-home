@@ -5,7 +5,6 @@ from contextlib import AbstractContextManager
 from datetime import date, datetime, timedelta
 from typing import TypedDict
 from uuid import UUID
-from zoneinfo import ZoneInfo
 
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, ValidationError
@@ -31,13 +30,13 @@ from globee.agents.workout.models import (
 from globee.agents.workout.prompts import READ_LOG, log_input
 from globee.agents.workout.schema import SELECTED_EXERCISES, ParsedLog, only_known
 from globee.core import store as core_store
+from globee.core.clock import SEOUL
 from globee.core.contract import Action, ApprovalCard, PlatformContext, Question, Step
 from globee.core.db import transaction
 from globee.core.errors import InvalidInput, LookupUnavailable, RejectedError
 from globee.core.models import AgentInstallation
 from globee.core.states import RunStatus
 
-SEOUL = ZoneInfo("Asia/Seoul")
 MAX_TEXT = 200  # 기록 원문 최대 글자 수 (앞뒤 공백 제외)
 MAX_PAST_DAYS = 14  # 이보다 오래된 날짜의 기록은 받지 않는다
 MAX_KEY = 100  # input_key 최대 글자 수

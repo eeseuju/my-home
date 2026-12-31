@@ -12,7 +12,7 @@ import hashlib
 import hmac
 import os
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from uuid import UUID
@@ -22,6 +22,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from globee.core.crypto import fernet
 from globee.core.errors import InvalidInput, LookupUnavailable, RejectedError
 from globee.core.models import Connection, Workspace
 
@@ -161,7 +162,36 @@ def remove(session: Session, workspace_id: UUID, service: str) -> None:
 
 
 def _fernet() -> Fernet:
-    try:
-        return Fernet(os.environ.get("CONNECTION_ENCRYPTION_KEY", ""))
-    except ValueError:
-        raise ConnectionMissing("연결 암호화 키가 없거나 틀려요") from None
+    return fernet(
+        os.environ.get("CONNECTION_ENCRYPTION_KEY", ""),
+        ConnectionMissing("연결 암호화 키가 없거나 틀려요"),
+    )
+
+
+# 승인 카드의 '할 일' 중 Discord에 올리는 줄. 요정의 문구는 이 말로 시작해야 한다
+_DISCORD_LINE = re.compile(r"(discord|디스코드)\b", re.IGNORECASE)
+_CALENDAR_LINE = re.compile(r"(Google Calendar|구글 캘린더|캘린더)(?=\b)")
+
+
+def fit_card(card: dict) -> dict:
+    """연결하지 않은 서비스에 맞춰 승인 카드의 문구를 고친다."""
+    if not_linked("discord"):  # 건너뛸 일은 한다고 적지 않는다
+        planned = [x for x in card["planned"] if not _DISCORD_LINE.match(x)]
+        card = {**card, "planned": planned}
+    # 할 일 제목은 직접 하도록 그대로 보여 주고, 만들지 않는다고만 알린다
+    if any(x.startswith("할 일:") for x in card["planned"]) and not_linked("todoist"):
+        note = "Todoist 연결이 없어 할 일은 앱에 저장해요"
+        card = {**card, "summary": [*card["summary"], note]}
+    if any(_CALENDAR_LINE.match(x) for x in card["planned"]) and not_linked(
+        "google_calendar"
+    ):
+        planned = [_CALENDAR_LINE.sub("앱 달력", x) for x in card["planned"]]
+        summary = [*card["summary"], "캘린더 연결이 없어 앱에 저장해요"]
+        card = {**card, "planned": planned, "summary": summary}
+    return card
+
+
+def kept_in_app(actions: Iterable[str]) -> bool:
+    """만든 것 중 일정이 있고, 구글이 아니라 앱에 넣었는지."""
+    has_event = any(name.startswith("calendar.") for name in actions)
+    return has_event and not_linked("google_calendar")

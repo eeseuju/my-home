@@ -5,15 +5,13 @@
 """
 
 from datetime import datetime
-from zoneinfo import ZoneInfo
 
 from sqlalchemy.dialects.postgresql import insert
 
 from globee.core import connections, settings
+from globee.core.clock import SEOUL
 from globee.core.errors import InvalidInput, RejectedError
 from globee.core.models import LlmUsage, Workspace
-
-SEOUL = ZoneInfo("Asia/Seoul")
 
 
 class QuotaExceeded(RejectedError, InvalidInput):

@@ -3,7 +3,6 @@
 from datetime import date, datetime, timedelta
 from typing import Annotated
 from uuid import UUID
-from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import delete, distinct, func, select
@@ -11,9 +10,9 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from globee.agents.workout.models import WorkoutBodyMetric, WorkoutLog
+from globee.core.clock import SEOUL
 from globee.core.errors import InvalidInput
 
-SEOUL = ZoneInfo("Asia/Seoul")
 M = WorkoutBodyMetric
 VALUES = ("weight_kg", "body_fat_pct", "skeletal_muscle_kg", "bmi")
 Positive = Annotated[float, Field(gt=0, allow_inf_nan=False)]
