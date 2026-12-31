@@ -2,6 +2,7 @@
 
 import base64
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -134,9 +135,14 @@ def test_cook_with_what_is_there_then_use_it_once(kitchen):
 
     done = kitchen.card()
     assert done.picks == ["계란", "대파"]
+    agent = kitchen.runner.agents["fridge"]
+    ctx = SimpleNamespace(installation_id=str(kitchen.ids["fridge"]))
+    assert agent.view(ctx, {}) == {"meals": []}  # 아직 요리했다고 답하기 전
     kitchen.pick(done, "대파")
     assert stock(kitchen)["계란"].quantity == 8
     assert stock(kitchen)["대파"].level == "finished"
+    [meal] = agent.view(ctx, {})["meals"]
+    assert meal["name"] == "계란찜" and meal["at"]
     kitchen.pick(done, "대파")  # 한 번 더 눌러도 또 빼지 않는다
     assert stock(kitchen)["계란"].quantity == 8
 

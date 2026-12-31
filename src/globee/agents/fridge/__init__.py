@@ -643,6 +643,12 @@ class FridgeAgent:
             if s.level != "finished"
         ] or ["아직 재고가 없어요. 영수증을 올려 주세요"]
 
+    def view(self, ctx: PlatformContext, query: dict[str, str]) -> dict:
+        """화면의 '최근 저녁'. at은 그 저녁을 고르기 시작한 때다."""
+        with self.db() as session:
+            meals = store.recent_meals(session, UUID(ctx.installation_id))
+        return {"meals": [{"name": n, "at": at.isoformat()} for n, at in meals]}
+
     def actions(self, ctx: PlatformContext) -> dict[str, Action]:
         action = self.discord(self.name).post_message_action()
         return {action.name: action}

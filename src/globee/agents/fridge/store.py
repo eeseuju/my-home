@@ -233,6 +233,18 @@ def list_meals(session: Session, mine: UUID, *statuses: str) -> list[FridgeMeal]
     )
 
 
+def recent_meals(session: Session, mine: UUID) -> list[tuple[str, datetime]]:
+    """요리했다고 답한 한 끼의 (요리 이름, 만든 때). 새 것부터 10개."""
+    rows = session.execute(
+        select(FridgeRecipe.title, FridgeMeal.created_at)
+        .join(FridgeMeal, FridgeMeal.recipe_id == FridgeRecipe.id)
+        .where(FridgeMeal.installation_id == mine, FridgeMeal.status == "cooked")
+        .order_by(FridgeMeal.created_at.desc(), FridgeMeal.meal_key.desc())
+        .limit(10)
+    )
+    return [(title, at) for title, at in rows]
+
+
 def get_meal(session: Session, mine: UUID, meal_id: UUID) -> FridgeMeal | None:
     meal = session.get(FridgeMeal, meal_id, populate_existing=True)
     return meal if meal is not None and meal.installation_id == mine else None

@@ -362,6 +362,26 @@ class CalendarAgent:
             for e in events[:20]
         ] or ["앞으로 2주 동안 일정이 없어요"]
 
+    def view(self, ctx: PlatformContext, query: dict[str, str]) -> dict:
+        """화면의 일정 목록. 이번 주 월요일부터 2주 뒤까지, 제목과 시각만 준다."""
+        now = datetime.now(SEOUL)
+        monday = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(
+            days=now.weekday()
+        )
+        events = self.calendar().events(monday, now + timedelta(days=14))
+        return {
+            "events": [
+                {
+                    "title": e.title or "제목 없음",
+                    # 화면은 시간대를 떼고 읽으므로 서울 시각으로 준다
+                    "start": e.start.astimezone(SEOUL).isoformat(),
+                    "end": e.end.astimezone(SEOUL).isoformat(),
+                    "all_day": e.all_day,
+                }
+                for e in events
+            ]
+        }
+
 
 def _when(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value) if value else None
