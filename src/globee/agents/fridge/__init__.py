@@ -42,6 +42,7 @@ from globee.agents.fridge.rules import SEOUL
 from globee.agents.fridge.schema import READ_RECEIPT, READ_RECIPES, Receipt, RecipesOut
 from globee.core import store as core_store
 from globee.core.contract import (
+    MAX_ATTEMPTS,
     Action,
     AgentConfig,
     ApprovalCard,
@@ -54,7 +55,6 @@ from globee.core.errors import InvalidInput, LookupUnavailable, RejectedError, T
 from globee.core.states import RunStatus, is_final
 
 log = logging.getLogger(__name__)
-MAX_ATTEMPTS = 3
 MAX_IMAGE = 8 * 1024 * 1024
 NEW_RECIPES = 5  # 한 번에 LLM으로 읽을 새 레시피
 ENOUGH = 3  # 만들 수 있는 레시피가 이보다 적으면 공공 레시피 DB에서 더 찾는다
@@ -261,10 +261,16 @@ class FridgeAgent:
 
     def _close_ended(self, session: Session, mine: UUID) -> None:
         """거절했거나 더 할 수 없게 끝난 실행의 끼니를 닫는다. 닫아야 새로 시작할 수 있다."""
-        for meal in store.list_meals(session, mine, "asking", "choosing"):
-            stage = "start" if meal.status == "asking" else "pick"
-            key = f"{stage}:{meal.id}:{meal.round}"
-            run = core_store.latest_runs(session, mine, [key]).get(key)
+        keys = [
+            (
+                meal,
+                f"{'start' if meal.status == 'asking' else 'pick'}:{meal.id}:{meal.round}",
+            )
+            for meal in store.list_meals(session, mine, "asking", "choosing")
+        ]
+        runs = core_store.latest_runs(session, mine, [key for _, key in keys])
+        for meal, key in keys:
+            run = runs.get(key)
             if run is None or not is_final(RunStatus(run.status)):
                 continue
             if run.status == RunStatus.FAILED and run.attempt < MAX_ATTEMPTS:

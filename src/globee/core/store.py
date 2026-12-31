@@ -4,7 +4,6 @@ import secrets
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import (
     ScalarSelect,
@@ -21,6 +20,7 @@ from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.orm import Session, aliased
 
 from globee.core.affinity import SNACK
+from globee.core.clock import SEOUL
 from globee.core.models import (
     AffinityEvent,
     AgentInstallation,
@@ -689,7 +689,7 @@ def invited_globe(session: Session, code: str) -> UUID | None:
 
 
 def _today():
-    return datetime.now(ZoneInfo("Asia/Seoul")).date()
+    return datetime.now(SEOUL).date()
 
 
 def add_visit(session: Session, workspace_id: UUID, visitor: str) -> None:

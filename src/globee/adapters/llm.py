@@ -124,19 +124,17 @@ def _build_user_content(
 
 
 def _extract_usage(body: dict[str, Any]) -> tuple[int | None, int | None]:
+    """(입력, 출력) 토큰 개수. 비밀이 아니라 비용을 세는 숫자다."""
     usage = body.get("usage")
     if not isinstance(usage, dict):
         return None, None
-    input_tokens = usage.get("input_tokens")
-    output_tokens = usage.get("output_tokens")
-    return (
-        input_tokens
-        if isinstance(input_tokens, int) and not isinstance(input_tokens, bool)
-        else None,
-        output_tokens
-        if isinstance(output_tokens, int) and not isinstance(output_tokens, bool)
-        else None,
-    )
+
+    def count(side: str) -> int | None:
+        value = usage.get(f"{side}_tokens")
+        number = isinstance(value, int) and not isinstance(value, bool)
+        return value if number else None
+
+    return count("input"), count("output")
 
 
 def _error_code(response: Response) -> str | None:
@@ -193,8 +191,8 @@ class OpenAILLM:
         self,
         attempt: int,
         elapsed_ms: int,
-        input_tokens: int | None,
-        output_tokens: int | None,
+        used_in: int | None,
+        used_out: int | None,
         outcome: str,
     ) -> None:
         logger.info(
@@ -202,8 +200,8 @@ class OpenAILLM:
             "elapsed_ms=%d outcome=%s",
             self.model,
             attempt,
-            "-" if input_tokens is None else input_tokens,
-            "-" if output_tokens is None else output_tokens,
+            "-" if used_in is None else used_in,
+            "-" if used_out is None else used_out,
             elapsed_ms,
             outcome,
         )
@@ -215,9 +213,9 @@ class OpenAILLM:
             attributes={
                 "openinference.span.kind": "LLM",
                 "llm.model_name": self.model,
-                "llm.token_count.prompt": input_tokens or 0,
-                "llm.token_count.completion": output_tokens or 0,
-                "llm.token_count.total": (input_tokens or 0) + (output_tokens or 0),
+                "llm.token_count.prompt": used_in or 0,
+                "llm.token_count.completion": used_out or 0,
+                "llm.token_count.total": (used_in or 0) + (used_out or 0),
                 "session.id": current_run.get(),  # 예: "dog:1a2b"
                 "globee.attempt": attempt,
                 "globee.outcome": outcome,
@@ -333,32 +331,26 @@ class OpenAILLM:
                     raise RejectedError("LLM 응답 형식이 깨졌습니다") from None
                 continue
 
-            input_tokens, output_tokens = _extract_usage(body)
+            used_in, used_out = _extract_usage(body)
             refused, text = _parse_output_items(body)
 
             if refused:
-                self._log_usage(
-                    attempt, elapsed_ms, input_tokens, output_tokens, "refused"
-                )
+                self._log_usage(attempt, elapsed_ms, used_in, used_out, "refused")
                 raise LLMRefusedError("LLM이 답을 거절했습니다") from None
 
             if body.get("status") == "incomplete":
-                self._log_usage(
-                    attempt, elapsed_ms, input_tokens, output_tokens, "incomplete"
-                )
+                self._log_usage(attempt, elapsed_ms, used_in, used_out, "incomplete")
                 raise LLMBadAnswerError(
                     "LLM 응답이 길이 제한 등으로 잘렸습니다"
                 ) from None
 
             if body.get("status") == "failed":
-                self._log_usage(
-                    attempt, elapsed_ms, input_tokens, output_tokens, "failed"
-                )
+                self._log_usage(attempt, elapsed_ms, used_in, used_out, "failed")
                 raise RejectedError("LLM 응답 생성에 실패했습니다") from None
 
             if text is None:
                 self._log_usage(
-                    attempt, elapsed_ms, input_tokens, output_tokens, "missing_output"
+                    attempt, elapsed_ms, used_in, used_out, "missing_output"
                 )
                 feedback = "정해진 JSON 형식으로 답해 주세요."
                 if attempt == attempts:
@@ -371,8 +363,8 @@ class OpenAILLM:
                 self._log_usage(
                     attempt,
                     elapsed_ms,
-                    input_tokens,
-                    output_tokens,
+                    used_in,
+                    used_out,
                     "validation_failed",
                 )
                 feedback = "요구한 스키마와 타입에 맞게 다시 답해 주세요."
@@ -386,7 +378,7 @@ class OpenAILLM:
                 reason = check(parsed)
                 if reason is not None:
                     self._log_usage(
-                        attempt, elapsed_ms, input_tokens, output_tokens, "check_failed"
+                        attempt, elapsed_ms, used_in, used_out, "check_failed"
                     )
                     feedback = reason.strip() or "조건에 맞게 다시 답해 주세요."
                     if attempt == attempts:
@@ -395,7 +387,7 @@ class OpenAILLM:
                         ) from None
                     continue
 
-            self._log_usage(attempt, elapsed_ms, input_tokens, output_tokens, "ok")
+            self._log_usage(attempt, elapsed_ms, used_in, used_out, "ok")
             return parsed
 
         raise RejectedError("LLM 호출 재시도를 모두 소진했습니다")  # pragma: no cover

@@ -14,9 +14,8 @@ from contextlib import AbstractContextManager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
-from zoneinfo import ZoneInfo
 
-from cryptography.fernet import Fernet, InvalidToken
+from cryptography.fernet import InvalidToken
 from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
@@ -32,7 +31,9 @@ from globee.agents.forge.rules import (
     split_sentences,
 )
 from globee.agents.forge.schema import Extraction, clean_quip, is_unsafe, make_check
+from globee.core.clock import SEOUL
 from globee.core.contract import Action, HandoffTarget, PlatformContext, Question
+from globee.core.crypto import fernet
 from globee.core.db import transaction
 from globee.core.errors import (
     HandoffRefused,
@@ -49,7 +50,6 @@ RAW_HOURS = 23
 ANSWER_WAIT = timedelta(hours=24)  # 넘길지 묻고 기다리는 시간
 STUCK = timedelta(minutes=10)  # 이보다 오래 "넘기는 중"이면 결과를 모르는 것이다
 STAY = "여기서 계속"
-SEOUL = ZoneInfo("Asia/Seoul")
 _NOT_ASKED = "지금 묻는 질문이 아니에요"
 _BAD_REQUEST = "올바른 요청이 아니에요"
 _NOT_FOUND = "정리 결과를 찾을 수 없어요"
@@ -63,10 +63,9 @@ class Keys:
     def __init__(self) -> None:
         secret = os.environ.get("FORGE_ENCRYPTION_KEY", "")
         mark = os.environ.get("FORGE_HMAC_KEY", "")
-        try:
-            self._fernet = Fernet(secret)
-        except ValueError:
-            raise RejectedError("제련소 암호화 키가 없거나 틀립니다") from None
+        self._fernet = fernet(
+            secret, RejectedError("제련소 암호화 키가 없거나 틀립니다")
+        )
         if len(mark) < 32:
             raise RejectedError("제련소 지문 키가 없거나 짧습니다")
         self._mark = mark.encode()

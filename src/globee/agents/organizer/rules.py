@@ -5,9 +5,9 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from urllib.parse import quote
-from zoneinfo import ZoneInfo
 
-SEOUL = ZoneInfo("Asia/Seoul")
+from globee.core.clock import SEOUL
+
 REMIND_AT = timedelta(hours=9)  # 아침 9시에 다시 묻는다
 TAGGED = re.compile(r"^\s*\[[^\]]+\]")  # [운동], [전세], [모임]: 요정이 만든 일정
 

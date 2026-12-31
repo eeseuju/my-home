@@ -43,6 +43,7 @@ from globee.agents.organizer.schema import (
 )
 from globee.core import store as core_store
 from globee.core.contract import (
+    MAX_ATTEMPTS,
     Action,
     AgentConfig,
     ApprovalCard,
@@ -62,7 +63,6 @@ from globee.core.states import RunStatus
 log = logging.getLogger(__name__)
 REROLL = "다시 추천"
 DAYS = "월화수목금토일"
-MAX_ATTEMPTS = 3
 FOOD_DB = "서울 음식관광 DB"
 MAX_LISTED = 40  # LLM에 한 번에 보여 줄 관심 목록
 MAX_SEARCH_ROUND = 5  # 같은 조건으로는 다시 추천을 눌러도 웹 검색을 이만큼만 한다

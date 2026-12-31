@@ -4,11 +4,9 @@ import hashlib
 import re
 import unicodedata
 from datetime import date, datetime, timedelta
-from zoneinfo import ZoneInfo
 
 from globee.agents.dog.schema import ListingInfo
-
-SEOUL = ZoneInfo("Asia/Seoul")
+from globee.core.clock import SEOUL
 
 DANGER = "🔴 위험"
 CAUTION = "🟡 주의"

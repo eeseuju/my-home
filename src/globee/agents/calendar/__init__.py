@@ -29,6 +29,7 @@ from globee.agents.calendar.schema import (
 )
 from globee.core import store
 from globee.core.contract import (
+    MAX_ATTEMPTS,
     Action,
     AgentConfig,
     ApprovalCard,
@@ -43,7 +44,6 @@ from globee.core.states import RunStatus
 
 FROM = {"user": "직접 요청", "organizer": "정리 요정", "fridge": "냉장고 요정"}
 VERB = {"create": "새 일정 만들기", "update": "일정 고치기", "cancel": "취소 표시하기"}
-MAX_ATTEMPTS = 3
 DAYS = "월화수목금토일"
 
 

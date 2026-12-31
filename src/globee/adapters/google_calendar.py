@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import cast
 from urllib.parse import quote
-from zoneinfo import ZoneInfo
 
 from google.auth.exceptions import GoogleAuthError
 from google.auth.transport.requests import AuthorizedSession
@@ -16,6 +15,7 @@ from google.oauth2.service_account import Credentials
 from requests import RequestException, Response, Session
 
 from globee.core import connections
+from globee.core.clock import SEOUL
 from globee.core.contract import Action
 from globee.core.errors import (
     InvalidInput,
@@ -34,7 +34,6 @@ SCOPES = [
 API = "https://www.googleapis.com/calendar/v3"
 READ_TIMEOUT = 10
 WRITE_TIMEOUT = 15
-SEOUL = ZoneInfo("Asia/Seoul")
 PAGE_SIZE = 2500  # 문서의 최댓값
 MAX_PAGES = 10
 DATE_ONLY = re.compile(r"\d{4}-\d{2}-\d{2}")  # 종일 일정의 값

@@ -4,11 +4,11 @@ import json
 import os
 from datetime import UTC, date, datetime
 from uuid import NAMESPACE_URL, uuid5
-from zoneinfo import ZoneInfo
 
 from requests import RequestException, Response, Session
 
 from globee.core import connections
+from globee.core.clock import SEOUL
 from globee.core.contract import Action
 from globee.core.errors import (
     InvalidInput,
@@ -178,11 +178,10 @@ def _due(value: str) -> dict:
         moment = datetime.fromisoformat(value)
     except (TypeError, ValueError):  # 원래 예외에는 넣은 값이 들어 있다
         raise RejectedError("할 일 날짜 형식이 올바르지 않습니다") from None
-    seoul = ZoneInfo("Asia/Seoul")
     if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=seoul)
+        moment = moment.replace(tzinfo=SEOUL)
     utc = moment.astimezone(UTC)
-    return {"date": f"{utc:%Y-%m-%dT%H:%M:%S}.000000Z", "timezone": str(seoul)}
+    return {"date": f"{utc:%Y-%m-%dT%H:%M:%S}.000000Z", "timezone": str(SEOUL)}
 
 
 def open_todoist() -> Todoist:
