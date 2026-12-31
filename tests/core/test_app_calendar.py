@@ -2,14 +2,17 @@
 
 from contextlib import nullcontext
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
+from globee.adapters.google_calendar import _event
 from globee.adapters.local_calendar import LocalCalendar
 from globee.agents.calendar import CalendarAgent
+from globee.agents.calendar.schema import SEOUL
 from globee.agents.forge import ForgeAgent, store
 from globee.agents.forge.models import ForgeTodo
 from globee.core.api import create_app
@@ -135,6 +138,49 @@ def test_approval_says_saved_in_app_and_erase_removes_it(session, db, install):
     other.create(event("남의 것", START, END), "m1")
     assert api.delete(f"/workspaces/{ws}/agents/calendar/data").status_code == 204
     assert [row.title for row in session.scalars(select(LocalEvent))] == ["남의 것"]
+
+
+def test_event_list_has_end_times_and_is_only_for_the_owner(session, db, install):
+    install(agent="calendar")
+    api = client_for(Runner([CalendarAgent(db=db)], db=db), "user-1")
+    ws = session.scalars(select(Workspace.id)).one()
+    start = (datetime.now(START.tzinfo) + timedelta(days=3)).replace(microsecond=0)
+    end = start + timedelta(hours=1)
+    LocalCalendar(db, ws).create(
+        {"title": "약속", "start": start.isoformat(), "end": end.isoformat()}
+        | {"description": "비밀 설명"},
+        "m1",
+    )
+    path = f"/workspaces/{ws}/agents/calendar/view"
+
+    [shown] = api.get(path).json()["events"]
+
+    assert shown == {
+        "title": "약속",
+        "start": start.astimezone(SEOUL).isoformat(),
+        "end": end.astimezone(SEOUL).isoformat(),
+        "all_day": False,
+    }
+    stranger = client_for(Runner([CalendarAgent(db=db)], db=db), "user-2")
+    assert stranger.get(path).status_code == 403
+
+
+def test_event_list_is_in_seoul_time_even_if_the_calendar_answers_in_utc():
+    timed = {"dateTime": "2027-01-05T15:30:00Z"}, {"dateTime": "2027-01-05T16:30:00Z"}
+    whole = {"date": "2027-01-07"}, {"date": "2027-01-08"}
+    found = [
+        _event({"id": str(i), "start": s, "end": e})
+        for i, (s, e) in enumerate([timed, whole])
+    ]
+    agent = CalendarAgent()
+    agent.calendar = lambda: SimpleNamespace(events=lambda start, end: found)
+
+    shown = agent.view(None, {})["events"]
+
+    assert [(x["start"], x["end"]) for x in shown] == [
+        ("2027-01-06T00:30:00+09:00", "2027-01-06T01:30:00+09:00"),
+        ("2027-01-07T00:00:00+09:00", "2027-01-08T00:00:00+09:00"),  # 날짜가 안 밀린다
+    ]
 
 
 def test_todo_api_lists_and_checks_only_my_globe(session, db, install):
