@@ -288,8 +288,8 @@ def test_truncated_response_is_not_success(caplog):
 
 
 def test_timeout_retries_three_times_and_hides_cause(caplog):
-    secret_exc = ReadTimeout(f"timeout with {SECRET_KEY} {USER_TEXT}")
-    session = FakeSession([secret_exc, secret_exc, secret_exc])
+    timeout_exc = ReadTimeout(f"timeout with {SECRET_KEY} {USER_TEXT}")
+    session = FakeSession([timeout_exc, timeout_exc, timeout_exc])
     llm = OpenAILLM(session, SECRET_KEY, MODEL)
 
     with caplog.at_level(logging.INFO, logger="globee.adapters.llm"):
